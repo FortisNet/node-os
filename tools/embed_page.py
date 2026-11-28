@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Turn assets/page-shell.html into a C++ byte array, page_shell.inc.
 
-The first page must be one self-contained file, so the favicon, the wordmark
-and the background image are placed inside it as data. The result is compiled
+The first page must be one self-contained file, so the favicon, the wordmark,
+the background image and its floor light are placed inside it as data. The result is compiled
 into the orchestrator as bytes. The Makefile runs this; the output is build
 output and is not kept in the repository.
 
@@ -24,7 +24,10 @@ def generated():
     shell = (ASSETS / 'page-shell.html').read_text()
     for marker, value in (('@FAVICON@', data('fortis-favicon.svg', 'image/svg+xml')),
                           ('@LOCKUP@', data('fortisnet-lockup.svg', 'image/svg+xml')),
-                          ('@HERO@', data('node-hall.webp', 'image/webp'))):
+                          ('@HERO@', data('node-hall.webp', 'image/webp')),
+                          # The floor's light, a cutout of the same picture that fades in and out
+                          # over it, as on blockchain.fortisnet.io.
+                          ('@LIGHTS@', data('node-hall-lights-floor.png', 'image/png'))):
         if shell.count(marker) != 1:
             raise SystemExit(f'page-shell.html must contain {marker} exactly once')
         shell = shell.replace(marker, value)

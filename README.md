@@ -154,8 +154,8 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 Each node has a **post-quantum identity**: a DID (`did:fortis:pq2:...`) that
 anyone can check without asking a registry, and three kinds of signing key,
 **ML-DSA-87** (FIPS 204), **SQIsign-V** and **secp256k1** for chain accounts
-(EVM and XRPL). The host shows the DID on its first page, its health page,
-and in `/health.json` and `/node.json`.
+(EVM and XRPL). The host shows the DID on its first page, and in
+`/health.json` and `/node.json`.
 
 The node program uses these keys, but it never holds them. They belong to
 **`fortis-keyd`**, a small key service that Node OS runs as its own user,
@@ -320,7 +320,7 @@ way as everything here, is the next step.
 | To do this | On a machine | In a container |
 | --- | --- | --- |
 | Log in | `ssh alpine@ADDRESS`, key only | `docker exec -it fortis-node sh` |
-| See health | `doas fortis status`, or open `/health` | `docker exec fortis-node fortis status` |
+| See health | `doas fortis status`, or open `/health.json` | `docker exec fortis-node fortis status` |
 | Read the log | `doas tail -f /var/log/fortis-orchestrator.log` | `docker logs -f fortis-node` |
 | See which release runs and what the host is doing about newer ones | Open `/`, or `/node.json` | The same |
 | List releases on offer | `doas fortis releases` | `docker exec fortis-node fortis releases` |
@@ -329,8 +329,10 @@ way as everything here, is the next step.
 | Stop the host installing releases by itself | Set `FORTIS_NATIVE_AUTO_UPDATE=0` in `/etc/fortis/orchestrator.conf` | The same file, inside the container |
 | Back up the database | `doas fortis backup` | `docker exec fortis-node fortis backup` |
 
-`/health.json` gives monitoring tools the same report as the health page and
-answers 200 only when everything is healthy.
+`/health.json` gives monitoring tools the host's health report: every check
+of the orchestrator and the node. It answers 200 only when everything is
+healthy. `/health` answers with the same status code, and sends a browser to
+the first page.
 
 A host that has been given a release store finds, downloads and installs
 the newest node release it can run by itself, on first start and

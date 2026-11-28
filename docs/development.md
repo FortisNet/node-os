@@ -271,6 +271,28 @@ and the bootloader, whose replacement needs scripts the build does not run.) Rev
 rebuild with `FORTIS_UPDATE_PACKAGE_LOCK=1` and commit the two files. See [image/README.md](../image/README.md) for the arguments
 and [images.md](images.md) for what comes out.
 
+### Seeing the pages while you change them
+
+[tools/homepage_check.py](../tools/homepage_check.py) shows the host's pages
+(the first page, `/health.json` and `/node.json`) on your
+own computer, with no host, node or Docker:
+
+```sh
+python3 tools/homepage_check.py                # http://127.0.0.1:8000/, scenarios at /scenarios
+python3 tools/homepage_check.py --write DIR    # every page of every scenario, as files
+```
+
+It compiles the orchestrator's own [pages.cpp](../orchestrator/pages.cpp)
+with [assets/page-shell.html](../assets/page-shell.html), so what it shows is
+what a host shows. The facts are placeholders, one set per scenario (a host
+being set up, a healthy one, an update on its way, a stopped node, and so
+on), in [tools/homepage_check.cpp](../tools/homepage_check.cpp); add a
+scenario there to see another situation. Change the page code or the design
+and reload: the preview rebuilds itself, and shows a build error in the
+browser. It needs a C++23 compiler and the pinned Mbed TLS archive's headers,
+and it works on macOS, although the orchestrator itself builds only on
+Linux.
+
 ### Trying a container image on your own computer
 
 [image/test-container.sh](../image/test-container.sh) starts a container image

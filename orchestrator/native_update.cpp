@@ -826,6 +826,14 @@ HostFacts Controller::Facts(std::string_view state) {
     } catch (const std::exception&) { facts.node_version = "unreadable"; }
   }
   facts.runs_in = HostKind();
+  // Which services the node provides: only the named startup switches are
+  // read from its environment, and only whether each is 1, as the node reads
+  // them. Nothing else from that file reaches a page.
+  for (const auto& service : kNodeServices) {
+    const auto set = c_.environment.find(service.variable);
+    facts.services.push_back({service.name, service.description, service.link,
+                              !*service.variable || (set != c_.environment.end() && set->second == "1")});
+  }
   ReadIdentity(c_.keys_state / "identity.public", facts);
   facts.orchestrator.push_back({"Orchestrator",
                                 facts.runs_in == "container"
@@ -2228,7 +2236,7 @@ void Controller::Action(const std::string& action, const fs::path& package) {
     Adopt();
     ledger_->Publish();
     std::cout << Read(ledger_->PublicDirectory() / "current.json") << '\n';
-    // The same report the health page shows, for the operator's terminal.
+    // The health report, as /health.json has it, for the operator's terminal.
     std::cout << RenderHealthJson(Facts({}));
     return;
   }
