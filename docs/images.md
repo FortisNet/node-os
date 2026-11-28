@@ -106,7 +106,7 @@ three places:
 | --- | --- |
 | Its log | `Orchestrator supervising; runs in: container` or `runs in: machine` |
 | `https://ADDRESS/health.json` | `"orchestrator": {"runsIn": "container", ...}` |
-| The health page | "Supervising this host. It runs in a container." |
+| `fortis status`, or `/health.json`'s first check | "Supervising this host. It runs in a container." |
 
 Running the container image, option by option, is described in
 [image/README.md](../image/README.md#the-container-packaging).

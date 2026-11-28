@@ -104,6 +104,28 @@ def reply(s):
     return data
 
 
+def answers(s):
+    """Whether this connection answers an Info request; a refused one is closed by the service."""
+    try:
+        s.sendall(header(1, 0))
+    except (BrokenPipeError, ConnectionResetError):
+        return False
+    answer = reply(s)
+    return answer is not None and answer[5] == 0
+
+
+def served(service, seconds=10):
+    """A connection the service serves, tried until one is, for at most this long; None if none is."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        s = service.connect()
+        if answers(s):
+            return s
+        s.close()
+        time.sleep(0.05)
+    return None
+
+
 def main():
     with tempfile.TemporaryDirectory() as temporary:
         root = pathlib.Path(temporary)
@@ -167,21 +189,22 @@ def main():
                     s.sendall(bad)
                     check(reply(s) is None, f'malformed header ends the stream: {bad.hex()}')
 
-            # At most 64 channels: the 65th connection is closed unanswered.
-            time.sleep(0.5)  # the channels of the requests above end
+            # At most 64 channels: the 65th connection is closed unanswered. The
+            # channels of the requests above end on their own threads, sooner or
+            # later (much later under sanitizers on a slow machine), so each of
+            # the 64 is tried until it is served, rather than after a fixed wait.
             held = []
             for _ in range(64):
-                s = service.connect()
-                s.sendall(header(1, 0))
-                held.append((s, reply(s)))
-            check(all(answer is not None and answer[5] == 0 for _, answer in held), '64 channels are served')
+                s = served(service)
+                check(s is not None, 'a channel is served while fewer than 64 are open')
+                if s:
+                    held.append(s)
+            check(len(held) == 64, '64 channels are served')
             with service.connect() as s:
-                s.sendall(header(1, 0))
-                check(reply(s) is None, 'a 65th channel is refused')
-            for s, _ in held:
+                check(not answers(s), 'a 65th channel is refused')
+            for s in held:
                 s.close()
-            time.sleep(0.5)
-            check(info(service).get('did') == first.get('did'), 'channels are served again once others close')
+            check(served(service) is not None, 'channels are served again once others close')
 
             # One key service per store.
             second_service = Service(root)

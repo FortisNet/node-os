@@ -1,6 +1,7 @@
 #include "outbound_https.h"
 #include "acme_client.h"
 #include "backup.h"
+#include "console.h"
 #include "first_boot.h"
 #include "node_keeper.h"
 #include "page_server.h"
@@ -826,6 +827,16 @@ HostFacts Controller::Facts(std::string_view state) {
     } catch (const std::exception&) { facts.node_version = "unreadable"; }
   }
   facts.runs_in = HostKind();
+  // Which services the node provides: only the named startup switches are
+  // read from its environment, and only whether each is 1, as the node reads
+  // them. Nothing else from that file reaches a page. A service without a
+  // switch is on whenever a node is installed, so with no node every service
+  // is off by default.
+  for (const auto& service : kNodeServices) {
+    const auto set = c_.environment.find(service.variable);
+    const bool on = *service.variable ? set != c_.environment.end() && set->second == "1" : installed;
+    facts.services.push_back({service.name, service.description, service.link, on});
+  }
   ReadIdentity(c_.keys_state / "identity.public", facts);
   facts.orchestrator.push_back({"Orchestrator",
                                 facts.runs_in == "container"
@@ -2228,7 +2239,7 @@ void Controller::Action(const std::string& action, const fs::path& package) {
     Adopt();
     ledger_->Publish();
     std::cout << Read(ledger_->PublicDirectory() / "current.json") << '\n';
-    // The same report the health page shows, for the operator's terminal.
+    // The health report, as /health.json has it, for the operator's terminal.
     std::cout << RenderHealthJson(Facts({}));
     return;
   }
@@ -2340,7 +2351,7 @@ int main(int argc, char** argv) {
     Require(argc >= 3 && argc <= 4,
             "usage: native-controller CONFIG "
             "start|stop|update|recover|status|adopt|"
-            "retry|supervise|certificates|backup|restore|releases|fetch|first-boot|keeper "
+            "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
             "[PACKAGE|FOLDER|VERSION]");
     const fs::path config = argv[1];
     const std::string action = argv[2];
@@ -2374,6 +2385,17 @@ int main(int argc, char** argv) {
         std::cout << error.what() << '\n';
         return 1;
       }
+    }
+    if (action == "console") {
+      // The operator's console (`fortis` with no arguments). It reads only the
+      // published reports, so it takes no lock and runs beside the supervisor.
+      const auto published = Configure(config, true).root / "deployment" / "public";
+      if (argc == 4) {
+        Require(std::string_view(argv[3]) == "snapshot", "console takes no argument but snapshot");
+        std::cout << fortis::host::console::Snapshot(fortis::host::console::Load(published), 100);
+        return 0;
+      }
+      return fortis::host::console::Run(published, self_path, config, "/var/log/fortis-orchestrator.log");
     }
     if (action == "keeper") {
       const auto plan = Plan(config);

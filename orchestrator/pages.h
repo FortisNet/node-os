@@ -47,6 +47,34 @@ struct UpdateFacts {
   uint64_t last_check_ms = 0, next_check_ms = 0;  // 0: not known
   std::vector<SkippedRelease> skipped;
 };
+/** One service the node provides: its home page's list (FortisNet/node,
+ * docs/node-home.md). Whether it is on comes from the node's startup switch. */
+struct NodeService {
+  std::string name, description;
+  std::string link;  // the node's page about it, for while the node serves
+  bool enabled = false;
+};
+/** The node's services and the switch that turns each on in the node's
+ * environment; an empty switch means on whenever a node is installed. The
+ * order is the node's.
+ * Each links to /dashboard/ and a short name taken from the service's own
+ * name (the node is to serve these pages). */
+struct NodeServiceSwitch {
+  const char *name, *description, *link, *variable;
+};
+inline constexpr NodeServiceSwitch kNodeServices[] = {
+    {"Price discovery", "Prices, history, candles and token discovery", "/dashboard/prices",
+     "FORTIS_NATIVE_PRICE_ROUTE_CANARY"},
+    {"News & media", "Publisher feeds, articles and reactions", "/dashboard/news", "FORTIS_NATIVE_NEWS_CANARY"},
+    {"AI models", "Model-backed conversations", "/dashboard/ai", "FORTIS_NATIVE_AI_CANARY"},
+    {"Network catalog", "Supported networks and their capabilities", "/dashboard/networks", ""},
+    {"Wallet & chain data", "Balances, transfers, NFTs, transactions", "/dashboard/wallets",
+     "FORTIS_NATIVE_ADDRESS_CANARY"},
+    {"Cross-chain quotes", "Routes from configured swap providers", "/dashboard/cross-chain",
+     "FORTIS_NATIVE_CROSS_CHAIN_CANARY"},
+    {"Tokenized stocks", "Stock and instrument interfaces", "/dashboard/stocks", "FORTIS_NATIVE_ROBINHOOD_CANARY"},
+    {"Dash payments", "Payment resolution and proofs", "/dashboard/payments", "FORTIS_NATIVE_DASHPAY_CANARY"},
+};
 /** Everything the pages say, gathered by the administrator's side. */
 struct HostFacts {
   uint64_t generated_ms = 0;
@@ -75,6 +103,9 @@ struct HostFacts {
   // The node's public identity, when the key service has published it
   // (docs/fortis-did.md); both empty otherwise.
   std::string did, machine_id;
+  // What the node provides, as its configuration says (kNodeServices). Shown
+  // whether or not a node runs: before, it is what the node will provide.
+  std::vector<NodeService> services;
 };
 
 /** A date as the pages show it: "25 November 2026, 04:40 UTC". */
@@ -88,7 +119,7 @@ std::string RenderHealthJson(const HostFacts& facts);
  * pages. Unlike the health report it carries no verdict: a newer release
  * or an unreachable store does not make a host unhealthy. */
 std::string RenderNodeJson(const HostFacts& facts);
-/** The same report as a page in the first page's design. */
+/** /health as a page: it sends the browser to the first page. */
 std::string RenderHealthPage(const HostFacts& facts);
 /** The first page. */
 std::string RenderFirstPage(const HostFacts& facts);

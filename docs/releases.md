@@ -159,8 +159,7 @@ newest release again.
 
 ### What the host shows
 
-The first page and the health page say in a sentence what the host is doing
-about releases: looking, found one and when it will be installed,
+The first page says in a sentence what the host is doing about releases: looking, found one and when it will be installed,
 downloading, verifying, installing, or which newer release it skipped and
 why. `/node.json` says the same for tools:
 
@@ -269,4 +268,5 @@ given at creation ([image/README.md](../image/README.md#settings-at-creation-whe
 
 One gap remains with a format 1 list, which never expires: whoever controls
 the store can keep serving an old, validly signed one and so hide newer
-releases. The date of the last accepted list is on the health page.
+releases. The date of the last accepted list is in `/health.json` and
+`fortis status`.

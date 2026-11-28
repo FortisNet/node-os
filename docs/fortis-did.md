@@ -1178,14 +1178,15 @@ All of them run as root over SSH and talk to `admin.sock`.
 
 ### 13.6 The DID on the host's pages
 
-The orchestrator shows the node's public identity on the first page (`/`), the
-health page (`/health`), and in `/health.json` and `/node.json`:
+The orchestrator shows the node's public identity in a Node Identity card,
+with copy buttons, on the first page (`/`), and in `/health.json` and
+`/node.json`:
 
 ```json
 "identity": {"did": "did:fortis:pq2:5c0e…", "machine": "23f0fa94a8128aa4319eec3c910c54e5"}
 ```
 
-Each value is `null` while it is not known, and the pages then say that the
+Each value is `null` while it is not known, and the card then says that the
 identity has not been created yet. It is information, not a health check: a
 host without an identity is not unhealthy.
 
@@ -1472,7 +1473,7 @@ It is updated with every change.
 | The `pq2` manifest and DID, with the ML-DSA-87 root and the account key derived from the master as in the identity prototype | Done |
 | `kRuntimeCertificateLifetime` and its checks (`keys/key_policy.h`) | Done |
 | The stamp on every labelled signature; the signing log; checkpoints; machine statements; what peers check (`key_log.h`) | Done |
-| The DID on the first page, the health page, `/health.json` and `/node.json` | Done; shown once the key service runs |
+| The DID on the first page, `/health.json` and `/node.json` | Done; shown once the key service runs |
 | A separate XRPL account key (`xrpl:secp256k1:i`), in the next version of the identity format | Planned |
 | Native EVM and XRPL transaction signing, as separate operations with limits | Planned, when needed |
 | Archiving old signing log entries | Planned |

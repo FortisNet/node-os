@@ -35,6 +35,7 @@ It is always started as `native-controller CONFIG ACTION [ARGUMENT]`, where
 | `certificate-worker` | Asks Let's Encrypt for a certificate | its own unprivileged user | `CertificateWorker`, [native_update.cpp](../orchestrator/native_update.cpp) and [acme_client.cpp](../orchestrator/acme_client.cpp) |
 | `page-server` | Serves the status page while no node runs | in a container of its own | `RunPageServer`, [page_server.cpp](../orchestrator/page_server.cpp) |
 | `status`, `update`, `fetch`, `releases`, `backup`, `restore`, `stop`, `start`, `recover`, `retry`, `adopt`, `certificates` | One command, then exit: what `fortis ...` runs for an administrator | root | `Controller::Action`, [native_update.cpp](../orchestrator/native_update.cpp) |
+| `console` | The operator's ASCII console, `fortis` with no arguments: reads the published `health.json` and `node.json`, takes no lock, and runs the commands above as this program again | root, over SSH | `console::Run`, [console.cpp](../orchestrator/console.cpp) |
 
 The helpers are this same program run again in another mode. That is how
 the rule "the orchestrator runs no other program, except `crun`" holds: a
@@ -100,6 +101,8 @@ Docker's restart policy) starts it again.
 - **To change what a command does:** `Controller::Action`.
 - **To change what a tick does:** the `tick` branch at the end of the same
   function.
+- **To change the console:** [console.cpp](../orchestrator/console.cpp); it shows what `health.json` and
+  `node.json` hold, so a new fact goes into the JSON first ([pages.cpp](../orchestrator/pages.cpp)).
 - **To change a page or the JSON:** [pages.cpp](../orchestrator/pages.cpp);
   the facts it shows come from `Controller::Facts`.
 - **To change how the node is started:** [node_keeper.cpp](../orchestrator/node_keeper.cpp),
@@ -271,6 +274,28 @@ and the bootloader, whose replacement needs scripts the build does not run.) Rev
 rebuild with `FORTIS_UPDATE_PACKAGE_LOCK=1` and commit the two files. See [image/README.md](../image/README.md) for the arguments
 and [images.md](images.md) for what comes out.
 
+### Seeing the pages while you change them
+
+[tools/homepage_check.py](../tools/homepage_check.py) shows the host's pages
+(the first page, `/health.json` and `/node.json`) on your
+own computer, with no host, node or Docker:
+
+```sh
+python3 tools/homepage_check.py                # http://127.0.0.1:8000/, scenarios at /scenarios
+python3 tools/homepage_check.py --write DIR    # every page of every scenario, as files
+```
+
+It compiles the orchestrator's own [pages.cpp](../orchestrator/pages.cpp)
+with [assets/page-shell.html](../assets/page-shell.html), so what it shows is
+what a host shows. The facts are placeholders, one set per scenario (a host
+being set up, a healthy one, an update on its way, a stopped node, and so
+on), in [tools/homepage_check.cpp](../tools/homepage_check.cpp); add a
+scenario there to see another situation. Change the page code or the design
+and reload: the preview rebuilds itself, and shows a build error in the
+browser. It needs a C++23 compiler and the pinned Mbed TLS archive's headers,
+and it works on macOS, although the orchestrator itself builds only on
+Linux.
+
 ### Trying a container image on your own computer
 
 [image/test-container.sh](../image/test-container.sh) starts a container image
@@ -286,6 +311,21 @@ HTTPS under its system call filter.
 It only runs the image built for the computer's own processor. Docker can
 run programs of the other family by translating them, but the program that
 puts the node in its container (`crun`) does not survive that translation.
+
+To try a change to the orchestrator without building the release images,
+[image/build-dev-image.sh](../image/build-dev-image.sh) builds the
+orchestrator from this checkout, static and hardened as a release is, and
+puts it with the `fortis` command on top of the published container image,
+for this computer's processor. It is not a release: unsigned, and its version
+is `dev`.
+
+```sh
+./image/build-dev-image.sh                             # fortis-node-os:dev
+./image/test-container.sh fortis-node-os:dev --keep    # then: docker exec -it NAME fortis
+```
+
+The README's [Trying your changes on your own computer](../README.md#trying-your-changes-on-your-own-computer)
+lists what to do with it once it runs.
 
 
 ## Rules this code keeps

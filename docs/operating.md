@@ -71,8 +71,9 @@ once the certificate is issued and the node is installed.
 [image/README.md](../image/README.md) describes the steps.
 
 Each log is limited in size and keeps one older file beside it (`node.log.1`).
-From outside, `http://ADDRESS/health` and `/health.json` show the same health
-report without logging in.
+From outside, `http://ADDRESS/health.json` shows the health report without
+logging in; the first page shows the node's checks and what the host is doing
+about releases.
 
 **If SSH does not answer.** Use the cloud's own console (on DigitalOcean:
 the Droplet's page, Access, Recovery Console). The boot report is printed
@@ -87,14 +88,17 @@ writes five finished files, every few seconds and whenever something changes:
 
 | File | Shown at | What it is |
 | --- | --- | --- |
-| `index.html` | `/` | The first page: what this host is, the node's state in plain words, its public identity (DID), the installed release, what the host is doing about newer releases (or, without automatic updates, an available or staged update with the command to use), and links into the node |
-| `health.html` | `/health` | The health report as a page, with the node's DID |
+| `index.html` | `/` | The first page: the node's public identity (DID) with copy buttons; the services the node provides; the node's state, release and health checks with what the host is doing about newer releases (or, without automatic updates, an available or staged update with the command to use); and in the left column the machine, the node's state, the Node OS and node release, the host's name and address, and since when the node runs. The orchestrator's own checks are in `/health.json` and `fortis status` |
+| `health.html` | `/health` | A page that sends the browser to the first page. It stays because `/health` is answered from it, with the report's status code, which monitoring may read |
 | `health.json` | `/health.json` | The same report for monitoring tools, in a fixed, versioned form; `identity` holds the DID and machine ID ([fortis-did.md](fortis-did.md#136-the-did-on-the-hosts-pages)) |
 | `node.json` | `/node.json` | Which release runs, what this Node OS can run, what the host is doing about newer releases ([releases.md](releases.md#what-the-host-shows)), and the node's `identity` |
 | `health.status` | | One line, `STATUS WRITTEN_MS`, so whoever serves the report can answer with the right status code and notice a report that nobody refreshes |
 
-- **Self-contained.** One file each: no script, and nothing loaded from
-  elsewhere. The wordmark and the background image are inside the page.
+- **Self-contained.** One file each, with nothing loaded from
+  elsewhere. The wordmark, the background image and its floor light are
+  inside the page. Its one script is a few lines that make the identity's
+  copy buttons work; without it the buttons stay hidden and the values can
+  still be selected.
   [assets/page-shell.html](../assets/page-shell.html) is the design; the
   build compiles it into the orchestrator.
 - **Nothing private.** No paths, keys, setting values, device identifiers or

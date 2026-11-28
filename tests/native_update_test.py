@@ -731,12 +731,18 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertIn('The node is running', page)
         self.assertNotIn('http-equiv="refresh"', page)
         self.assertIn('href="https://blockchain.fortisnet.io/"', page)
-        self.assertIn('<a href="/dashboard">', page)
-        self.assertIn('This host is healthy', self.published('health.html'))
+        # Services link into the node while it serves; the network catalog is on whenever a node is installed.
+        self.assertIn('<a class="service" href="/dashboard/networks"><span class="dot ok" aria-hidden="true"></span>'
+                      '<div><strong>Network catalog</strong>', page)
+        # /health as a page sends the browser to the first page; the report itself is /health.json.
+        self.assertIn('<meta http-equiv="refresh" content="0; url=/">', self.published('health.html'))
         written = int(self.published('health.status').split()[1])
         self.assertLess(abs(written - time.time() * 1000), 30000)
-        # One self-contained file: no script, and nothing fetched from elsewhere.
-        for forbidden in ('<script', 'src="/', 'src="http', "url('/", 'url(/'):
+        # One self-contained file: nothing fetched from elsewhere, and one short
+        # inline script, the copy buttons', with no source of its own.
+        self.assertEqual(page.count('<script'), 1)
+        self.assertIn('<script>\n/* The page\'s one script', page)
+        for forbidden in ('<script src', 'src="/', 'src="http', "url('/", 'url(/'):
             self.assertNotIn(forbidden, page)
         self.assertLess(len(page), 512 * 1024)
         # `status` prints the same report for the operator.
@@ -748,8 +754,8 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertEqual(report['node']['checks'][0]['state'], 'failing')
         page = self.published('index.html')
         self.assertIn('The node is stopped', page)
-        self.assertIn('<li class="off">Dashboard</li>', page)
-        self.assertNotIn('href="/dashboard"', page)
+        self.assertIn('Network catalog', page)
+        self.assertNotIn('href="/dashboard/networks"', page)
 
     def test_pages_show_the_public_identity(self):
         # The key service publishes the public part of the identity; the pages show it.
@@ -762,6 +768,15 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertEqual(self.health()['identity'], unknown)
         self.assertEqual(json.loads(self.published('node.json'))['identity'], unknown)
         self.assertIn('Not created yet', self.published('index.html'))
+        # The foot of the left column also names the Node OS and since when the node runs.
+        for page in ('index.html',):
+            self.assertIn('<dt>Node OS</dt><dd>development</dd>', self.published(page))
+            self.assertIn('<dt>Running since</dt><dd>Not running</dd>', self.published(page))
+            self.assertIn('<dt>Node release</dt><dd>None installed</dd>', self.published(page))
+            self.assertIn('<ul class="tags" aria-label="This machine"><li>', self.published(page))
+            # The node's state as one attribute, with a dot coloured as the state is.
+            self.assertIn('<dt>Status</dt><dd role="status"><span class="dot wait" aria-hidden="true"></span>'
+                          'This host is being set up', self.published(page))
 
         did, machine = 'did:fortis:pq2:' + 'ab' * 64, 'cd' * 16
         (keys / 'identity.public').write_text(f'did={did}\nmachine={machine}\n')
@@ -769,7 +784,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         known = {'did': did, 'machine': machine}
         self.assertEqual(self.health()['identity'], known)
         self.assertEqual(json.loads(self.published('node.json'))['identity'], known)
-        for page in ('index.html', 'health.html'):
+        for page in ('index.html',):
             self.assertIn(f'<code class="did">{did}</code>', self.published(page))
             self.assertIn(f'<code class="did">{machine}</code>', self.published(page))
         # An identity is never shown from a file that is not exactly two well-formed values.
@@ -781,7 +796,45 @@ FORTIS_NATIVE_MIN_REQUESTS=0
             (keys / 'identity.public').write_text(bad)
             self.run_action('tick')
             self.assertEqual(self.health()['identity'], unknown, bad)
-            self.assertNotIn('<script>', self.published('index.html'))
+            # Only the page's own script: nothing from the file gets in.
+            self.assertEqual(self.published('index.html').count('<script'), 1)
+
+    def test_pages_list_the_node_services(self):
+        # From the node's own startup switches: on only when exactly 1, as the node reads them.
+        self.env_file.write_text('NODE_ENV=development\nFORTIS_NATIVE_NEWS_CANARY=1\nFORTIS_NATIVE_AI_CANARY=0\n'
+                                 'FORTIS_NATIVE_PRICE_ROUTE_CANARY=yes\nPROVIDER_API_KEY=secret-provider-key-123\n')
+        self.run_action('tick')
+        services = {s['name']: s['enabled'] for s in json.loads(self.published('node.json'))['services']}
+        self.assertEqual(services, {'Price discovery': False, 'News & media': True, 'AI models': False,
+                                    'Network catalog': False, 'Wallet & chain data': False, 'Cross-chain quotes': False,
+                                    'Tokenized stocks': False, 'Dash payments': False})
+        page = self.published('index.html')
+        # No node installed: the network catalog, which has no switch, is off too.
+        self.assertIn('1 OF 8 ENABLED', page)
+        self.assertIn('No node is installed yet.', page)
+        for name in ('index.html', 'health.html', 'health.json', 'node.json'):
+            self.assertNotIn('secret-provider-key-123', self.published(name))
+            self.assertNotIn('FORTIS_NATIVE_NEWS_CANARY', self.published(name))
+
+    def test_console_shows_what_the_first_page_shows(self):
+        # Before the orchestrator has published anything, the console says so.
+        self.assertIn('not published yet', self.run_action('console', 'snapshot').stdout)
+        self.run_action('update', self.release)
+        text = self.run_action('console', 'snapshot').stdout
+        for screen in ('== Overview ==', '== Services ==', '== Releases ==', '== Health ==', '== Identity =='):
+            self.assertIn(screen, text)
+        self.assertIn('The node is running', text)
+        self.assertIn('Healthy', text)
+        self.assertIn('NODE RELEASE    one', text)
+        self.assertIn('[on ] Network catalog', text)
+        self.assertIn('DID             Not created yet', text)
+        self.assertNotIn('\x1b[', text)   # plain text without a terminal
+        # The command itself: with no arguments the console, and a list of every command.
+        listed = subprocess.run(['sh', str(ROOT / 'image/files/fortis'), 'help'], capture_output=True, text=True)
+        self.assertEqual(listed.returncode, 0)
+        for command in ('fortis status', 'fortis fetch VERSION', 'fortis update VERSION', 'fortis backup',
+                        'fortis console snapshot'):
+            self.assertIn(command, listed.stdout)
 
     def test_pages_contain_nothing_private(self):
         self.env_file.write_text('NODE_ENV=development\nPROVIDER_API_KEY=secret-provider-key-123\n')
@@ -796,6 +849,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.release_store()
         self.run_action('fetch', 'one')
         self.run_action('update', 'one')
+        # What the operator does about releases is in the first page's node section.
         self.assertIn('The installed release is the newest one published', self.published('index.html'))
         publish_release.publish(self.store_folder, self.package('two'), self.key)
         self.run_action('releases')
@@ -886,9 +940,9 @@ FORTIS_NATIVE_MIN_REQUESTS=0
                          [{'version': 'three', 'reason': 'needs host interface 2; this Node OS offers 1 to 1'}])
         self.assertEqual([(event['version'], event['result']) for event in report['history']],
                          [('two', 'installed'), ('one', 'installed')])
-        # The pages say the same in words, and a release this host cannot run
-        # does not make it unhealthy.
-        for name in ('index.html', 'health.html'):
+        # The first page says the same in words, and a release this host cannot
+        # run does not make it unhealthy.
+        for name in ('index.html',):
             page = self.published(name)
             self.assertIn('Release two was installed.', page)
             self.assertIn('A newer release, three, was not installed: it needs host interface 2', page)

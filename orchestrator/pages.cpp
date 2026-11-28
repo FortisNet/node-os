@@ -77,6 +77,105 @@ std::string Section(std::string_view id, std::string_view title, std::string_vie
          std::string(id) + "\">" + std::string(title) + "</h2><span>" + std::string(label) + "</span></div>" +
          std::string(body) + "</section>\n";
 }
+/** The foot of the left column, on every page: the machine in tags
+ * (processors, memory, disk), then the node's state, which Node OS and node
+ * release run here, the host's name and address, and since when it has run. */
+std::string FootFacts(const HostFacts& facts) {
+  // The node's state first, as one attribute: a dot coloured as the state is
+  // (serving, on its way, stopped), its headline, and what the host is
+  // waiting for, if anything.
+  const auto [headline, sentence] = StateWords(facts);
+  (void)sentence;
+  const char* kind = Serving(facts) ? "ok" : facts.node_state == "stopped" ? "bad" : "wait";
+  // The machine in three tags, then the attributes.
+  std::string out = "<ul class=\"tags\" aria-label=\"This machine\"><li>" + std::to_string(facts.processors) +
+                    (facts.processors == 1 ? " processor" : " processors") + "</li><li>" + Size(facts.memory_bytes) +
+                    " memory</li><li>" + Size(facts.disk_bytes) + " disk, " + Size(facts.disk_free_bytes) +
+                    " free</li></ul><dl class=\"foot-facts\"><dt>Status</dt><dd role=\"status\"><span class=\"dot " +
+                    kind + "\" aria-hidden=\"true\"></span>" + headline +
+                    (facts.waiting_for.empty() ? std::string() : "<small>" + Escape(facts.waiting_for) + "</small>") +
+                    "</dd><dt>Node OS</dt><dd>" + Escape(facts.orchestrator_version) +
+                    "</dd><dt>Node release</dt><dd>" +
+                    (facts.node_version.empty() ? std::string("None installed") : Escape(facts.node_version)) + "</dd>";
+  if (!facts.domain.empty()) out += "<dt>Name</dt><dd>" + Escape(facts.domain) + "</dd>";
+  if (!facts.address.empty()) out += "<dt>Address</dt><dd>" + Escape(facts.address) + "</dd>";
+  out += "<dt>Running since</dt><dd>" +
+         (facts.node_since_ms ? Escape(Date(facts.node_since_ms)) : std::string("Not running")) + "</dd></dl>";
+  return out;
+}
+/** The node's identity, as a card, on both
+ * pages: its DID and machine, or that it has not been created yet. A DID is
+ * long: it wraps anywhere. */
+std::string IdentityCard(const HostFacts& facts) {
+  if (facts.did.empty())
+    return "<div class=\"banner wait identity\"><strong>Node Identity</strong><span>Not created yet. The key service "
+           "makes this node's identity the first time it starts.</span></div>\n";
+  // Each value with a copy button, which the page's one script shows and
+  // makes work; without scripts there is no button, and the value can still
+  // be selected.
+  const auto value = [](std::string_view label, const std::string& text) {
+    return "<dt>" + std::string(label) + "</dt><dd><code class=\"did\">" + Escape(text) +
+           "</code><button class=\"copy\" type=\"button\" hidden aria-label=\"Copy the " + std::string(label) +
+           "\">COPY</button></dd>";
+  };
+  return "<div class=\"banner identity\"><strong>Node Identity</strong><dl class=\"facts\">" + value("DID", facts.did) +
+         value("Machine", facts.machine_id) + "</dl></div>\n";
+}
+/** FortisNet's line. The first page has it above its headline; the other
+ * pages at the foot of the left column. */
+constexpr std::string_view kTagline = "Intelligence needs somewhere to connect";
+std::string NodeUpdates(const HostFacts& facts);
+/** What the host does about node releases, in the first page's node section: what
+ * automatic updates are doing, or, without them, the operator's next command. */
+std::string Updates(const HostFacts& facts) {
+  if (facts.automatic_updates)
+    return NodeUpdates(facts) +
+           "<p class=\"note\">This host looks for new node releases by itself. It installs one only when it is "
+           "signed with the key in this image, and goes back to the release before it if the new one does not "
+           "hold.</p>";
+  if (!facts.store_configured)
+    return "<p class=\"note\">No release store is set. Releases are installed by the operator.</p>";
+  if (!facts.staged.empty()) {
+    std::string out =
+        "<p class=\"note\">Downloaded, verified and waiting. Nothing is installed until the operator says so:</p>";
+    for (const auto& version : facts.staged) out += "<p><code>fortis update " + Escape(version) + "</code></p>";
+    return out;
+  }
+  if (!facts.newest_release.empty() && facts.newest_release != facts.node_version)
+    return "<p class=\"note\">Release " + Escape(facts.newest_release) +
+           " is available. To download and verify it:</p><p><code>fortis fetch " + Escape(facts.newest_release) +
+           "</code></p>";
+  return "<p class=\"note\">The installed release is the newest one published.</p>";
+}
+/** What the node provides, very short: each service with a dot that is
+ * lit when it is on and the node serves, in two columns. Its name links to
+ * the node's page about it while the node serves; before, the list is what
+ * the node will provide once it runs. */
+std::string NodeServices(const HostFacts& facts) {
+  const bool serving = Serving(facts);
+  size_t on = 0;
+  std::string items;
+  for (const auto& service : facts.services) {
+    if (service.enabled) ++on;
+    const char* dot = !service.enabled ? "off" : serving ? "ok" : "idle";
+    // While the node serves, the whole entry of a service that is on is one
+    // link to its page; otherwise the entry is plain.
+    const bool linked = serving && service.enabled;
+    const std::string open =
+        linked ? "<a class=\"service\" href=\"" + Escape(service.link) + "\">" : std::string("<div class=\"service\">");
+    items += std::string("<li class=\"") + (service.enabled ? "on" : "off") + "\">" + open + "<span class=\"dot " +
+             dot + "\" aria-hidden=\"true\"></span><div><strong>" + Escape(service.name) + "</strong><span>" +
+             (service.enabled ? Escape(service.description) : std::string("Not enabled")) + "</span></div>" +
+             (linked ? "</a>" : "</div>") + "</li>";
+  }
+  std::string body = "<ul class=\"services\">" + items + "</ul>";
+  if (!serving)
+    body += "<p class=\"note\">" +
+            std::string(facts.node_version.empty() ? "No node is installed yet. " : "The node is not running. ") +
+            "These are the services it provides once it runs, as it is configured.</p>";
+  return Section("services", "Node services",
+                 std::to_string(on) + " OF " + std::to_string(facts.services.size()) + " ENABLED", body);
+}
 /** Fill the shell. Every value is already escaped or fixed text. */
 std::string Page(const HostFacts& facts, std::string_view title, std::string_view description, std::string_view eyebrow,
                  std::string_view headline, std::string_view content) {
@@ -95,16 +194,11 @@ std::string Page(const HostFacts& facts, std::string_view title, std::string_vie
   put("@REFRESH@", settled ? "" : "\n<meta http-equiv=\"refresh\" content=\"5\">");
   put("@EYEBROW@", eyebrow);
   put("@HEADLINE@", headline);
-  put("@TAGLINE@", "Intelligence needs somewhere<br>to connect, discover and act.");
-  put("@STAMP@", "WRITTEN " + Escape(Date(facts.generated_ms)));
+  // Once on a page: at the foot, unless it is already above the headline.
+  put("@TAGLINE@", eyebrow == kTagline ? "" : "<p>Intelligence needs somewhere<br>to connect</p>");
+  put("@FACTS@", FootFacts(facts));
   put("@CONTENT@", content);
   return page;
-}
-std::string Banner(const HostFacts& facts) {
-  const auto [headline, sentence] = StateWords(facts);
-  const char* kind = Serving(facts) ? "" : facts.node_state == "stopped" ? " bad" : " wait";
-  return std::string("<div class=\"banner") + kind + "\" role=\"status\"><strong>" + headline + "</strong><span>" +
-         sentence + (facts.waiting_for.empty() ? std::string() : " " + Escape(facts.waiting_for)) + "</span></div>\n";
 }
 std::string JsonChecks(const std::vector<HealthCheck>& checks) {
   std::string out = "[";
@@ -162,16 +256,6 @@ std::string JsonIdentity(const HostFacts& facts) {
   return ",\"identity\":{\"did\":" + (facts.did.empty() ? std::string("null") : Quote(facts.did)) +
          ",\"machine\":" + (facts.machine_id.empty() ? std::string("null") : Quote(facts.machine_id)) + "}";
 }
-/** The identity in words, for both pages. A DID is long: it wraps anywhere. */
-std::string IdentityFacts(const HostFacts& facts) {
-  if (facts.did.empty())
-    return "<p class=\"note\">Not created yet. The key service makes this node's identity the first time it "
-           "starts.</p>";
-  return "<dl class=\"facts\"><dt>DID</dt><dd><code class=\"did\">" + Escape(facts.did) +
-         "</code></dd><dt>Machine</dt><dd><code class=\"did\">" + Escape(facts.machine_id) +
-         "</code></dd></dl><p class=\"note\">The node's post-quantum identity. Anyone can check its signatures "
-         "against this DID, without asking a registry.</p>";
-}
 /** Replace `path` in one step, without forcing it to storage: these files
  * are rewritten every few seconds and rebuilt from scratch after a restart. */
 void Replace(const fs::path& path, std::string_view bytes) {
@@ -223,8 +307,20 @@ std::string RenderNodeJson(const HostFacts& facts) {
          ",\"hostInterfaceMin\":" + std::to_string(kHostInterfaceMin) +
          ",\"hostInterfaceMax\":" + std::to_string(kHostInterfaceMax) + ",\"channel\":" + Quote(facts.channel) +
          ",\"automaticUpdates\":" + (facts.automatic_updates ? "true" : "false") +
-         ",\"store\":" + (facts.store.empty() ? "null" : Quote(facts.store)) + "}" + JsonIdentity(facts) +
-         ",\"update\":{\"state\":" + Quote(update.state) + ",\"candidate\":";
+         ",\"store\":" + (facts.store.empty() ? "null" : Quote(facts.store)) +
+         ",\"address\":" + (facts.address.empty() ? "null" : Quote(facts.address)) +
+         ",\"name\":" + (facts.domain.empty() ? "null" : Quote(facts.domain)) +
+         "},\"machine\":{\"processors\":" + std::to_string(facts.processors) +
+         ",\"memoryBytes\":" + std::to_string(facts.memory_bytes) +
+         ",\"diskBytes\":" + std::to_string(facts.disk_bytes) +
+         ",\"diskFreeBytes\":" + std::to_string(facts.disk_free_bytes) +
+         "},\"waitingFor\":" + (facts.waiting_for.empty() ? std::string("null") : Quote(facts.waiting_for)) +
+         JsonIdentity(facts) + ",\"services\":[";
+  for (const auto& service : facts.services) {
+    if (out.back() != '[') out += ',';
+    out += "{\"name\":" + Quote(service.name) + ",\"enabled\":" + (service.enabled ? "true" : "false") + "}";
+  }
+  out += "],\"update\":{\"state\":" + Quote(update.state) + ",\"candidate\":";
   if (update.candidate_version.empty()) out += "null";
   else
     out += "{\"version\":" + Quote(update.candidate_version) +
@@ -235,7 +331,13 @@ std::string RenderNodeJson(const HostFacts& facts) {
          ",\"downloadedBytes\":" + (downloading ? std::to_string(update.downloaded_bytes) : "null") +
          ",\"lastCheckMs\":" + JsonNumberOrNull(update.last_check_ms) +
          ",\"nextCheckMs\":" + JsonNumberOrNull(update.next_check_ms) + ",\"message\":" + Quote(UpdateSentence(facts)) +
-         "},\"skipped\":[";
+         ",\"newest\":" + (facts.newest_release.empty() ? std::string("null") : Quote(facts.newest_release)) +
+         ",\"staged\":[";
+  for (const auto& version : facts.staged) {
+    if (out.back() != '[') out += ',';
+    out += Quote(version);
+  }
+  out += "]},\"skipped\":[";
   for (const auto& skipped : update.skipped) {
     if (out.back() != '[') out += ',';
     out += "{\"version\":" + Quote(skipped.version) + ",\"reason\":" + Quote(skipped.reason) + "}";
@@ -251,95 +353,28 @@ std::string RenderNodeJson(const HostFacts& facts) {
   return out + "]}\n";
 }
 
-std::string RenderHealthPage(const HostFacts& facts) {
-  const bool healthy = HealthStatus(facts) == 200;
-  std::string content = std::string("<div class=\"banner") + (healthy ? "" : " bad") + "\" role=\"status\"><strong>" +
-                        (healthy ? "This host is healthy" : "This host needs attention") + "</strong><span>" +
-                        Escape(StateWords(facts).first) + ". Report written " + Escape(Date(facts.generated_ms)) +
-                        ".</span></div>\n";
-  content += Section("orchestrator", "Orchestrator", "01 / HOST",
-                     "<p class=\"note\">What keeps this host running: it installs, updates and recovers the node. "
-                     "Version " +
-                         Escape(facts.orchestrator_version) + ".</p>" + Checks(facts.orchestrator));
-  std::string node = "<p class=\"note\">" + Escape(StateWords(facts).second);
-  if (!facts.node_version.empty()) node += " Release " + Escape(facts.node_version) + ".";
-  node += "</p>" + (facts.node.empty() ? std::string() : Checks(facts.node));
-  content += Section("node", "FortisNet node", "02 / NODE", node);
-  content += Section("identity", "Identity", "03 / DID", IdentityFacts(facts));
-  content += Section("updates", "Updates", "04 / RELEASES", NodeUpdates(facts));
-  content += Section("machines", "For monitoring tools", "05 / JSON",
-                     "<p class=\"note\">The same report is at <a href=\"/health.json\"><code>/health.json</code></a>. "
-                     "Both answer 200 when the orchestrator and the node above are healthy and 503 otherwise. "
-                     "Which release runs and what the host is doing about newer ones is at "
-                     "<a href=\"/node.json\"><code>/node.json</code></a>; that never makes a host "
-                     "unhealthy.</p>");
-  return Page(facts, "FortisNet node: health", "Whether this FortisNet node host is well.", "Health",
-              healthy ? "All<br><span>well.</span>" : "Needs<br><span>attention.</span>", content);
+/** The node on the first page: its state and release, its health checks,
+ * and what the host is doing about newer releases. */
+std::string NodeSection(const HostFacts& facts) {
+  std::string body = "<p class=\"note\">" + Escape(StateWords(facts).second);
+  if (!facts.node_version.empty()) body += " Release " + Escape(facts.node_version) + ".";
+  body += "</p>" + (facts.node.empty() ? std::string() : Checks(facts.node)) + Updates(facts);
+  return Section("node", "FortisNet node", facts.node_version.empty() ? "NOT INSTALLED" : "RELEASES", body);
+}
+
+/** /health as a page is no longer shown: it sends the browser to the first
+ * page. The file stays, because the page server and the node answer /health
+ * from it, with the report's status code (200 or 503), which monitoring may
+ * read; /health.json is the report itself. */
+std::string RenderHealthPage(const HostFacts&) {
+  return "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\">"
+         "<meta http-equiv=\"refresh\" content=\"0; url=/\"><title>FortisNet node</title></head>"
+         "<body><a href=\"/\">FortisNet node</a></body></html>\n";
 }
 
 std::string RenderFirstPage(const HostFacts& facts) {
-  std::string content = Banner(facts);
-  content +=
-      "<section class=\"intro\" aria-labelledby=\"about\"><p class=\"eyebrow\">A FortisNet node</p>"
-      "<h2 id=\"about\">Infrastructure for<br>people and AI.</h2><p>This machine runs a FortisNet node: "
-      "open infrastructure that wallets and applications connect to.</p>"
-      "<a href=\"https://blockchain.fortisnet.io/\">Learn about FortisNet &#8599;</a></section>\n";
-  std::string host =
-      "<dl class=\"facts\"><dt>Node OS</dt><dd>" + Escape(facts.orchestrator_version) + ", " +
-      Escape(facts.architecture) + ", " +
-      (facts.runs_in == "container" ? "in a container" : "on a machine of its own") + "</dd><dt>Node release</dt><dd>" +
-      (facts.node_version.empty() ? std::string("none installed") : Escape(facts.node_version)) + "</dd>";
-  if (!facts.address.empty()) host += "<dt>Address</dt><dd>" + Escape(facts.address) + "</dd>";
-  if (!facts.domain.empty()) host += "<dt>Name</dt><dd>" + Escape(facts.domain) + "</dd>";
-  host += "<dt>Processors</dt><dd>" + std::to_string(facts.processors) + "</dd><dt>Memory</dt><dd>" +
-          Size(facts.memory_bytes) + "</dd><dt>Disk</dt><dd>" + Size(facts.disk_bytes) + ", " +
-          Size(facts.disk_free_bytes) +
-          " free</dd></dl><p class=\"note\"><a href=\"/health\">Health of this host &#8594;</a></p>";
-  content += Section("host", "This host", "01 / HOST", host);
-  content += Section("identity", "Identity", "02 / DID", IdentityFacts(facts));
-
-  std::string updates;
-  if (facts.automatic_updates) {
-    updates = NodeUpdates(facts) +
-              "<p class=\"note\">This host looks for new node releases by itself. It installs one only when it is "
-              "signed with the key in this image, and goes back to the release before it if the new one does not "
-              "hold.</p>";
-  } else if (!facts.store_configured) {
-    updates = "<p class=\"note\">No release store is set. Releases are installed by the operator.</p>";
-  } else if (!facts.staged.empty()) {
-    updates =
-        "<p class=\"note\">Downloaded, verified and waiting. Nothing is installed until the operator says so:</p>";
-    for (const auto& version : facts.staged) updates += "<p><code>fortis update " + Escape(version) + "</code></p>";
-  } else if (!facts.newest_release.empty() && facts.newest_release != facts.node_version) {
-    updates = "<p class=\"note\">Release " + Escape(facts.newest_release) +
-              " is available. To download and verify it:</p><p><code>fortis fetch " + Escape(facts.newest_release) +
-              "</code></p>";
-  } else {
-    updates = "<p class=\"note\">The installed release is the newest one published.</p>";
-  }
-  content += Section("updates", "Updates", "03 / RELEASES", updates);
-
-  // Links into the node work only while it serves.
-  const bool serving = Serving(facts);
-  std::string links = "<ul class=\"links\">";
-  for (const auto& [address, label] :
-       std::initializer_list<std::pair<const char*, const char*>>{{"/dashboard", "Dashboard"},
-                                                                  {"/stats", "Statistics"},
-                                                                  {"/releases", "Releases"},
-                                                                  {"/doc", "API reference"}}) {
-    links += serving ? std::string("<li><a href=\"") + address + "\">" + label + " &#8594;</a></li>"
-                     : std::string("<li class=\"off\">") + label + "</li>";
-  }
-  links += "</ul>";
-  if (!serving)
-    links += "<p class=\"note\">These belong to the node and are not available while it is not running.</p>";
-  content += Section("inside", "Inside the node", "04 / NODE", links);
-  content += Section("care", "Worth knowing", "05 / NOTES",
-                     "<p class=\"note\">Backups made here stay on this machine. Protection against losing the machine "
-                     "itself needs the provider's backups or a copy kept elsewhere.</p>");
-  const auto [headline, sentence] = StateWords(facts);
-  (void)sentence;
-  return Page(facts, "FortisNet node", "A FortisNet node: what this host is and how it is doing.", Escape(headline),
+  std::string content = IdentityCard(facts) + NodeServices(facts) + NodeSection(facts);
+  return Page(facts, "FortisNet node", "A FortisNet node: what this host is and how it is doing.", kTagline,
               "One node.<br>Many<br><span>possibilities.</span>", content);
 }
 
