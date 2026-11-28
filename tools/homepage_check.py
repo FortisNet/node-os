@@ -141,6 +141,7 @@ class Preview(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
         if cookie:
+            # A scenario name from the list (letters and hyphens), never text from the request.
             self.send_header('Set-Cookie', f'scenario={cookie}; Path=/; SameSite=Strict')
         self.end_headers()
         if self.command != 'HEAD':
@@ -158,8 +159,12 @@ class Preview(http.server.BaseHTTPRequestHandler):
         asked = urllib.parse.parse_qs(url.query).get('scenario', [None])[0]
         jar = http.cookies.SimpleCookie(self.headers.get('Cookie', ''))
         kept = jar['scenario'].value if 'scenario' in jar else None
-        chosen = next((name for name in (asked, kept, DEFAULT_SCENARIO) if name in names), next(iter(names)))
-        cookie = chosen if asked in names else None
+        # Only a name from the program's own list is used or written back: what
+        # the request says is compared with the list, never copied out of it.
+        def listed(wanted):
+            return next((name for name in names if name == wanted), None)
+        chosen = listed(asked) or listed(kept) or listed(DEFAULT_SCENARIO) or next(iter(names))
+        cookie = listed(asked)
         if url.path == '/scenarios':
             return self.send(200, scenario_page(names, chosen), cookie=cookie)
         page = PAGES.get(url.path)
