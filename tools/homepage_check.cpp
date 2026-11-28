@@ -41,7 +41,7 @@ HostFacts Base() {
                     {"Disk", "121 GB free of 160 GB.", State::kHealthy},
                     {"Backups", "The last backup was made an hour ago.", State::kHealthy}};
   // As a node configured for prices, news, wallets and cross-chain quotes:
-  // the network catalog is always on; AI, stocks and Dash payments are off.
+  // the network catalog is on while a node is installed; AI, stocks and Dash payments are off.
   for (const auto& s : kNodeServices) {
     const std::string_view name = s.name;
     const bool on = !*s.variable || name == "Price discovery" || name == "News & media" ||
@@ -85,6 +85,8 @@ const std::map<std::string, std::pair<std::string, std::function<HostFacts()>>>&
           f.did.clear();
           f.machine_id.clear();
           f.waiting_for = "It is waiting for a certificate from Let's Encrypt.";
+          // A new host: no node installed and no switch set, so every service is off.
+          for (auto& service : f.services) service.enabled = false;
           f.orchestrator.push_back({"Setup", f.waiting_for, State::kWaiting});
           f.orchestrator.push_back({"Certificate", "Not issued yet.", State::kWaiting});
           return f;

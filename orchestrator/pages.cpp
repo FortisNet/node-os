@@ -161,8 +161,8 @@ std::string NodeServices(const HostFacts& facts) {
     // While the node serves, the whole entry of a service that is on is one
     // link to its page; otherwise the entry is plain.
     const bool linked = serving && service.enabled;
-    const std::string open = linked ? "<a class=\"service\" href=\"" + Escape(service.link) + "\">"
-                                    : std::string("<div class=\"service\">");
+    const std::string open =
+        linked ? "<a class=\"service\" href=\"" + Escape(service.link) + "\">" : std::string("<div class=\"service\">");
     items += std::string("<li class=\"") + (service.enabled ? "on" : "off") + "\">" + open + "<span class=\"dot " +
              dot + "\" aria-hidden=\"true\"></span><div><strong>" + Escape(service.name) + "</strong><span>" +
              (service.enabled ? Escape(service.description) : std::string("Not enabled")) + "</span></div>" +
@@ -307,8 +307,15 @@ std::string RenderNodeJson(const HostFacts& facts) {
          ",\"hostInterfaceMin\":" + std::to_string(kHostInterfaceMin) +
          ",\"hostInterfaceMax\":" + std::to_string(kHostInterfaceMax) + ",\"channel\":" + Quote(facts.channel) +
          ",\"automaticUpdates\":" + (facts.automatic_updates ? "true" : "false") +
-         ",\"store\":" + (facts.store.empty() ? "null" : Quote(facts.store)) + "}" + JsonIdentity(facts) +
-         ",\"services\":[";
+         ",\"store\":" + (facts.store.empty() ? "null" : Quote(facts.store)) +
+         ",\"address\":" + (facts.address.empty() ? "null" : Quote(facts.address)) +
+         ",\"name\":" + (facts.domain.empty() ? "null" : Quote(facts.domain)) +
+         "},\"machine\":{\"processors\":" + std::to_string(facts.processors) +
+         ",\"memoryBytes\":" + std::to_string(facts.memory_bytes) +
+         ",\"diskBytes\":" + std::to_string(facts.disk_bytes) +
+         ",\"diskFreeBytes\":" + std::to_string(facts.disk_free_bytes) +
+         "},\"waitingFor\":" + (facts.waiting_for.empty() ? std::string("null") : Quote(facts.waiting_for)) +
+         JsonIdentity(facts) + ",\"services\":[";
   for (const auto& service : facts.services) {
     if (out.back() != '[') out += ',';
     out += "{\"name\":" + Quote(service.name) + ",\"enabled\":" + (service.enabled ? "true" : "false") + "}";
@@ -324,7 +331,13 @@ std::string RenderNodeJson(const HostFacts& facts) {
          ",\"downloadedBytes\":" + (downloading ? std::to_string(update.downloaded_bytes) : "null") +
          ",\"lastCheckMs\":" + JsonNumberOrNull(update.last_check_ms) +
          ",\"nextCheckMs\":" + JsonNumberOrNull(update.next_check_ms) + ",\"message\":" + Quote(UpdateSentence(facts)) +
-         "},\"skipped\":[";
+         ",\"newest\":" + (facts.newest_release.empty() ? std::string("null") : Quote(facts.newest_release)) +
+         ",\"staged\":[";
+  for (const auto& version : facts.staged) {
+    if (out.back() != '[') out += ',';
+    out += Quote(version);
+  }
+  out += "]},\"skipped\":[";
   for (const auto& skipped : update.skipped) {
     if (out.back() != '[') out += ',';
     out += "{\"version\":" + Quote(skipped.version) + ",\"reason\":" + Quote(skipped.reason) + "}";

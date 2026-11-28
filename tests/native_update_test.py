@@ -731,7 +731,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertIn('The node is running', page)
         self.assertNotIn('http-equiv="refresh"', page)
         self.assertIn('href="https://blockchain.fortisnet.io/"', page)
-        # Services link into the node while it serves; the network catalog is always on.
+        # Services link into the node while it serves; the network catalog is on whenever a node is installed.
         self.assertIn('<a class="service" href="/dashboard/networks"><span class="dot ok" aria-hidden="true"></span>'
                       '<div><strong>Network catalog</strong>', page)
         # /health as a page sends the browser to the first page; the report itself is /health.json.
@@ -806,14 +806,35 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.run_action('tick')
         services = {s['name']: s['enabled'] for s in json.loads(self.published('node.json'))['services']}
         self.assertEqual(services, {'Price discovery': False, 'News & media': True, 'AI models': False,
-                                    'Network catalog': True, 'Wallet & chain data': False, 'Cross-chain quotes': False,
+                                    'Network catalog': False, 'Wallet & chain data': False, 'Cross-chain quotes': False,
                                     'Tokenized stocks': False, 'Dash payments': False})
         page = self.published('index.html')
-        self.assertIn('2 OF 8 ENABLED', page)
+        # No node installed: the network catalog, which has no switch, is off too.
+        self.assertIn('1 OF 8 ENABLED', page)
         self.assertIn('No node is installed yet.', page)
         for name in ('index.html', 'health.html', 'health.json', 'node.json'):
             self.assertNotIn('secret-provider-key-123', self.published(name))
             self.assertNotIn('FORTIS_NATIVE_NEWS_CANARY', self.published(name))
+
+    def test_console_shows_what_the_first_page_shows(self):
+        # Before the orchestrator has published anything, the console says so.
+        self.assertIn('not published yet', self.run_action('console', 'snapshot').stdout)
+        self.run_action('update', self.release)
+        text = self.run_action('console', 'snapshot').stdout
+        for screen in ('== Overview ==', '== Services ==', '== Releases ==', '== Health ==', '== Identity =='):
+            self.assertIn(screen, text)
+        self.assertIn('The node is running', text)
+        self.assertIn('Healthy', text)
+        self.assertIn('NODE RELEASE    one', text)
+        self.assertIn('[on ] Network catalog', text)
+        self.assertIn('DID             Not created yet', text)
+        self.assertNotIn('\x1b[', text)   # plain text without a terminal
+        # The command itself: with no arguments the console, and a list of every command.
+        listed = subprocess.run(['sh', str(ROOT / 'image/files/fortis'), 'help'], capture_output=True, text=True)
+        self.assertEqual(listed.returncode, 0)
+        for command in ('fortis status', 'fortis fetch VERSION', 'fortis update VERSION', 'fortis backup',
+                        'fortis console snapshot'):
+            self.assertIn(command, listed.stdout)
 
     def test_pages_contain_nothing_private(self):
         self.env_file.write_text('NODE_ENV=development\nPROVIDER_API_KEY=secret-provider-key-123\n')

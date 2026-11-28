@@ -1,4 +1,34 @@
 #!/bin/sh
-# The operator's command on a host: `doas fortis status`, `doas fortis releases`,
-# `doas fortis fetch VERSION`, `doas fortis update VERSION`, `doas fortis backup`.
+# The operator's command on a host, over SSH (doas fortis ... on a machine,
+# docker exec fortis-node fortis ... in a container).
+#
+#   fortis               the console: an ASCII screen of everything the first
+#                        page shows, with the commands a key away
+#   fortis COMMAND ...   one command, then exit; fortis help lists them
+if [ "$#" -eq 0 ]; then
+  set -- console
+fi
+case "$1" in
+  help | -h | --help)
+    cat <<'EOF'
+fortis                     The console: the node's state, identity, services, releases,
+                           the host's health and machine, and these commands, in one screen
+fortis status              The full health report and the running release, as JSON
+fortis releases            The releases the store offers, and which this host can run
+fortis fetch VERSION       Download and verify a release, without installing it
+fortis update VERSION      Install a downloaded release (or: fortis update FOLDER)
+fortis retry FOLDER        Install a release folder that was refused before
+fortis backup              Back up the node's database; prints the folder it wrote
+fortis restore FOLDER      Put a backup back, checking it first
+fortis stop                Stop the node; it stays stopped until started
+fortis start               Start the node
+fortis recover             Finish or undo an update that was interrupted
+fortis adopt               Take over a node that runs but is not recorded
+fortis certificates        Renew the HTTPS certificate if it is due
+fortis console snapshot    Every console screen once, as plain text
+fortis help                This list
+EOF
+    exit 0
+    ;;
+esac
 exec /usr/libexec/fortis/manage-native-node.sh /etc/fortis/orchestrator.conf "$@"

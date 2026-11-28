@@ -55,7 +55,8 @@ struct NodeService {
   bool enabled = false;
 };
 /** The node's services and the switch that turns each on in the node's
- * environment; an empty switch means always on. The order is the node's.
+ * environment; an empty switch means on whenever a node is installed. The
+ * order is the node's.
  * Each links to /dashboard/ and a short name taken from the service's own
  * name (the node is to serve these pages). */
 struct NodeServiceSwitch {
