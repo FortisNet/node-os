@@ -11,7 +11,8 @@
 # "node-VERSION" of this repository, which only maintainers can see, and
 # starts the "Sign node release" workflow. That workflow checks the draft,
 # waits for a reviewer to approve the signing, signs the manifests with the
-# release key, publishes the release and proposes it for the images.
+# release key and publishes the release. Ordinary releases are also proposed
+# for the images. Versions named commit-SHA are selected manually.
 #
 # Needs the GitHub CLI, logged in with write access. No key is involved here.
 set -eu

@@ -48,7 +48,8 @@ field() { sed -n "s/^$1=//p" "$2"; }
 for architecture in x86_64 aarch64; do
   for file in "$node_release/$architecture/fortis-node" "$node_release/$architecture/manifest" \
     "$node_release/$architecture/manifest.sig" "$orchestrator/$architecture/native-controller" \
-    "$orchestrator/$architecture/controller.manifest"; do
+    "$orchestrator/$architecture/controller.manifest" "$orchestrator/$architecture/fortis-keyd" \
+    "$orchestrator/$architecture/keyd.manifest"; do
     [ -f "$file" ] || { echo "Missing $file" >&2; exit 2; }
   done
   # The images trust exactly this key: refuse to bake in a release it did not sign.
@@ -56,7 +57,8 @@ for architecture in x86_64 aarch64; do
     "$node_release/$architecture/manifest" >/dev/null ||
     { echo "The $architecture node release is not signed by the given key." >&2; exit 1; }
   # Each release must be what its folder says: a host refuses the other kind.
-  for manifest in "$node_release/$architecture/manifest" "$orchestrator/$architecture/controller.manifest"; do
+  for manifest in "$node_release/$architecture/manifest" "$orchestrator/$architecture/controller.manifest" \
+    "$orchestrator/$architecture/keyd.manifest"; do
     [ "$(field architecture "$manifest")" = "$architecture" ] ||
       { echo "$manifest is not an $architecture release" >&2; exit 1; }
   done
@@ -118,11 +120,14 @@ docker run --rm --privileged \
   -v "$orchestrator/$architecture:/orchestrator:ro" \
   -e "BASE_NAME=$base_name" -e "OUTPUT_NAME=$output_name" -e "ARCHITECTURE=$architecture" -e "DISK=$2" \
   -e "IMAGE_COMMIT=$commit" -e "IMAGE_MODIFIED=$modified" -e "IMAGE_BUILT=$built" \
+  -e "IMAGE_TAG=$container_tag" \
   -e "UPDATE_LOCK=${FORTIS_UPDATE_PACKAGE_LOCK:-0}" \
   -e "ORCHESTRATOR_VERSION=$(field version "$orchestrator/$architecture/controller.manifest")" \
   -e "ORCHESTRATOR_SHA256=$(digest "$orchestrator/$architecture/native-controller")" \
+  -e "KEYD_SHA256=$(digest "$orchestrator/$architecture/fortis-keyd")" \
   -e "NODE_VERSION=$(field version "$node_release/$architecture/manifest")" \
   -e "NODE_SHA256=$(field sha256 "$node_release/$architecture/manifest")" \
+  -e "NODE_SOURCE_COMMIT=$(field source_commit "$node_release/$architecture/manifest")" \
   -e "KEY_SHA256=$(digest "$public_key")" \
   "$tools_image" sh -euc '
     apk add --no-cache qemu-img e2fsprogs-extra sfdisk python3 zerofree >/dev/null
@@ -178,7 +183,7 @@ docker run --rm --privileged \
 
     # The orchestrator, the one key it trusts, and one node release.
     install -d -m 755 /mnt/root/usr/libexec/fortis /mnt/root/usr/share/fortis /mnt/root/usr/share/fortis/node-release
-    install -m 755 /orchestrator/native-controller /image/files/manage-native-node.sh \
+    install -m 755 /orchestrator/native-controller /orchestrator/fortis-keyd /image/files/manage-native-node.sh \
       /image/files/run-native-service.sh /mnt/root/usr/libexec/fortis/
     install -m 755 /image/files/container-start.sh /mnt/root/usr/libexec/fortis/container-start.sh
     install -m 755 /image/files/fortis /mnt/root/usr/sbin/fortis
@@ -191,11 +196,13 @@ docker run --rm --privileged \
     install -m 600 /image/files/sshd-fortis.conf /mnt/root/etc/ssh/sshd_config.d/10-fortis.conf
     ln -sf /etc/init.d/nftables /mnt/root/etc/runlevels/boot/nftables
     ln -sf /etc/init.d/fortis-native /mnt/root/etc/runlevels/default/fortis-native
-    printf "image=fortis-node-os\narchitecture=%s\ncommit=%s\nmodified=%s\nbuilt=%s\nbase=%s\norchestrator=%s\norchestrator_sha256=%s\nnode=%s\nnode_sha256=%s\nrelease_key_sha256=%s\n" \
-      "$ARCHITECTURE" "$IMAGE_COMMIT" "$IMAGE_MODIFIED" "$IMAGE_BUILT" "${BASE_NAME%.qcow2}" "$ORCHESTRATOR_VERSION" \
-      "$ORCHESTRATOR_SHA256" "$NODE_VERSION" "$NODE_SHA256" "$KEY_SHA256" > /mnt/root/etc/fortis-image
+    printf "image=fortis-node-os\narchitecture=%s\ncommit=%s\nmodified=%s\nbuilt=%s\nbase=%s\nimage_tag=%s\norchestrator=%s\norchestrator_sha256=%s\nkeyd_sha256=%s\nnode=%s\nnode_sha256=%s\nnode_source_commit=%s\nrelease_key_sha256=%s\n" \
+      "$ARCHITECTURE" "$IMAGE_COMMIT" "$IMAGE_MODIFIED" "$IMAGE_BUILT" "${BASE_NAME%.qcow2}" "$IMAGE_TAG" \
+      "$ORCHESTRATOR_VERSION" "$ORCHESTRATOR_SHA256" "$KEYD_SHA256" "$NODE_VERSION" "$NODE_SHA256" \
+      "${NODE_SOURCE_COMMIT:-unknown}" "$KEY_SHA256" > /mnt/root/etc/fortis-image
     chmod 644 /mnt/root/etc/fortis-image
-    for path in /usr/bin/crun /usr/sbin/nft /usr/sbin/sshd /usr/libexec/fortis/native-controller /usr/sbin/fortis \
+    for path in /usr/bin/crun /usr/sbin/nft /usr/sbin/sshd /usr/libexec/fortis/native-controller \
+      /usr/libexec/fortis/fortis-keyd /usr/sbin/fortis \
       /usr/share/fortis/node-release/fortis-node /etc/runlevels/default/fortis-native /etc/runlevels/boot/nftables; do
       [ -e "/mnt/root$path" ] || [ -L "/mnt/root$path" ] || { echo "Missing $path in image" >&2; exit 1; }
     done
@@ -227,6 +234,9 @@ docker import --platform "$platform" \
   --change 'ENTRYPOINT ["/usr/libexec/fortis/container-start.sh"]' \
   --change 'VOLUME /var/lib/fortis' --change 'EXPOSE 80 443' --change 'STOPSIGNAL SIGTERM' \
   --change "LABEL io.fortisnet.image.commit=$commit" \
+  --change "LABEL org.opencontainers.image.revision=$commit" \
+  --change "LABEL io.fortisnet.image.tag=$container_tag" \
+  --change "LABEL io.fortisnet.image.modified=$modified" \
   "$rootfs" "$container_tag" >/dev/null
 unlink "$rootfs"
 docker save "$container_tag" | gzip > "$output_dir/$container_name.tmp"

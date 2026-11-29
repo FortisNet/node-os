@@ -12,6 +12,7 @@
 #include <iterator>
 #include <fstream>
 #include <iostream>
+#include <poll.h>
 #include <sstream>
 #include <string_view>
 #include <sys/ioctl.h>
@@ -247,6 +248,10 @@ void Overview(std::vector<std::string>& out, const Report& r, unsigned width, bo
 }
 
 void Services(std::vector<std::string>& out, const Report& r, unsigned width, bool color) {
+  if (r.services.empty()) {
+    Paragraph(out, "Service report unavailable.", width);
+    return;
+  }
   const bool serving = r.node_state == "serving";
   for (const auto& service : r.services) {
     const std::string mark =
@@ -261,10 +266,7 @@ void Services(std::vector<std::string>& out, const Report& r, unsigned width, bo
     out.push_back(Clip(line, width));
   }
   out.emplace_back();
-  Paragraph(out,
-            serving ? "On: the node provides it now. Off: its startup switch is not set in the node's environment."
-                    : "Set: switched on in the node's environment; the node provides it once it runs.",
-            width);
+  Paragraph(out, "The running node reports which services are enabled.", width);
 }
 
 void Releases(std::vector<std::string>& out, const Report& r, unsigned width, bool color) {
@@ -322,8 +324,8 @@ void Identity(std::vector<std::string>& out, const Report& r, unsigned width) {
             width);
   out.emplace_back();
   Paragraph(out,
-            "The key service is not part of this image yet. These commands arrive with it: fortis identity status, "
-            "backup, receive, export, import and retire.",
+            "The orchestrator starts the key service on boot. It reopens its stored keys after each restart. "
+            "Identity backup, transfer and retirement commands are planned.",
             width);
 }
 
@@ -338,20 +340,41 @@ void Log(std::vector<std::string>& out, const std::vector<std::string>& log, uns
   for (const auto& line : log) out.push_back(Clip(line, width));
 }
 
+enum class Prompt { kNone, kVersion, kUpdate, kFolder, kEnvName };
+
+struct ActionItem {
+  char key;
+  const char* command;
+  const char* label;
+  Prompt prompt = Prompt::kNone;
+  bool confirm = false;
+  const char* env_mode = nullptr;
+};
+
+constexpr ActionItem kActions[] = {
+    {'r', "releases", "List releases"},
+    {'f', "fetch", "Fetch a signed release", Prompt::kVersion},
+    {'u', "update", "Install a version, commit or local release", Prompt::kUpdate, true},
+    {'b', "backup", "Back up the node database"},
+    {'s', "stop", "Stop the node", Prompt::kNone, true},
+    {'t', "start", "Start the node"},
+    {'c', "certificates", "Check and renew HTTPS certificates"},
+    {'j', "status", "Show the full status report"},
+    {'x', "retry", "Retry a refused release folder", Prompt::kFolder, true},
+    {'d', "restore", "Restore a database backup folder", Prompt::kFolder, true},
+    {'e', "recover", "Recover an interrupted update", Prompt::kNone, true},
+    {'a', "adopt", "Adopt the running node"},
+    {'v', "env", "List node environment names", Prompt::kNone, false, "list"},
+    {'g', "env", "Read one node environment value", Prompt::kEnvName, false, "get"},
+    {'n', "env", "Set one node environment value", Prompt::kEnvName, false, "set"},
+    {'m', "env", "Remove one node environment override", Prompt::kEnvName, true, "unset"},
+};
+
 void Actions(std::vector<std::string>& out, unsigned width) {
-  const std::pair<const char*, const char*> actions[] = {
-      {"R", "releases      List the releases the store offers"},
-      {"F", "fetch         Download and verify a release (asks for its version)"},
-      {"U", "update        Install a downloaded release (asks for its version)"},
-      {"B", "backup        Back up the node's database"},
-      {"S", "stop          Stop the node (asks first)"},
-      {"T", "start         Start the node"},
-      {"C", "certificates  Renew the HTTPS certificate if it is due"},
-      {"J", "status        The full report, as JSON"},
-  };
-  for (const auto& [key, what] : actions) out.push_back(Clip(std::string("  ") + key + "  " + what, width));
+  for (const auto& action : kActions)
+    out.push_back(Clip(std::string(1, static_cast<char>(action.key - 'a' + 'A')) + "  " + action.label, width));
   out.emplace_back();
-  Paragraph(out, "Each runs as `fortis COMMAND` would, in this terminal; the console returns when it ends.", width);
+  Paragraph(out, "Enter runs the selected command. Commands open a prompt as needed.", width);
 }
 
 const std::pair<Screen, const char*> kScreens[] = {
@@ -376,26 +399,59 @@ class Terminal {
   ~Terminal() { Cooked(); }
   Terminal(const Terminal&) = delete;
   Terminal& operator=(const Terminal&) = delete;
-  bool Active() const { return active_; }
+  bool Active() const { return raw_; }
   void Raw() {
-    if (!active_) return;
+    if (!active_ || raw_) return;
     termios raw = saved_;
     raw.c_lflag &= static_cast<tcflag_t>(~(ICANON | ECHO));
     raw.c_cc[VMIN] = 0;
-    raw.c_cc[VTIME] = 10;  // a key, or a second, whichever comes first
-    (void)::tcsetattr(STDIN_FILENO, TCSANOW, &raw);
+    raw.c_cc[VTIME] = 0;
+    if (::tcsetattr(STDIN_FILENO, TCSANOW, &raw) != 0) return;
+    raw_ = true;
     std::cout << "\x1b[?1049h\x1b[?25l" << std::flush;
   }
   void Cooked() {
-    if (!active_) return;
+    if (!raw_) return;
     std::cout << "\x1b[?25h\x1b[?1049l" << std::flush;
     (void)::tcsetattr(STDIN_FILENO, TCSANOW, &saved_);
+    raw_ = false;
   }
 
  private:
   termios saved_{};
   bool active_ = false;
+  bool raw_ = false;
 };
+
+enum : int { kUp = 256, kDown, kRight, kLeft };
+
+int ReadByte(int timeout) {
+  pollfd input{STDIN_FILENO, POLLIN, 0};
+  const int ready = ::poll(&input, 1, timeout);
+  if (ready == 0 || (ready < 0 && errno == EINTR)) return 0;
+  unsigned char byte = 0;
+  if (ready > 0 && (input.revents & POLLIN)) {
+    const auto count = ::read(STDIN_FILENO, &byte, 1);
+    if (count == 1) return byte;
+    if (count < 0 && errno == EINTR) return 0;
+  }
+  g_stop = 1;
+  return 0;
+}
+
+int ReadKey() {
+  const int key = ReadByte(1000);
+  if (key != '\x1b') return key;
+  const int prefix = ReadByte(80);
+  if (prefix != '[' && prefix != 'O') return 0;
+  // Both CSI and application-cursor sequences can arrive in separate reads over SSH.
+  for (unsigned byte = 0; byte < 8; ++byte) {
+    const int code = ReadByte(80);
+    if (code >= 'A' && code <= 'D') return kUp + code - 'A';
+    if (code < 0x20 || code >= 0x40) break;
+  }
+  return 0;
+}
 
 std::pair<unsigned, unsigned> TerminalSize() {
   winsize size{};
@@ -414,10 +470,20 @@ std::vector<std::string> Tail(const std::filesystem::path& path, size_t lines) {
   return all;
 }
 
-/** One frame: title, tabs, the screen's lines, and a footer, all inside an ASCII box. */
+struct View {
+  size_t selection = 0;
+  size_t offset = 0;
+};
+
+size_t MenuSize(const Report& report, Screen screen) {
+  if (screen == Screen::kActions) return std::size(kActions);
+  return screen == Screen::kServices ? report.services.size() : 0;
+}
+
+/** One frame: title, tabs, a viewport into the screen, and keyboard help. */
 std::string Frame(const Report& report, Screen screen, unsigned cols, unsigned rows, bool color,
-                  const std::vector<std::string>& log, const std::string& notice) {
-  const unsigned width = std::clamp(cols, 60U, 120U);
+                  const std::vector<std::string>& log, const std::string& notice, View& view) {
+  const unsigned width = std::clamp(cols, 38U, 120U);
   const unsigned inner = width - 4;
   const std::string rule = "+" + std::string(width - 2, '-') + "+";
   const auto boxed = [&](std::string_view line) {
@@ -425,38 +491,74 @@ std::string Frame(const Report& report, Screen screen, unsigned cols, unsigned r
     return "| " + clipped + std::string(inner - Visible(clipped), ' ') + " |";
   };
   std::string title = Paint("FORTISNET NODE", "1;36", color) + "  " + Headline(report.node_state);
-  std::string tabs;
+  if (report.generated_ms) {
+    const auto timestamp = "  Updated " + updates::PageDate(report.generated_ms);
+    if (Visible(title) + timestamp.size() <= inner) title += timestamp;
+  }
+  std::vector<std::string> tabs;
+  size_t selected_tab = 0, through_selected = 0;
   for (size_t i = 0; i < std::size(kScreens); ++i) {
     const auto& [id, name] = kScreens[i];
     const std::string tab = std::to_string(i + 1) + " " + name;
-    tabs += id == screen ? Paint("[" + tab + "]", "7", color) : " " + tab + " ";
-    tabs += ' ';
+    tabs.push_back(id == screen ? Paint("[" + tab + "]", "7", color) : " " + tab + " ");
+    if (id == screen) selected_tab = i;
   }
-  std::vector<std::string> lines = report.readable ? Render(report, screen, inner, color, log)
-                                                   : std::vector<std::string>{
-                                                         "The orchestrator has not published its reports yet, or "
-                                                         "they cannot be read.",
-                                                         "They are written every few seconds while it runs."};
+  for (size_t i = 0; i <= selected_tab; ++i) through_selected += Visible(tabs[i]);
+  size_t first = 0;
+  while (through_selected > inner) through_selected -= Visible(tabs[first++]);
+  std::string tab_bar;
+  for (size_t i = first; i < tabs.size() && Visible(tab_bar) + Visible(tabs[i]) <= inner; ++i) tab_bar += tabs[i];
+  std::vector<std::string> lines = report.readable || screen == Screen::kActions
+                                       ? Render(report, screen, inner, color, log)
+                                       : std::vector<std::string>{
+                                             "The orchestrator has not published its reports yet, or "
+                                             "they cannot be read.",
+                                             "They are written every few seconds while it runs."};
   const size_t room = rows > 7 ? rows - 7 : 1;
-  if (lines.size() > room) {
-    lines.resize(room - 1);
-    lines.emplace_back("... a taller terminal shows the rest");
+  const auto menu = MenuSize(report, screen);
+  if (menu) {
+    view.selection = std::min(view.selection, menu - 1);
+    if (view.selection < view.offset) view.offset = view.selection;
+    if (view.selection - view.offset >= room) view.offset = view.selection - room + 1;
+    for (size_t i = 0; i < menu; ++i) lines[i] = (i == view.selection ? "> " : "  ") + lines[i];
   }
-  std::string out = "\x1b[H\x1b[2J" + rule + "\r\n" + boxed(title) + "\r\n" + boxed(tabs) + "\r\n" + rule + "\r\n";
-  for (const auto& line : lines) out += boxed(line) + "\r\n";
-  const std::string foot = notice.empty() ? "Updated " + updates::PageDate(report.generated_ms) +
-                                                "  -  refreshes by itself  -  1-7 screens, q quit"
+  const size_t end = lines.size() > room ? lines.size() - room : 0;
+  view.offset = std::min(view.offset, end);
+  const size_t start = screen == Screen::kLog ? end - view.offset : view.offset;
+  std::string out = "\x1b[H\x1b[2J" + rule + "\r\n" + boxed(title) + "\r\n" + boxed(tab_bar) + "\r\n" + rule + "\r\n";
+  for (size_t i = start; i < lines.size() && i - start < room; ++i) out += boxed(lines[i]) + "\r\n";
+  const std::string foot = notice.empty() ? (screen == Screen::kActions    ? "< > tabs  ^ v pick  Enter run  q"
+                                             : screen == Screen::kServices ? "< > tabs  ^ v pick  Space toggle"
+                                                                           : "< > tabs  ^ v scroll  q quit")
                                           : notice;
   out += boxed(foot) + "\r\n" + rule;
   return out;
 }
 
-/** A version as the operator typed it: what a release name may hold, or empty to cancel. */
-std::string AskVersion(const char* what) {
-  std::cout << what << " which version? (empty to cancel) " << std::flush;
+/** Read the argument the action needs, with an empty line to cancel. */
+std::string AskArgument(Prompt prompt) {
+  std::cout << (prompt == Prompt::kUpdate    ? "Enter a version, commit:SHA or absolute release folder"
+                : prompt == Prompt::kFolder  ? "Enter an absolute folder path"
+                : prompt == Prompt::kEnvName ? "Enter an environment name"
+                                             : "Enter a release version")
+            << " (empty to cancel): " << std::flush;
   std::string line;
   std::getline(std::cin, line);
-  const bool safe = !line.empty() && line.size() <= 64 && std::all_of(line.begin(), line.end(), [](char c) {
+  const std::string_view input(line);
+  if (prompt == Prompt::kEnvName) {
+    return line.size() <= 100 &&
+                   std::all_of(line.begin(), line.end(),
+                               [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; })
+               ? line
+               : std::string{};
+  }
+  if ((prompt == Prompt::kFolder || prompt == Prompt::kUpdate) && input.starts_with('/'))
+    return input.size() <= 512 && std::all_of(input.begin(), input.end(), [](char c) { return c >= ' ' && c <= '~'; })
+               ? line
+               : std::string();
+  if (prompt == Prompt::kFolder) return {};
+  const auto token = prompt == Prompt::kUpdate && input.starts_with("commit:") ? input.substr(7) : input;
+  const bool safe = !token.empty() && token.size() <= 64 && std::all_of(token.begin(), token.end(), [](char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
            c == '-';
   });
@@ -470,24 +572,31 @@ bool Confirm(const char* question) {
   return line == "yes";
 }
 
-/** `native-controller CONFIG ACTION [ARGUMENT]` in the foreground, as `fortis ACTION` runs it. */
+/** Run the controller in the foreground, as `fortis ACTION` does. */
 int RunAction(const std::string& self, const std::filesystem::path& config, const std::string& action,
-              const std::string& argument) {
-  std::cout << "\n$ fortis " << action << (argument.empty() ? "" : " " + argument) << "\n" << std::flush;
+              const std::string& argument, const std::string& second = {}) {
+  std::cout << "\n$ fortis " << action << (argument.empty() ? "" : " " + argument)
+            << (second.empty() ? "" : " " + second) << "\n"
+            << std::flush;
   const pid_t child = ::fork();
   if (child < 0) return 1;
   if (child == 0) {
     // Wait for a supervisor's tick rather than fail: the console is beside a running host.
     (void)::setenv("FORTIS_NATIVE_WAIT_LOCK", "1", 1);
-    std::string config_text = config.string(), action_text = action, argument_text = argument;
-    char* argv[] = {const_cast<char*>(self.c_str()), config_text.data(), action_text.data(),
-                    argument.empty() ? nullptr : argument_text.data(), nullptr};
+    std::string config_text = config.string(), action_text = action, argument_text = argument, second_text = second;
+    char* argv[] = {const_cast<char*>(self.c_str()),
+                    config_text.data(),
+                    action_text.data(),
+                    argument.empty() ? nullptr : argument_text.data(),
+                    second.empty() ? nullptr : second_text.data(),
+                    nullptr};
     ::execv(self.c_str(), argv);
     _exit(127);
   }
   int status = 0;
-  while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-  return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+  pid_t waited = 0;
+  do { waited = ::waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+  return waited == child && WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
 }  // namespace
 
@@ -578,69 +687,95 @@ int Run(const std::filesystem::path& published, const std::string& self, const s
   stop.sa_handler = OnStop;
   for (const int signal : {SIGINT, SIGTERM, SIGHUP}) (void)::sigaction(signal, &stop, nullptr);
   Terminal terminal;
-  Screen screen = Screen::kOverview;
+  if (!terminal.Active()) {
+    std::cout << Snapshot(Load(published), 100);
+    return 0;
+  }
+  constexpr size_t kLogLines = 200;
+  std::array<View, std::size(kScreens)> views{};
+  size_t tab = 0;
   std::string notice;
   while (!g_stop) {
+    const auto screen = kScreens[tab].first;
+    auto& view = views[tab];
     const auto [cols, rows] = TerminalSize();
     const auto report = Load(published);
-    const auto tail = screen == Screen::kLog ? Tail(log, rows > 8 ? rows - 8 : 1) : std::vector<std::string>{};
-    std::cout << Frame(report, screen, cols, rows, color, tail, notice) << std::flush;
+    const auto tail = screen == Screen::kLog ? Tail(log, kLogLines) : std::vector<std::string>{};
+    std::cout << Frame(report, screen, cols, rows, color, tail, notice, view) << std::flush;
     notice.clear();
-    char key = 0;
-    // A second without a key redraws, so the screen follows the host.
-    for (int waited = 0; waited < 2 && !g_stop; ++waited) {
-      const ssize_t got = ::read(STDIN_FILENO, &key, 1);
-      if (got == 1) break;
-      if (got < 0 && errno != EINTR) g_stop = 1;
-    }
+    const int key = ReadKey();
     if (key == 'q' || key == 'Q') break;
-    if (key >= '1' && key <= '7') {
-      screen = kScreens[static_cast<size_t>(key - '1')].first;
+    if (key == kLeft || key == kRight) {
+      tab = (tab + (key == kLeft ? std::size(kScreens) - 1 : 1)) % std::size(kScreens);
       continue;
     }
-    if (screen != Screen::kActions || key == 0) continue;
-    std::string action, argument;
-    switch (key) {
-      case 'r':
-      case 'R': action = "releases"; break;
-      case 'f':
-      case 'F': action = "fetch"; break;
-      case 'u':
-      case 'U': action = "update"; break;
-      case 'b':
-      case 'B': action = "backup"; break;
-      case 's':
-      case 'S': action = "stop"; break;
-      case 't':
-      case 'T': action = "start"; break;
-      case 'c':
-      case 'C': action = "certificates"; break;
-      case 'j':
-      case 'J': action = "status"; break;
-      default: continue;
+    if (key >= '1' && key <= '7') {
+      tab = static_cast<size_t>(key - '1');
+      continue;
     }
+    if (key == kUp || key == kDown) {
+      const auto menu = MenuSize(report, screen);
+      auto& position = menu ? view.selection : view.offset;
+      const bool advance = key == (screen == Screen::kLog ? kUp : kDown);
+      if (advance && (!menu || position + 1 < menu)) ++position;
+      if (!advance && position) --position;
+      continue;
+    }
+
+    std::string action, argument, second;
+    const ActionItem* item = nullptr;
+    if (screen == Screen::kServices && key == ' ' && !report.services.empty()) {
+      const auto& selected = report.services[view.selection];
+      const auto* service = std::find_if(std::begin(updates::kNodeServices), std::end(updates::kNodeServices),
+                                         [&](const auto& known) { return selected.name == known.name; });
+      if (service == std::end(updates::kNodeServices)) {
+        notice = "No operator switch for " + selected.name;
+        continue;
+      }
+      action = "service";
+      argument = selected.enabled ? "off" : "on";
+      second = service->id;
+    } else if (screen == Screen::kActions) {
+      const int lower = key >= 'A' && key <= 'Z' ? key - 'A' + 'a' : key;
+      item = key == '\r' || key == '\n' ? &kActions[view.selection]
+                                        : std::find_if(std::begin(kActions), std::end(kActions),
+                                                       [&](const auto& entry) { return entry.key == lower; });
+      if (item == std::end(kActions)) continue;
+      view.selection = static_cast<size_t>(item - std::begin(kActions));
+      action = item->command;
+    } else continue;
+
     terminal.Cooked();
     bool go = true;
-    if (action == "fetch" || action == "update") {
-      argument = AskVersion(action == "fetch" ? "Fetch:" : "Update to");
-      go = !argument.empty() && (action == "fetch" || Confirm(("Install " + argument + " now?").c_str()));
-    } else if (action == "stop") {
-      go = Confirm("Stop the node? It stays stopped until it is started again.");
+    if (item && item->prompt != Prompt::kNone) {
+      argument = AskArgument(item->prompt);
+      go = !argument.empty();
     }
+    if (item && item->env_mode) {
+      second = std::move(argument);
+      argument = item->env_mode;
+    }
+    if (go && item && item->confirm)
+      go = Confirm(("Run fortis " + action + (argument.empty() ? "" : " " + argument) +
+                    (second.empty() ? "" : " " + second) + "?")
+                       .c_str());
     if (go) {
-      const int code = RunAction(self, config, action, argument);
-      std::cout << "\n"
-                << (code == 0 ? "Done." : "It failed, exit code " + std::to_string(code) + ".")
-                << " Press Enter to return to the console." << std::flush;
-      std::string line;
-      std::getline(std::cin, line);
-      notice = "fortis " + action + (argument.empty() ? "" : " " + argument) +
+      const int code = RunAction(self, config, action, argument, second);
+      if (!g_stop && (item || code != 0)) {
+        std::cout << "\n"
+                  << (code == 0 ? "Done." : "It failed, exit code " + std::to_string(code) + ".")
+                  << " Press Enter to return to the console." << std::flush;
+        std::string line;
+        std::getline(std::cin, line);
+      }
+      notice = "fortis " + action + (argument.empty() ? "" : " " + argument) + (second.empty() ? "" : " " + second) +
                (code == 0 ? ": done" : ": failed, exit code " + std::to_string(code));
     } else {
       notice = "fortis " + action + ": cancelled";
     }
+    if (std::cin.eof()) break;
     std::cin.clear();
-    terminal.Raw();
+    if (!g_stop) terminal.Raw();
   }
   return 0;
 }

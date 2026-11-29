@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Build an unsigned release of the orchestrator and the sandbox manager:
+# Build an unsigned release of the orchestrator, sandbox manager and key service:
 # static, hardened programs for Linux, for one processor architecture. Sign
 # it on a trusted machine with sign-release.sh.
 #
@@ -49,9 +49,10 @@ docker run --rm --platform "$platform" --network none -v "$volume:/work" \
       CC="python3 /work/tools/compiler_audit.py /output/compiler-commands.jsonl gcc" \
       DEPENDENCY_CFLAGS="$hardening_c" \
       CXXFLAGS="-Os -std=c++23 -fno-rtti -ffp-contract=off -flto -ffunction-sections -fdata-sections $hardening_cxx $hardening_link -Wl,--gc-sections -Wl,-z,stack-size=2097152 -Wall -Wextra -Wpedantic -Werror -Wformat=2 -Wundef -Wcast-align -Woverloaded-virtual -Wnon-virtual-dtor" \
-      all unit-tests
+      all unit-tests build-release/key_client_tool
     python3 sandbox/tests/sandbox_cli_test.py build-release/fortis-sandbox
-    for program in native-controller fortis-sandbox; do
+    python3 tests/key_service_test.py build-release/fortis-keyd build-release/key_client_tool
+    for program in native-controller fortis-sandbox fortis-keyd; do
       cp "build-release/$program" "/output/$program.debug"
       strip --strip-all -o "/output/$program" "build-release/$program"
       # Fail closed if a loader or shared library reached the release.
@@ -65,6 +66,9 @@ docker run --rm --platform "$platform" --network none -v "$volume:/work" \
     cp /input/LICENSE /input/NOTICE /output/licenses/
     cp /input/third_party/native-runtime/* /output/licenses/
     cp build-release/mbedtls-3.6.7/LICENSE /output/licenses/mbedtls.LICENSE
+    cp /input/third_party/crypto/mldsa/LICENSE /output/licenses/mldsa.LICENSE
+    cp /input/third_party/crypto/sqisign/LICENSE /output/licenses/sqisign.LICENSE
+    cp /input/third_party/crypto/sqisign/NOTICE /output/licenses/sqisign.NOTICE
   '
 # Refuse a release whose inputs changed while it was being built.
 python3 verify.py --check-inputs
@@ -73,7 +77,8 @@ import hashlib, json, pathlib, sys
 release, version, architecture = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 report = json.loads(pathlib.Path('build-verify/report.json').read_text())
 inputs = hashlib.sha256(json.dumps(report['input_sha256'], sort_keys=True).encode()).hexdigest()
-for program, name in (('native-controller', 'controller.manifest'), ('fortis-sandbox', 'sandbox.manifest')):
+for program, name in (('native-controller', 'controller.manifest'), ('fortis-sandbox', 'sandbox.manifest'),
+                      ('fortis-keyd', 'keyd.manifest')):
     binary = (release / program).read_bytes()
     (release / name).write_text(f'format=1\nartifact={program}\nversion={version}\narchitecture={architecture}\n'
                                 f'sha256={hashlib.sha256(binary).hexdigest()}\nbytes={len(binary)}\n'

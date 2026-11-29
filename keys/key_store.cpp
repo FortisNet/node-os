@@ -418,6 +418,15 @@ KeyStore KeyStore::Open(const fs::path& folder) {
   // wrong disk is mounted: making a new one would silently change the DID.
   if (machine_file.size() && !identity_file.size())
     Fail("identity.key is missing although machine.key exists; restore it, or remove machine.key to start anew");
+  // Publish the identity first. An interrupted first boot can then finish by
+  // creating the machine key, without forgetting an identity already saved.
+  if (identity_file.size()) {
+    store.identity_ = LoadIdentity(identity_file);
+  } else {
+    store.identity_ = NewIdentity();
+    SaveIdentity(folder, store.identity_);
+    store.created_ = true;
+  }
   if (machine_file.size()) {
     store.machine_ = LoadMachine(machine_file);
   } else {
@@ -426,13 +435,6 @@ KeyStore KeyStore::Open(const fs::path& folder) {
     Check(store.machine_.key);
     SaveMachine(folder, store.machine_);
     store.new_machine_ = true;
-  }
-  if (identity_file.size()) {
-    store.identity_ = LoadIdentity(identity_file);
-  } else {
-    store.identity_ = NewIdentity();
-    SaveIdentity(folder, store.identity_);
-    store.created_ = true;
   }
   CheckAll(store.identity_, store.machine_);
   // The public part, for the orchestrator's pages: it reads this file, and

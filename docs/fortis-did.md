@@ -1,11 +1,10 @@
 # Fortis DID: the node's post-quantum identity, kept by the host
 
-Every FortisNet node has an identity: a name that other nodes can check
-without asking anybody, and secret keys that prove "this message really comes
-from that node". This document describes how Node OS creates that identity,
-keeps its secret keys away from the node program that uses them, lets the node
-sign with them very quickly anyway, and lets an administrator move them to
-another machine safely.
+Node OS creates a persistent DID and displays its public identity. The
+key service implements local signing and a signing log. The node signing
+connection, network proofs and portable encrypted identity recovery are
+planned. This document describes the design and implementation. Consult
+[the status table](#19-status) before relying on a capability in a release.
 
 It is written for a reader who has finished a first programming course. Every
 idea is explained before it is used. The second half goes down to the bytes on
@@ -502,7 +501,7 @@ first signature.
    user may read it). On the machine's first start the store is empty, so it
    makes the machine key and the complete node identity (section 13.4).
 3. **The key service listens** on `node.sock` and `admin.sock` in
-   `/run/fortis/keys/`. The folder belongs to `fortis-keys`, with mode `0700`,
+   `/run/fortis-keys/`. The folder belongs to the key service, with mode `0700`,
    so only it and root can reach the sockets.
 4. **The orchestrator connects** to `node.sock` as root. The key service
    accepts and marks this connection as a *node channel*: it can ask for public
@@ -1152,13 +1151,14 @@ it. A file that fails its checksum is never used.
    identity was lost or the wrong disk is mounted; making a new one would
    silently change the node's DID. An administrator restores the file, or
    removes `machine.key` to start the machine anew.
-3. If there is no `machine.key`: make the machine key from the kernel's random
-   number generator (`getrandom()`), and record the instance number.
-4. If there is no `identity.key`: make the node identity. A 32-byte master
+3. If there is no `identity.key`: make the node identity. A 32-byte master
    secret derives the ML-DSA-87 root and the secp256k1 account key, as in the
    `pq2` format, so they can be re-derived and checked; the SQIsign root and
    both runtime keys are made from fresh randomness. Write the manifest and
-   compute the DID.
+   compute the DID. Save the identity before creating the machine key so an
+   interrupted first boot can complete using the saved identity.
+4. If there is no `machine.key`: make the machine key from the kernel's random
+   number generator (`getrandom()`), and record the instance number.
 5. Check every key: the derived keys must be the ones the master derives, and
    a test signature with each private key must verify with its public key.
 6. Start serving.
@@ -1480,11 +1480,12 @@ It is updated with every change.
 | Refusing a second signature for the same consensus slot | Planned, with the consensus protocol |
 | Runtime certificates and daily renewal | Planned |
 | Hello, network proof and DID update as key-service operations | Planned |
-| Orchestrator: start the service as user `fortis-keys`, hand the connection to the node, `host_interface`; the key service in the images and releases | Planned |
+| Start and supervise `fortis-keyd` as UID/GID 10005; package it in the images and releases | Done |
+| Hand the key service connection to compatible node releases through `FORTIS_KEYS_FD` and `host_interface` | Planned |
 | `admin.sock` and the `fortis identity` commands, transfer with ML-KEM-1024 (another copied upstream: Mbed TLS 3.6 has none), backup, retire | Planned |
 | Backup in the prototype's `FRV2` format, which stores the ML-DSA and secp256k1 keys as PKCS#8 | Planned |
 | Audit log of administrator actions; per-channel rate limit on SQIsign signing | Planned |
-| `fortis-keyd` in the release build: stripped, hardening-audited, with a manifest; tests on the musl build | Planned, with the orchestrator |
+| `fortis-keyd` in the release build: stripped, hardening-audited, with a manifest; tests on the musl build | Done |
 | Known answers for SQIsign key generation and signing, with upstream's test-only random generator | Planned |
 | Instance-number check and new machine key | Planned |
 | Machine ID in the boot snapshot; one history per machine for peers | Planned, needs a change in the identity format |

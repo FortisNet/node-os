@@ -1,4 +1,5 @@
 #include "first_boot.h"
+#include "pages.h"
 #include <arpa/inet.h>
 #include <fstream>
 #include <iterator>
@@ -136,13 +137,13 @@ bool FirstBoot(const fs::path& config, const fs::path& prefix) {
                                           {"FORTIS_NATIVE_MIN_REQUESTS", "0"}};
   if (fs::is_regular_file(share / "recovery-public.pem"))
     host["FORTIS_NATIVE_RECOVERY_KEY"] = (share / "recovery-public.pem").string();
-  // What is left in the settings file replaces a default of the same name:
-  // the orchestrator's own settings are the FORTIS_NATIVE_ ones, everything
-  // else belongs to the node.
+  // Node service switches also use the FORTIS_NATIVE_ prefix.
   for (const auto& [key, value] : overrides) {
     Require(Token(key, 100) && value.find('\n') == std::string::npos && value.size() <= 2048,
             "invalid first-boot setting");
-    (key.starts_with("FORTIS_NATIVE_") ? host : node)[key] = value;
+    const bool node_service = std::any_of(std::begin(kNodeServices), std::end(kNodeServices),
+                                          [&](const auto& service) { return key == service.setting; });
+    (key.starts_with("FORTIS_NATIVE_") && !node_service ? host : node)[key] = value;
   }
   const auto text = [](const std::map<std::string, std::string>& values) {
     std::string out;

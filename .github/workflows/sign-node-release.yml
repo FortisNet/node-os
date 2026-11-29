@@ -7,8 +7,7 @@
 #   check   no secrets: is the draft what its manifests say it is?
 #   sign    waits for a reviewer's approval (environment "release-signing"),
 #           then signs the two manifests and publishes the release
-#   pin     proposes image/node-release.conf as a pull request; merging it
-#           builds the images with this node release
+#   pin     proposes ordinary releases for images. Commit builds are selected manually.
 #
 # The job that holds the key signs two small text files it has already
 # checked, and runs no code from the release or from the repository.
@@ -50,6 +49,16 @@ jobs:
           mkdir draft
           gh release download "$tag" --repo "$REPOSITORY" --dir draft
           field() { sed -n "s/^$1=//p" "$2"; }
+          commit=
+          if [[ "$VERSION" == commit-* ]]; then
+            commit=${VERSION#commit-}
+            [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid full Git commit SHA.' >&2; exit 1; }
+            source="$RUNNER_TEMP/node-main.git"
+            git init --bare "$source"
+            git --git-dir="$source" fetch --no-tags https://github.com/FortisNet/node.git main:refs/heads/main
+            git --git-dir="$source" merge-base --is-ancestor "$commit" refs/heads/main ||
+              { echo 'The source commit is not present on FortisNet/node main.' >&2; exit 1; }
+          fi
           {
             echo "## Node release \`$VERSION\`, waiting to be signed"
             echo
@@ -62,6 +71,10 @@ jobs:
             [ -f "$program" ] && [ -f "$manifest" ] || { echo "The draft lacks the $architecture files." >&2; exit 1; }
             [ ! -e "$manifest.sig" ] || { echo 'The draft already holds a signature.' >&2; exit 1; }
             [ "$(wc -c < "$manifest")" -le 1024 ] || { echo 'Manifest too large.' >&2; exit 1; }
+            if [ -n "$commit" ] && [ "$(field source_commit "$manifest")" != "$commit" ]; then
+              echo "The $architecture manifest names a different source commit." >&2
+              exit 1
+            fi
             described="$(field version "$manifest") $(field architecture "$manifest") $(field runtime "$manifest")"
             [ "$described" = "$VERSION $architecture linux-musl-static-v1" ] ||
               { echo "The $architecture manifest describes something else: $described" >&2; exit 1; }
@@ -135,6 +148,7 @@ jobs:
   pin:
     name: Propose it for the images
     needs: [check, sign]
+    if: ${{ !startsWith(inputs.version, 'commit-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

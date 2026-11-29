@@ -79,6 +79,7 @@ std::string InterfaceRefusal(unsigned needed) {
 ReleaseChoice ChooseRelease(const ReleaseIndex& index) {
   ReleaseChoice choice;
   for (auto entry = index.releases.rbegin(); entry != index.releases.rend(); ++entry) {
+    if (entry->version.starts_with("commit-") && Hex(std::string_view(entry->version).substr(7), 40)) continue;
     if (HostInterfaceOffered(entry->host_interface)) {
       choice.newest = *entry;
       break;

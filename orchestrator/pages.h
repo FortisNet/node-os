@@ -47,33 +47,30 @@ struct UpdateFacts {
   uint64_t last_check_ms = 0, next_check_ms = 0;  // 0: not known
   std::vector<SkippedRelease> skipped;
 };
-/** One service the node provides: its home page's list (FortisNet/node,
- * docs/node-home.md). Whether it is on comes from the node's startup switch. */
+/** One service reported by the running node. */
 struct NodeService {
   std::string name, description;
   std::string link;  // the node's page about it, for while the node serves
   bool enabled = false;
+  std::string id{}, api{};
 };
-/** The node's services and the switch that turns each on in the node's
- * environment; an empty switch means on whenever a node is installed. The
- * order is the node's.
- * Each links to /dashboard/ and a short name taken from the service's own
- * name (the node is to serve these pages). */
-struct NodeServiceSwitch {
-  const char *name, *description, *link, *variable;
+/** Display details for known service names. The node reports which exist and are enabled. */
+struct NodeServiceDetails {
+  const char *name, *description, *link, *id, *setting;
 };
-inline constexpr NodeServiceSwitch kNodeServices[] = {
-    {"Price discovery", "Prices, history, candles and token discovery", "/dashboard/prices",
+inline constexpr NodeServiceDetails kNodeServices[] = {
+    {"Price discovery", "Prices, history, candles and token discovery", "/doc", "prices",
      "FORTIS_NATIVE_PRICE_ROUTE_CANARY"},
-    {"News & media", "Publisher feeds, articles and reactions", "/dashboard/news", "FORTIS_NATIVE_NEWS_CANARY"},
-    {"AI models", "Model-backed conversations", "/dashboard/ai", "FORTIS_NATIVE_AI_CANARY"},
-    {"Network catalog", "Supported networks and their capabilities", "/dashboard/networks", ""},
-    {"Wallet & chain data", "Balances, transfers, NFTs, transactions", "/dashboard/wallets",
+    {"News & media", "Publisher feeds, articles and reactions", "/doc", "news", "FORTIS_NATIVE_NEWS_CANARY"},
+    {"AI models", "Model-backed conversations", "/ai", "ai", "FORTIS_NATIVE_AI_CANARY"},
+    {"Network catalog", "Supported networks and their capabilities", "/networks", "networks",
+     "FORTIS_NATIVE_NETWORK_CATALOG"},
+    {"Wallet & chain data", "Balances, transfers, NFTs, transactions", "/doc", "wallet",
      "FORTIS_NATIVE_ADDRESS_CANARY"},
-    {"Cross-chain quotes", "Routes from configured swap providers", "/dashboard/cross-chain",
+    {"Cross-chain quotes", "Routes from configured swap providers", "/doc", "cross-chain",
      "FORTIS_NATIVE_CROSS_CHAIN_CANARY"},
-    {"Tokenized stocks", "Stock and instrument interfaces", "/dashboard/stocks", "FORTIS_NATIVE_ROBINHOOD_CANARY"},
-    {"Dash payments", "Payment resolution and proofs", "/dashboard/payments", "FORTIS_NATIVE_DASHPAY_CANARY"},
+    {"Tokenized stocks", "Stock and instrument interfaces", "/doc", "stocks", "FORTIS_NATIVE_ROBINHOOD_CANARY"},
+    {"Dash payments", "Payment resolution and proofs", "/doc", "dash-payments", "FORTIS_NATIVE_DASHPAY_CANARY"},
 };
 /** Everything the pages say, gathered by the administrator's side. */
 struct HostFacts {
@@ -103,8 +100,7 @@ struct HostFacts {
   // The node's public identity, when the key service has published it
   // (docs/fortis-did.md); both empty otherwise.
   std::string did, machine_id;
-  // What the node provides, as its configuration says (kNodeServices). Shown
-  // whether or not a node runs: before, it is what the node will provide.
+  // Services from the running node, empty while no report is available.
   std::vector<NodeService> services;
 };
 

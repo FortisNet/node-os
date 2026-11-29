@@ -153,6 +153,10 @@ Set the environment's **deployment branches** to `main` only, so the key
 cannot be reached from another branch. A host trusts the key in its image
 for its whole life: replacing the key means new images.
 
+When something in this chain is lost or broken (a deleted pinned release,
+a missing secret, a lost or exposed key), follow
+[release-signing.md](release-signing.md).
+
 ### Setting the key up, once
 
 On a trusted computer, outside any repository:

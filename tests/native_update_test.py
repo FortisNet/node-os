@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host update state-machine contracts; a fake crun never starts real containers."""
 import hashlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,9 @@ import sys
 import tempfile
 import time
 import platform
+import pty
+import select
+import termios
 import unittest
 
 # Releases are per processor architecture; the orchestrator under test accepts its own.
@@ -62,8 +66,10 @@ if not preflight and not page:
  if (p/'fail-target').exists() and (p/'fail-target').read_text()==selected:
   (p/'database/acknowledged').write_text('candidate acknowledged write must survive rollback')
   unhealthy=True
+bad_environment = (p/'fail-environment').exists() and (p/'fail-environment').read_text() in config['process']['env']
+unhealthy = unhealthy or bad_environment
 s.setdefault('pids',{})[name]=os.getpid();save(s)
-signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
+signal.signal(signal.SIGTERM,lambda *_:sys.exit(2 if bad_environment else 0))
 pathlib.Path(a[a.index('--pid-file')+1]).write_text(str(os.getpid()))
 if not preflight and (p/'crash-loop').exists():time.sleep(.2);sys.exit(1)
 env=dict(v.split('=',1) for v in config['process']['env'])
@@ -95,8 +101,12 @@ def challenge(path):
  except (OSError,StopIteration):return 404,''
 def answer(path):
  if unhealthy:return 503,'{}'
- if path=='/v1/networks':return 401,'{}'
+ if path=='/v1/networks':return (404 if env.get('FORTIS_NATIVE_NETWORK_CATALOG')=='0' else 401),'{}'
  if preflight:return 200,'{"ok":true}'
+ if path=='/node-services.json':
+  return 200,json.dumps({'services':[{'name':'Network catalog','enabled':env.get('FORTIS_NATIVE_NETWORK_CATALOG')!='0'},
+                                    {'name':'Price discovery','enabled':True,'id':'prices',
+                                     'page':'/prices','api':'/api/v1/prices'}]})
  if path=='/errorsz':
   records=[]
   if selected=='releases/two' and (p/'incident-kind').exists():
@@ -234,7 +244,8 @@ FORTIS_NATIVE_MIN_REQUESTS=0
     def launched(self, kind='node'):
         return json.loads((self.path / f'config-{kind}.json').read_text())
 
-    def package(self, version, *, epoch=1, architecture=ARCHITECTURE, padding=0, machine=None, host_interface=None):
+    def package(self, version, *, epoch=1, architecture=ARCHITECTURE, padding=0, machine=None, host_interface=None,
+                source_commit=None):
         directory = self.path / ('upload-' + version)
         directory.mkdir()
         binary = bytearray(256)
@@ -249,10 +260,11 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         binary += os.urandom(padding)
         (directory / 'fortis-node').write_bytes(binary)
         (directory / 'manifest').write_text(
-            f'format=1\nversion={version}\narchitecture={architecture}\n'
+            f'format={2 if source_commit else 1}\nversion={version}\narchitecture={architecture}\n'
             f'runtime=linux-musl-static-v1\nstorage_epoch={epoch}\n'
             f'sha256={hashlib.sha256(binary).hexdigest()}\nbytes={len(binary)}\n'
-            + ('' if host_interface is None else f'host_interface={host_interface}\n'))
+            + ('' if host_interface is None else f'host_interface={host_interface}\n')
+            + (f'source_commit={source_commit}\nbuild_inputs_sha256={"b"*64}\n' if source_commit else ''))
         self.sign(directory)
         return directory
 
@@ -261,11 +273,14 @@ FORTIS_NATIVE_MIN_REQUESTS=0
                         str(directory / 'manifest.sig'), str(directory / 'manifest')],
                        check=True, capture_output=True)
 
-    def run_action(self, action, package=None, success=True):
+    def run_action(self, action, package=None, success=True, local=None, input_text=None):
         args = [str(ROOT / 'image/files/manage-native-node.sh'), str(self.config), action]
         if package:
             args.append(str(package))
-        result = subprocess.run(args, env=self.environment, capture_output=True, text=True, timeout=20)
+        if local:
+            args.append(str(local))
+        result = subprocess.run(args, env=self.environment, capture_output=True, text=True,
+                                timeout=20, input=input_text)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result
 
@@ -562,6 +577,23 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         folder = self.root / 'staged'
         return sorted(path.name for path in folder.iterdir()) if folder.exists() else []
 
+    def test_update_from_commit_checks_signed_provenance(self):
+        self.release_store()
+        commit = 'a' * 40
+        version = 'commit-' + commit
+        self.publish(self.package(version, source_commit=commit))
+        self.publish(self.package('commit-' + 'c' * 40, source_commit='d' * 40))
+        self.run_action('update-commit', commit)
+        self.assertEqual(self.selected(), 'releases/' + version)
+        self.assertIn('does not match the requested source commit',
+                      self.run_action('update', 'commit:' + 'c' * 40, success=False).stderr)
+        self.assertEqual(self.staged(), [version])
+        self.assertEqual(self.selected(), 'releases/' + version)
+        self.assertIn('full 40-character', self.run_action('update-commit', 'aaaa', success=False).stderr)
+        local = self.package('manually-signed', source_commit='e' * 40)
+        self.run_action('update-commit', 'e' * 40, local=local)
+        self.assertEqual(self.selected(), 'releases/manually-signed')
+
     def test_fetch_stages_and_update_installs_by_version(self):
         self.release_store()
         listing = self.run_action('releases').stdout
@@ -731,8 +763,12 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertIn('The node is running', page)
         self.assertNotIn('http-equiv="refresh"', page)
         self.assertIn('href="https://blockchain.fortisnet.io/"', page)
-        # Services link into the node while it serves; the network catalog is on whenever a node is installed.
-        self.assertIn('<a class="service" href="/dashboard/networks"><span class="dot ok" aria-hidden="true"></span>'
+        self.assertEqual(json.loads(self.published('node.json'))['services'], [
+            {'name': 'Network catalog', 'enabled': True},
+            {'name': 'Price discovery', 'enabled': True, 'id': 'prices',
+             'page': '/prices', 'api': '/api/v1/prices'}])
+        self.assertIn('<a class="service" href="/prices">', page)
+        self.assertIn('<a class="service" href="/networks"><span class="dot ok" aria-hidden="true"></span>'
                       '<div><strong>Network catalog</strong>', page)
         # /health as a page sends the browser to the first page; the report itself is /health.json.
         self.assertIn('<meta http-equiv="refresh" content="0; url=/">', self.published('health.html'))
@@ -754,8 +790,8 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertEqual(report['node']['checks'][0]['state'], 'failing')
         page = self.published('index.html')
         self.assertIn('The node is stopped', page)
-        self.assertIn('Network catalog', page)
-        self.assertNotIn('href="/dashboard/networks"', page)
+        self.assertIn('Service report unavailable.', page)
+        self.assertEqual(json.loads(self.published('node.json'))['services'], [])
 
     def test_pages_show_the_public_identity(self):
         # The key service publishes the public part of the identity; the pages show it.
@@ -800,21 +836,90 @@ FORTIS_NATIVE_MIN_REQUESTS=0
             self.assertEqual(self.published('index.html').count('<script'), 1)
 
     def test_pages_list_the_node_services(self):
-        # From the node's own startup switches: on only when exactly 1, as the node reads them.
+        # The host's environment deliberately disagrees with the node's report.
         self.env_file.write_text('NODE_ENV=development\nFORTIS_NATIVE_NEWS_CANARY=1\nFORTIS_NATIVE_AI_CANARY=0\n'
-                                 'FORTIS_NATIVE_PRICE_ROUTE_CANARY=yes\nPROVIDER_API_KEY=secret-provider-key-123\n')
+                                 'FORTIS_NATIVE_PRICE_ROUTE_CANARY=0\nPROVIDER_API_KEY=secret-provider-key-123\n')
         self.run_action('tick')
+        self.assertEqual(json.loads(self.published('node.json'))['services'], [])
+        self.assertIn('Service report unavailable.', self.published('index.html'))
+        self.run_action('update', self.release)
         services = {s['name']: s['enabled'] for s in json.loads(self.published('node.json'))['services']}
-        self.assertEqual(services, {'Price discovery': False, 'News & media': True, 'AI models': False,
-                                    'Network catalog': False, 'Wallet & chain data': False, 'Cross-chain quotes': False,
-                                    'Tokenized stocks': False, 'Dash payments': False})
-        page = self.published('index.html')
-        # No node installed: the network catalog, which has no switch, is off too.
-        self.assertIn('1 OF 8 ENABLED', page)
-        self.assertIn('No node is installed yet.', page)
+        self.assertEqual(services, {'Price discovery': True, 'Network catalog': True})
+        self.assertIn('2 OF 2 ENABLED', self.published('index.html'))
         for name in ('index.html', 'health.html', 'health.json', 'node.json'):
             self.assertNotIn('secret-provider-key-123', self.published(name))
             self.assertNotIn('FORTIS_NATIVE_NEWS_CANARY', self.published(name))
+
+    def test_operator_switches_network_service_and_node_reports_it(self):
+        self.run_action('update', self.release)
+        for mode, enabled in [('off', False), ('on', True)]:
+            self.run_action('service', mode, local='networks')
+            self.assertIn(f'FORTIS_NATIVE_NETWORK_CATALOG={int(enabled)}\n', self.env_file.read_text())
+            self.assertEqual(self.health()['status'], 200)
+            services = self.node_report()['services']
+            self.assertIn({'name': 'Network catalog', 'enabled': enabled}, services)
+
+    def test_operator_environment_persists_through_node_update_and_restart(self):
+        self.env_file.write_text('NODE_ENV=development\nCOINGECKO_TIER=demo\n')
+        setting = 'COINGECKO_API_KEY'
+        value = "fixture'key=123"
+        saved = self.run_action('env', 'set', local=setting, input_text=value + '\n')
+        self.assertIn('saved for the next start', saved.stdout)
+        self.assertNotIn(value, saved.stdout + saved.stderr)
+        self.assertFalse(self.node_running())
+        self.assertEqual((self.root / 'operator-node.env').stat().st_mode & 0o777, 0o600)
+        self.assertIn(setting, self.run_action('env', 'list').stdout.splitlines())
+        self.assertNotIn(value, self.run_action('env', 'list').stdout)
+        self.assertEqual(self.run_action('env', 'get', local=setting).stdout, value + '\n')
+        self.run_action('update', self.release)
+        self.assertIn(f'{setting}={value}', self.launched()['config']['process']['env'])
+        first_pid = self.keeper('state')
+        self.run_action('env', 'set', local='COINGECKO_TIER', input_text='pro\n')
+        self.assertNotEqual(self.keeper('state'), first_pid)
+        self.assertIn('COINGECKO_TIER=pro', self.launched()['config']['process']['env'])
+        self.run_action('env', 'set', local='COINGECKO_TIER', input_text='pro\n')
+        self.run_action('update', self.package('two'))
+        self.assertIn(f'{setting}={value}', self.launched()['config']['process']['env'])
+        self.assertIn('COINGECKO_TIER=pro', self.launched()['config']['process']['env'])
+        self.run_action('env', 'unset', local='COINGECKO_TIER')
+        self.assertIn('COINGECKO_TIER=demo', self.launched()['config']['process']['env'])
+        self.run_action('env', 'unset', local=setting)
+        self.run_action('env', 'get', local=setting, success=False)
+        for filename in ('index.html', 'health.json', 'node.json'):
+            self.assertNotIn(value, self.published(filename))
+            self.assertNotIn(setting, self.published(filename))
+
+    def test_operator_environment_rejects_runtime_fields_and_malformed_values(self):
+        for name in ('FORTIS_LISTEN_FDS', 'FORTIS_HTTPS_IP', 'FORTIS_NATIVE_NETWORK_CATALOG',
+                     'FORTIS_KEYS_FD', 'LD_PRELOAD', 'INVALID=NAME'):
+            self.run_action('env', 'set', local=name, input_text='value\n', success=False)
+        for value in ('one\ntwo\n', 'nul\x00byte\n', 'cr\r\n', 'a' * 4097 + '\n'):
+            self.run_action('env', 'set', local='COINGECKO_API_KEY', input_text=value, success=False)
+        self.assertFalse((self.root / 'operator-node.env').exists())
+
+    def test_operator_environment_rolls_back_an_unhealthy_restart(self):
+        self.run_action('env', 'set', local='COINGECKO_TIER', input_text='demo\n')
+        self.run_action('update', self.release)
+        (self.path / 'fail-environment').write_text('COINGECKO_TIER=pro')
+        rejected = self.run_action('env', 'set', local='COINGECKO_TIER', input_text='pro\n', success=False)
+        self.assertIn('previous settings restored', rejected.stderr)
+        self.assertTrue(self.node_running())
+        self.assertIn('COINGECKO_TIER=demo', self.launched()['config']['process']['env'])
+        self.assertFalse((self.root / 'operator-node.env.rollback').exists())
+
+    def test_interrupted_environment_change_can_be_recovered(self):
+        self.run_action('env', 'set', local='COINGECKO_TIER', input_text='demo\n')
+        self.run_action('update', self.release)
+        self.run_action('stop')
+        store = self.root / 'operator-node.env'
+        journal = self.root / 'operator-node.env.rollback'
+        journal.write_bytes(store.read_bytes())
+        journal.chmod(0o600)
+        store.write_text('COINGECKO_TIER="pro"\n')
+        self.run_action('recover')
+        self.assertTrue(self.node_running())
+        self.assertIn('COINGECKO_TIER=demo', self.launched()['config']['process']['env'])
+        self.assertFalse(journal.exists())
 
     def test_console_shows_what_the_first_page_shows(self):
         # Before the orchestrator has published anything, the console says so.
@@ -835,6 +940,63 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         for command in ('fortis status', 'fortis fetch VERSION', 'fortis update VERSION', 'fortis backup',
                         'fortis console snapshot'):
             self.assertIn(command, listed.stdout)
+
+    def test_console_keyboard_navigation_and_commands(self):
+        self.run_action('update', self.release)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 13, 60, 0, 0))
+        process = subprocess.Popen([str(ROOT / 'image/files/manage-native-node.sh'), str(self.config), 'console'],
+                                   stdin=slave, stdout=slave, stderr=slave,
+                                   env={**self.environment, 'NO_COLOR': '1'})
+        pending = b''
+
+        def expect(expected):
+            nonlocal pending
+            deadline = time.monotonic() + 10
+            while expected not in pending:
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([master], [], [], left)[0]:
+                    self.fail(f'console did not show {expected!r}: {pending[-1600:]!r}')
+                pending += os.read(master, 8192)
+            pending = pending.split(expected, 1)[1]
+
+        try:
+            expect(b'[1 Overview]')
+            os.write(master, b'\x1bOC')  # Application-cursor Right.
+            expect(b'> [on ] Network catalog')
+            os.write(master, b'\x1b[B')
+            expect(b'> [on ] Price discovery')
+            os.write(master, b'\x1b[A ')
+            expect(b'> [off] Network catalog')
+            os.write(master, b' ')
+            expect(b'> [on ] Network catalog')
+            os.write(master, b'\x1b[D\x1b[D')
+            expect(b'[7 Actions]')
+            os.write(master, b'\x1b[B\x1b[B\r')
+            expect(b'Enter a version, commit:SHA or absolute release folder')
+            os.write(master, b'commit:' + b'a' * 40 + b'\n')
+            expect(b'Type yes to go on')
+            os.write(master, b'no\n')
+            expect(b'fortis update: cancelled')
+            os.write(master, b'n')
+            expect(b'Enter an environment name')
+            os.write(master, b'COINGECKO_API_KEY\n')
+            expect(b'Value (hidden):')
+            os.write(master, b'hidden-fixture-value\n')
+            expect(b'Press Enter to return to the console.')
+            self.assertNotIn(b'hidden-fixture-value', pending)
+            os.write(master, b'\n')
+            expect(b'fortis env set COINGECKO_API_KEY: done')
+            self.assertEqual(self.run_action('env', 'get', local='COINGECKO_API_KEY').stdout,
+                             'hidden-fixture-value\n')
+            os.write(master, b'q')
+            self.assertEqual(process.wait(timeout=10), 0)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
 
     def test_pages_contain_nothing_private(self):
         self.env_file.write_text('NODE_ENV=development\nPROVIDER_API_KEY=secret-provider-key-123\n')

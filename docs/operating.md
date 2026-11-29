@@ -36,7 +36,7 @@ new host. If the address was used by an earlier host, SSH refuses with a
 
 | What | Command | Notes |
 | --- | --- | --- |
-| Which image this is | `cat /etc/fortis-image` | Commit, build time, base image |
+| Which image this is | `cat /etc/fortis-image` | Docker build tag, source commit, modification flag, build time, and bundled node version |
 | The boot report (boot check image) | `cat /var/log/fortis-bootcheck.txt` | Written once, a minute or two after first boot |
 | The system log | `doas tail -n 200 /var/log/messages` | Boot, network, SSH and first-boot messages |
 | First-boot messages only | `doas grep tiny-cloud /var/log/messages` | Network setup, the SSH key, disk growth |
@@ -91,7 +91,7 @@ writes five finished files, every few seconds and whenever something changes:
 | `index.html` | `/` | The first page: the node's public identity (DID) with copy buttons; the services the node provides; the node's state, release and health checks with what the host is doing about newer releases (or, without automatic updates, an available or staged update with the command to use); and in the left column the machine, the node's state, the Node OS and node release, the host's name and address, and since when the node runs. The orchestrator's own checks are in `/health.json` and `fortis status` |
 | `health.html` | `/health` | A page that sends the browser to the first page. It stays because `/health` is answered from it, with the report's status code, which monitoring may read |
 | `health.json` | `/health.json` | The same report for monitoring tools, in a fixed, versioned form; `identity` holds the DID and machine ID ([fortis-did.md](fortis-did.md#136-the-did-on-the-hosts-pages)) |
-| `node.json` | `/node.json` | Which release runs, what this Node OS can run, what the host is doing about newer releases ([releases.md](releases.md#what-the-host-shows)), and the node's `identity` |
+| `node.json` | `/node.json` | The running release, update status, public identity, and services reported by the node |
 | `health.status` | | One line, `STATUS WRITTEN_MS`, so whoever serves the report can answer with the right status code and notice a report that nobody refreshes |
 
 - **Self-contained.** One file each, with nothing loaded from
@@ -102,22 +102,134 @@ writes five finished files, every few seconds and whenever something changes:
   [assets/page-shell.html](../assets/page-shell.html) is the design; the
   build compiles it into the orchestrator.
 - **Nothing private.** No paths, keys, setting values, device identifiers or
-  provider answers. The node's DID and machine ID are shown because they are
-  public by design: every signature the node makes carries them.
-- **200 or 503.** `/health` and `/health.json` answer 200 only when every
-  check is healthy and the node serves, and 503 when the report is more than
-  a minute old. `/node.json` always answers 200: a newer release, or a
-  release store that does not answer, does not make a host unhealthy.
+  provider answers. The DID and machine ID come from the key service's
+  public identity report.
+- **Health status.** `/health` and `/health.json` answer 200 for a fresh,
+  healthy report and 503 for an unhealthy, missing, or stale report.
+  See `kHealthFreshMs` in [pages.h](../orchestrator/pages.h) for the host
+  page server's limit. `/node.json` returns 200 when the report exists.
+  An available update or unreachable release store does not by itself
+  make a host unhealthy.
 - **Who serves them.** While no node runs (nothing installed yet, an update
   or a restart in progress, stopped), the page server does, on the public
   HTTP port, from its own container with no network. It serves exactly `/`,
   `/health`, `/health.json`, `/node.json` and certificate challenges, and
   answers anything else with a short notice.
 
-While the node runs, it serves these same files at `/`, `/health` and
-`/health.json`, over HTTPS. `/node.json` is new: a node release serves it
-once it knows the file, and until then it is answered only while no node
-runs.
+While a current node release runs, it serves the host's reports over
+HTTPS at `/`, `/health`, `/health.json`, and `/node.json`. Legacy
+releases may omit `/node.json` while serving. The host page server
+continues to serve that report while the node is stopped.
+
+## Node service controls
+
+All eight services default to on in the current node executable. To
+disable one, pass its ID to `fortis service off`. To restore it, use
+`fortis service on`. For example:
+
+```sh
+doas fortis service off ai
+doas fortis service on ai
+```
+
+For Docker, use your container's name in place of `fortis-node`:
+
+```sh
+docker exec fortis-node fortis service off ai
+docker exec fortis-node fortis service on ai
+```
+
+`fortis help` lists the IDs `prices`, `news`, `ai`, `networks`, `wallet`,
+`cross-chain`, `stocks`,
+and `dash-payments`. [Service IDs, settings, and routes](https://github.com/FortisNet/node/blob/main/docs/node-home.md#service-list)
+
+To do this in the console, run `doas fortis` on a machine or
+`docker exec -it fortis-node fortis` in Docker. Use **Left** and **Right**
+to reach **Services**, **Up** and **Down** to select an item, and **Space**
+to toggle it. On **Actions**, press **Enter** to run the selected command.
+When it asks for a version or folder, enter a value or submit a blank line
+to cancel. Actions such as update and restore ask for confirmation.
+
+The command saves the setting in `/etc/fortis/node.env`. If the service
+state changes on a running node, expect a short interruption while the
+node restarts. A stopped node applies the setting on its next start.
+Settings survive `docker restart` of the same container. When creating a
+replacement container, pass your chosen service settings at first boot.
+
+The node serves its own list at `/node-services.json`. Node OS reads it
+and publishes the same `services` list in `/node.json`, on the first page,
+and in console screen **2**. When the report includes service IDs and
+paths, the dashboard links to the node's page for each service, such as
+`/ai`. Its API index, such as `/api/v1/ai`, shows whether the service is
+enabled and which operations are registered. For disabled services, the
+page and API index stay available and operations return 404. Core routes
+such as `/healthz` stay available. The dashboard shows **Service report
+unavailable** when the running node cannot supply the list.
+
+## Node environment settings
+
+Use `fortis env` as the host administrator to manage settings that the
+node reads at startup. For example, on a Node OS machine:
+
+```sh
+doas fortis env set COINGECKO_TIER
+doas fortis env set COINGECKO_API_KEY
+doas fortis env list
+doas fortis env get COINGECKO_TIER
+```
+
+Enter `demo` or `pro` at the tier prompt, then enter the key at the key
+prompt. In Docker, replace `doas` with `docker exec -it fortis-node`,
+using your container's name. For automation, pass one value on standard
+input. Use `docker exec -i` with a pipe. The value is hidden in terminal
+input and is excluded from command-line arguments. `env list` shows
+names only. `env get NAME` prints the value to the terminal or pipe, so
+use it carefully with credentials.
+
+To do the same in the interactive `fortis` console, go to **Actions** and
+choose **List node environment names**, **Read one node environment
+value**, **Set one node environment value**, or **Remove one node
+environment override**. The prompts for reading, setting and removing
+an override accept a variable name. The set action then asks for its
+value with echo disabled.
+
+Names use uppercase letters, digits and underscores, beginning with a
+letter. Values are single printable lines. Find the current size limits
+and reserved names in `OperatorEnvName` and `OperatorEnvValue` in
+[the controller](../orchestrator/native_update.cpp). Node OS owns
+listener, identity and storage wiring. Use `fortis service` for the
+service switches. The node release defines which other variables it
+supports and validates them at startup. Check the
+[node configuration reference](https://github.com/FortisNet/node#configuration)
+for provider-specific options. Use either a CoinGecko key file or
+`COINGECKO_API_KEY` according to that release's configuration rules.
+
+The administrator-only override file is `operator-node.env` in the
+host state directory, `/var/lib/fortis/state` in the images. Overrides
+take precedence over `/etc/fortis/node.env`. Use `fortis env unset NAME`
+to drop an override and fall back to the base setting or the node's
+default. A signed node update reuses the same overrides. A Docker
+restart or replacement also retains them when it uses the same
+persistent host state volume.
+
+The keeper injects the effective environment when it launches the node.
+The node reads it once at startup and keeps the configuration in memory
+for the life of the process. It does not poll for changes.
+
+- When the node is running, `fortis env set` and `fortis env unset` apply
+  changes through a short restart of the node process. Node OS checks
+  readiness and restores the previous settings if startup fails. If the
+  restart is interrupted, the supervisor or `fortis recover` can restore
+  the previous settings.
+- When the node is stopped, the command saves the change for the next
+  start, when the node validates it.
+- Repeating the same override skips the restart. If you edit a referenced
+  file in place, such as an Ethereum RPC profile or checkpoint, run
+  `fortis stop` followed by `fortis start` to load the edited file.
+
+The database backup excludes these environment overrides. Keep a separate
+protected copy of the host configuration and provision credentials
+before restoring onto a fresh host.
 
 ## Updates of the node
 
@@ -130,6 +242,7 @@ installs something else. [releases.md](releases.md) has the whole story.
 | See what the host is doing about releases | Open `/`, or `/node.json` |
 | See what the store offers | `doas fortis releases` |
 | Install one release by hand | `doas fortis fetch VERSION`, then `doas fortis update VERSION` |
+| Select a signed main-branch build by commit | `doas fortis update-commit SHA`, or console **7 → U** and `commit:SHA` |
 | Keep a host on the release it has | Set `FORTIS_NATIVE_AUTO_UPDATE=0` in `/etc/fortis/orchestrator.conf` |
 | Follow the other channel | Set `FORTIS_NATIVE_CHANNEL=edge` (or `stable`). Having these two channels is provisional and expected to change |
 

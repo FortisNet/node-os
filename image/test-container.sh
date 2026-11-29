@@ -36,8 +36,9 @@ own=$(docker version --format '{{.Server.Arch}}')
   { echo "$image is built for $wanted and this computer's Docker runs $own: test it on a $wanted computer." >&2; exit 2; }
 
 cleanup() {
-  docker rm -f "$node" "$authority" >/dev/null 2>&1 || true
+  docker rm -fv "$node" "$authority" >/dev/null 2>&1 || true
   docker volume rm "$shared" >/dev/null 2>&1 || true
+  if [ -n "${trust:-}" ]; then rm -f "$trust"; fi
 }
 trap cleanup EXIT HUP INT TERM
 docker volume create "$shared" >/dev/null
@@ -83,20 +84,23 @@ docker run -d --name "$node" --network "container:$authority" ${FORTIS_TEST_RIGH
 
 trust=$(mktemp)
 docker cp "$authority:$ca" "$trust" >/dev/null
-report=
-attempts=0
-while [ "$attempts" -lt 40 ]; do
-  attempts=$((attempts + 1))
-  sleep 3
-  # The certificate is checked against the stand-in authority, as a browser
-  # checks a real one.
-  report=$(curl --silent --max-time 3 --cacert "$trust" "https://127.0.0.1:$port/health.json" || true)
-  case "$report" in *'"status":200'*'"state":"serving"'*) break ;; esac
-  report=
-done
-unlink "$trust"
-if [ -z "$report" ]; then
-  echo 'FAILED: the node did not come up healthy over HTTPS. The container said:' >&2
+wait_for_identity() {
+  attempts=0
+  while [ "$attempts" -lt 60 ]; do
+    attempts=$((attempts + 1))
+    sleep 3
+    report=$(curl --silent --max-time 3 --cacert "$trust" "https://127.0.0.1:$port/health.json" || true)
+    case "$report" in
+      *'"status":200'*'"state":"serving"'*)
+        identity=$(printf '%s\n' "$report" | sed -nE 's/.*"identity":\{"did":"(did:fortis:pq2:[0-9a-f]{128})","machine":"([0-9a-f]{32})"\}.*/\1 \2/p')
+        if [ -n "$identity" ] && docker exec "$node" test -S /run/fortis-keys/node.sock; then return 0; fi
+        ;;
+    esac
+  done
+  return 1
+}
+if ! wait_for_identity; then
+  echo 'FAILED: the node did not come up healthy with a DID over HTTPS. The container said:' >&2
   docker logs "$node" 2>&1 | tail -n 40 | uniq -c >&2
   # The orchestrator only knows that the container runtime refused. Ask the
   # runtime itself why, with the first bundle the orchestrator prepared.
@@ -111,16 +115,29 @@ if [ -z "$report" ]; then
     grep " /sys/fs/cgroup " /proc/mounts; cat /sys/fs/cgroup/cgroup.subtree_control' >&2 || true
   exit 1
 fi
+first_identity=$identity
+first_attempts=$attempts
+docker restart "$node" >/dev/null
+if ! wait_for_identity || [ "$identity" != "$first_identity" ]; then
+  echo 'FAILED: the node did not serve the same DID and machine ID after restart.' >&2
+  docker logs "$node" 2>&1 | tail -n 30 >&2
+  exit 1
+fi
+did=${identity%% *}
+page=$(curl --silent --fail --max-time 5 --cacert "$trust" "https://127.0.0.1:$port/")
+case "$page" in *"$did"*) ;; *) echo 'FAILED: the DID is missing from the status page.' >&2; exit 1 ;; esac
+rm -f "$trust"
 filtered=$(docker exec "$node" sh -c 'grep -l "^Seccomp:.2" /proc/[0-9]*/status 2>/dev/null | wc -l')
 [ "$filtered" -ge 1 ] || { echo 'FAILED: no process runs under the system call filter.' >&2; exit 1; }
-echo "PASSED after about $((attempts * 3)) s"
+echo "PASSED after about $((first_attempts * 3)) s on first boot"
 docker exec "$node" sed -n '1,3p' /etc/fortis-image
 printf '%s\n' "$report" | sed -n 's/.*\("runsIn":"[a-z]*"\).*/\1/p'
 printf '%s\n' "$report" | sed -n 's/.*"node":{"state":"\([a-z]*\)","version":"\([^"]*\)".*/node \1, version \2/p'
 echo "node process under the system call filter: yes"
+echo "DID on the status page and unchanged after restart: $did"
 docker logs "$node" 2>&1 | grep -v 'Page server not started' | head -n 8
 if [ "$keep" = --keep ]; then
   trap - EXIT HUP INT TERM
   echo "Left running. Page: https://127.0.0.1:$port/ (its certificate is from the stand-in authority, so a browser will warn)."
-  echo "Remove with: docker rm -f $node $authority && docker volume rm $shared"
+  echo "Remove with: docker rm -fv $node $authority && docker volume rm $shared"
 fi

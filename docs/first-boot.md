@@ -58,6 +58,15 @@ to `/var/log/fortis-orchestrator.log`. What can be set when the machine is
 created is described in
 [image/README.md](../image/README.md#settings-at-creation-when-wanted).
 
+## How a host creates its identity
+
+The supervisor starts `fortis-keyd` after configuring the host. On the
+first start with an empty store, the service creates the node's identity
+and publishes the DID and machine ID on the status page. It reopens the
+same keys after restart. Docker labs keep the key store under
+`/var/lib/fortis/keys`, in the volume mounted at `/var/lib/fortis`.
+[Fortis DID](fortis-did.md#136-the-did-on-the-hosts-pages)
+
 ## How a host finds its public address
 
 A certificate is issued for the address the world reaches the host at. On a
@@ -77,3 +86,18 @@ certificate. A wrong answer therefore costs a failed request, nothing more.
 | --- | --- |
 | `FORTIS_HTTPS_IP` | Give the address yourself; then nobody is asked |
 | `FORTIS_NATIVE_ADDRESS_LOOKUP` | The services to ask, separated by spaces. Default `https://checkip.amazonaws.com https://icanhazip.com`. `off` asks nobody |
+
+## Local Docker and HTTPS
+
+`127.0.0.1` reaches only your own computer. The default certificate flow
+requires a public address that the certificate authority can reach.
+For local testing, run `./image/test-container.sh IMAGE --keep`. The
+script starts a local certificate authority, and Node OS automatically
+obtains a certificate during the first boot of its bundled node. Use the
+printed HTTPS URL, including its port. A browser may warn until it trusts
+the lab CA.
+
+If you start Node OS with its bundled install disabled so you can add a
+node by hand, run `fortis certificates` before the manual install. The
+manual guide shows how to configure the local authority and verify HTTPS
+with `curl --cacert`. [Manual Docker setup](https://github.com/FortisNet/node/blob/main/docs/manual-docker-test.md)
