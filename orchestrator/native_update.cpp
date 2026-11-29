@@ -2,6 +2,7 @@
 #include "acme_client.h"
 #include "backup.h"
 #include "console.h"
+#include "firewall.h"
 #include "first_boot.h"
 #include "node_keeper.h"
 #include "page_server.h"
@@ -223,7 +224,7 @@ bool OperatorEnvName(std::string_view name) {
   // The keeper supplies listener, identity and storage settings. Service
   // switches have their own command and its readiness check.
   for (const auto prefix :
-       {"FORTIS_NATIVE_", "FORTIS_HTTPS_", "FORTIS_ACME_", "FORTIS_KEYS_", "FORTIS_SANDBOX_", "LD_"})
+       {"FORTIS_NATIVE_", "FORTIS_HTTPS_", "FORTIS_ACME_", "FORTIS_KEYS_", "FORTIS_SANDBOX_", "FORTIS_FIREWALL_", "LD_"})
     if (name.starts_with(prefix)) return false;
   return name != "FORTIS_KV_DIR" && name != "FORTIS_KV_LOCK_MODE" && name != "FORTIS_RELEASE_STATUS_DIR" &&
          name != "FORTIS_LISTEN_FDS" && name != "FORTIS_HEALTH_PORT" && name != "FORTIS_HTTP_REDIRECT_PORT" &&
@@ -480,6 +481,8 @@ NodeContainer NodeRuntime(const Settings& c) {
   NodeContainer node;
   node.args = {"/app/current/fortis-node", "8080"};
   auto environment = c.environment;
+  environment.erase("FORTIS_FIREWALL_AUDIT_FD");
+  environment.erase("FORTIS_FIREWALL_AUDIT_STATS");
   environment["FORTIS_KV_DIR"] = "/data";
   environment["FORTIS_KV_LOCK_MODE"] = "native";
   environment.try_emplace("FORTIS_CA_BUNDLE_PATH", "/etc/ssl/certs/ca-certificates.crt");
@@ -615,6 +618,69 @@ uint64_t Little(std::string_view bytes, size_t at, size_t count) {
     value |= static_cast<uint64_t>(static_cast<unsigned char>(bytes[at + i])) << (8 * i);
   return value;
 }
+
+// Read only the ELF metadata. A view is borrowed until the next Window call.
+// Positional reads leave the descriptor at the start for the digest pass.
+class ElfReader {
+ public:
+  ElfReader(int descriptor, uint64_t size) : descriptor_(descriptor), size_(size) {}
+
+  std::string_view Window(uint64_t at, size_t count) {
+    Require(at <= size_ && count <= size_ - at && count <= buffer_.size(), "ELF field out of bounds");
+    if (at < start_ || at - start_ > length_ || count > length_ - (at - start_)) {
+      start_ = at;
+      length_ = 0;
+      const size_t wanted = static_cast<size_t>(std::min<uint64_t>(buffer_.size(), size_ - at));
+      while (length_ < wanted) {
+        const auto read = pread(descriptor_, buffer_.data() + length_, wanted - length_,
+                                static_cast<off_t>(start_ + length_));
+        if (read < 0 && errno == EINTR) continue;
+        Require(read > 0, "cannot read executable ELF metadata");
+        length_ += static_cast<size_t>(read);
+      }
+    }
+    return {buffer_.data() + (at - start_), count};
+  }
+
+ private:
+  int descriptor_;
+  uint64_t size_, start_ = 0;
+  size_t length_ = 0;
+  std::array<char, 8192> buffer_;
+};
+
+void VerifyElf(int descriptor, uint64_t bytes) {
+  ElfReader reader(descriptor, bytes);
+  const auto header = reader.Window(0, 64);
+  Require(header.substr(0, 7) == std::string_view("\x7f" "ELF\x02\x01\x01", 7) &&
+              Little(header, 18, 2) == kElfMachine && (Little(header, 16, 2) == 2 || Little(header, 16, 2) == 3),
+          "invalid executable ELF");
+  const auto offset = Little(header, 32, 8), size = Little(header, 54, 2), count = Little(header, 56, 2);
+  Require(size >= 56 && offset <= bytes && count <= (bytes - offset) / size, "invalid ELF program bounds");
+  bool stack = false;
+  for (uint64_t i = 0; i < count; ++i) {
+    const auto program = reader.Window(offset + i * size, 56);
+    const auto kind = Little(program, 0, 4);
+    Require(kind != 3, "ELF interpreter refused");
+    if (kind == 0x6474e551) {
+      stack = true;
+      Require(!(Little(program, 4, 4) & 1) && Little(program, 40, 8) >= 2 * 1024 * 1024,
+              "non-executable 2 MiB stack required");
+    }
+    if (kind == 2) {
+      const auto start = Little(program, 8, 8), length = Little(program, 32, 8);
+      Require(start <= bytes && length <= bytes - start && length % 16 == 0, "invalid ELF dynamic bounds");
+      bool terminated = false;
+      for (uint64_t position = start; position < start + length; position += 16) {
+        const auto tag = Little(reader.Window(position, 8), 0, 8);
+        Require(tag != 1 && tag != 15 && tag != 29, "shared library or search path refused");
+        if (!tag) { terminated = true; break; }
+      }
+      Require(terminated, "unterminated ELF dynamic table");
+    }
+  }
+  Require(stack, "ELF thread stack declaration absent");
+}
 /** Signed by the release key, or by the recovery key when one is installed. */
 bool Signed(const Settings& c, std::string_view message, std::string_view signature) {
   return SignatureValid(c.key, message, signature) ||
@@ -662,41 +728,18 @@ Release Verify(const Settings& c, const fs::path& directory) {
         (release.source.empty() || Hex(release.source, 40) || Hex(release.source)) && Hex(get("build_inputs_sha256")),
         "invalid source provenance");
   }
-  const auto binary = Read(directory / "fortis-node", 134217728);
-  Require(binary.size() == release.bytes && DigestBytes(binary) == release.digest, "executable hash mismatch");
-  Require(binary.size() >= 64 &&
-              std::string_view(binary).substr(0, 7) == std::string_view("\x7f"
-                                                                        "ELF\x02\x01\x01",
-                                                                        7) &&
-              Little(binary, 18, 2) == kElfMachine && (Little(binary, 16, 2) == 2 || Little(binary, 16, 2) == 3),
-          "invalid executable ELF");
-  const auto offset = Little(binary, 32, 8), size = Little(binary, 54, 2), count = Little(binary, 56, 2);
-  Require(size >= 56 && offset <= binary.size() && count <= (binary.size() - offset) / size,
-          "invalid ELF program bounds");
-  bool stack = false;
-  for (uint64_t i = 0; i < count; ++i) {
-    const auto at = static_cast<size_t>(offset + i * size);
-    const auto kind = Little(binary, at, 4);
-    Require(kind != 3, "ELF interpreter refused");
-    if (kind == 0x6474e551) {
-      stack = true;
-      Require(!(Little(binary, at + 4, 4) & 1) && Little(binary, at + 40, 8) >= 2 * 1024 * 1024,
-              "non-executable 2 MiB stack required");
-    }
-    if (kind == 2) {
-      const auto start = Little(binary, at + 8, 8), length = Little(binary, at + 32, 8);
-      Require(start <= binary.size() && length <= binary.size() - start && length % 16 == 0,
-              "invalid ELF dynamic bounds");
-      bool terminated = false;
-      for (uint64_t position = start; position < start + length; position += 16) {
-        const auto tag = Little(binary, static_cast<size_t>(position), 8);
-        Require(tag != 1 && tag != 15 && tag != 29, "shared library or search path refused");
-        if (!tag) terminated = true;
-      }
-      Require(terminated, "unterminated ELF dynamic table");
-    }
-  }
-  Require(stack, "ELF thread stack declaration absent");
+  FileDescriptor binary(Check(::open((directory / "fortis-node").c_str(),
+                                    O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC), "open release executable"));
+  struct stat before {}, after {};
+  Check(fstat(binary.get(), &before), "stat release executable");
+  Require(S_ISREG(before.st_mode) && before.st_size == static_cast<off_t>(release.bytes), "executable hash mismatch");
+  Require(Digest(binary.get(), release.bytes) == release.digest, "executable hash mismatch");
+  VerifyElf(binary.get(), release.bytes);
+  Check(fstat(binary.get(), &after), "restat release executable");
+  Require(before.st_size == after.st_size && before.st_mtim.tv_sec == after.st_mtim.tv_sec &&
+              before.st_mtim.tv_nsec == after.st_mtim.tv_nsec && before.st_ctim.tv_sec == after.st_ctim.tv_sec &&
+              before.st_ctim.tv_nsec == after.st_ctim.tv_nsec,
+          "release executable changed during verification");
   return release;
 }
 std::string Target(const fs::path& link) {
@@ -713,12 +756,32 @@ void Select(const Settings& c, std::string_view target, std::string_view name = 
   SyncDirectory(c.root / "app");
 }
 
+struct DashboardDetails {
+  std::vector<ReleaseEvent> history;
+  std::vector<std::string> staged;
+  std::vector<SkippedRelease> skipped;
+  std::optional<acme::Validity> certificate;
+  uint64_t releases_checked = 0, newest_backup = 0;
+  std::string newest_release;
+};
+
+struct DashboardCache {
+  std::vector<NodeService> services;
+  std::string worker;
+  SteadyClock::time_point refresh_services_at{};
+  std::optional<DashboardDetails> details;
+  std::string identity;
+  std::array<fs::file_time_type, 6> changed{};
+  SteadyClock::time_point refresh_at{};
+};
+
 class Controller final {
  public:
-  explicit Controller(Settings settings)
+  explicit Controller(Settings settings, DashboardCache* dashboard = nullptr)
       : c_(std::move(settings)),
         lock_(Check(::open((c_.root / "update.lock").c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600),
-                    "update lock")) {
+                    "update lock")),
+        dashboard_(dashboard) {
     const char* wait_value = std::getenv("FORTIS_NATIVE_WAIT_LOCK");
     const bool wait = wait_value && std::string_view(wait_value) == "1";
     while (flock(lock_.get(), LOCK_EX | LOCK_NB) != 0) {
@@ -747,6 +810,7 @@ class Controller final {
   Settings c_;
   FileDescriptor lock_;
   std::optional<ReleaseLedger> ledger_;
+  DashboardCache* dashboard_;
   bool recovering_ = false, restarted_ = false;
   IncidentCounts baseline_nodes_, baseline_providers_;
   double baseline_p95_ = 0;
@@ -776,6 +840,9 @@ class Controller final {
   bool Certificates(bool only_if_unusable);
   void RenewCertificates();
   HostFacts Facts(std::string_view state);
+  std::vector<NodeService> CollectServices();
+  DashboardDetails CollectDashboardDetails(std::string_view selected);
+  void RefreshDashboard(DashboardCache& cache, const std::string& selected, std::string_view process, bool running);
   void InstallBakedRelease();
   bool FindPublicAddress();
   void PrepareFetchFolders();
@@ -804,7 +871,7 @@ class Controller final {
   void AutomaticUpdate();
   bool InstallNewestFromStore(const Release& baked);
   uint64_t DownloadedSoFar(const UpdatePlan& plan) const;
-  UpdateFacts UpdateReport(const std::string& selected) const;
+  UpdateFacts UpdateReport() const;
   std::vector<ReleaseEvent> History() const;
   std::function<void()> KeepPagesFresh(bool wanted) {
     return wanted ? std::function<void()>([this] { PublishHealth(); }) : std::function<void()>();
@@ -973,6 +1040,127 @@ void ReadIdentity(const fs::path& path, HostFacts& facts) {
   }
 }
 
+std::vector<NodeService> Controller::CollectServices() {
+  std::vector<NodeService> services;
+  try {
+    using Type = codec::BoundedJsonType;
+    const Json report(Api("/node-services.json", false, 500));
+    const auto list = report.Field(report.Root(), "services");
+    Require(report.Is(list, Type::kArray), "missing node services");
+    for (auto item = report.Get().token(list)->first_child; item != codec::kBoundedJsonNoToken;
+         item = report.Get().token(item)->next_sibling) {
+      const auto name = report.String(report.Field(item, "name"));
+      const auto enabled = report.Field(item, "enabled");
+      Require(!name.empty() && name.size() <= 80 && services.size() < 32 &&
+                  std::all_of(name.begin(), name.end(), [](unsigned char c) { return c >= 32 && c < 127; }) &&
+                  (report.Is(enabled, Type::kTrue) || report.Is(enabled, Type::kFalse)) &&
+                  std::none_of(services.begin(), services.end(),
+                               [&](const NodeService& service) { return service.name == name; }),
+              "invalid node service entry");
+      const auto* service_details = std::find_if(std::begin(kNodeServices), std::end(kNodeServices),
+                                                 [&](const auto& service) { return name == service.name; });
+      const auto optional_string = [&](const char* key) {
+        const auto token = report.Field(item, key);
+        return report.Is(token, Type::kString) ? report.String(token) : std::string{};
+      };
+      const auto id = optional_string("id");
+      const auto page = optional_string("page");
+      const auto api = optional_string("api");
+      const bool has_paths = !id.empty() && id.size() <= 40 &&
+          std::all_of(id.begin(), id.end(), [](unsigned char c) {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+          }) && page == "/" + id && api == "/api/v1/" + id;
+      const auto fallback_link = service_details == std::end(kNodeServices) ? "" : service_details->link;
+      services.push_back({name, service_details == std::end(kNodeServices) ? "Enabled" : service_details->description,
+                          has_paths ? page : fallback_link, report.Is(enabled, Type::kTrue),
+                          has_paths ? id : "", has_paths ? api : ""});
+    }
+  } catch (const std::exception&) {
+    // Older nodes omit this route. A missing or invalid report says nothing about enabled services.
+    services.clear();
+  }
+  return services;
+}
+
+DashboardDetails Controller::CollectDashboardDetails(std::string_view selected) {
+  DashboardDetails details;
+  if (c_.https) {
+    try {
+      details.certificate = acme::ReadValidity(Read(c_.certificates / "current/ip.pem", 64 * 1024));
+    } catch (const std::exception&) {}
+  }
+  try {
+    details.history = History();
+  } catch (const std::exception&) {}
+  if (!c_.store.empty()) {
+    try {
+      details.releases_checked = Integer(std::string_view(Read(c_.root / "releases.checked", 32)).substr(0, 13));
+    } catch (const std::exception&) {}
+    try {
+      const auto index = ParseReleaseIndex(Read(AcceptedIndex(), 256 * 1024));
+      if (details.releases_checked && !index.releases.empty()) details.newest_release = index.releases.back().version;
+      if (AutomaticUpdates()) {
+        auto choice = ChooseRelease(index);
+        details.skipped = std::move(choice.skipped);
+        if (choice.newest && "releases/" + choice.newest->version != selected &&
+            fs::exists(FailureMark(choice.newest->manifest_sha256)))
+          details.skipped.push_back(
+              {choice.newest->version, "did not install on this host and is not tried again automatically", false});
+      }
+    } catch (const std::exception&) {}
+  }
+  if (fs::is_directory(c_.root / "staged"))
+    for (const auto& entry : fs::directory_iterator(c_.root / "staged")) {
+      const auto name = entry.path().filename().string();
+      if (Token(name) && name.front() != '.' && "releases/" + name != selected) details.staged.push_back(name);
+    }
+  std::sort(details.staged.begin(), details.staged.end());
+  if (fs::is_directory(c_.backups))
+    for (const auto& entry : fs::directory_iterator(c_.backups)) {
+      const auto name = entry.path().filename().string();
+      const auto stamp = name.substr(0, name.find('-'));
+      if (stamp.size() == 13 && std::all_of(stamp.begin(), stamp.end(), [](char ch) { return ch >= '0' && ch <= '9'; }))
+        details.newest_backup = std::max(details.newest_backup, Integer(stamp));
+    }
+  return details;
+}
+
+void Controller::RefreshDashboard(DashboardCache& cache, const std::string& selected, std::string_view process,
+                                  bool running) {
+  const auto now = SteadyClock::now();
+  constexpr auto kRefreshInterval = std::chrono::seconds(30);
+  const auto endpoint = c_.root.string() + "\n" + c_.address + "\n" + c_.domain + "\n" +
+                        std::to_string(c_.port) + "\n" + std::to_string(c_.https);
+  if (running) {
+    const auto worker = endpoint + "\n" + selected + "\n" + std::string(process);
+    if (worker != cache.worker || now >= cache.refresh_services_at) {
+      cache.services = CollectServices();
+      cache.worker = worker;
+      cache.refresh_services_at = now + kRefreshInterval;
+    }
+  } else {
+    cache.worker.clear();
+    cache.services.clear();
+  }
+  const auto identity = endpoint + "\n" + selected + "\n" +
+                        std::to_string(ledger_->Head().sequence) + "\n" + c_.backups.string() + "\n" +
+                        c_.certificates.string() + "\n" + c_.store + "\n" + c_.channel + "\n" +
+                        std::to_string(AutomaticUpdates());
+  const auto modified = [](const fs::path& path) {
+    std::error_code error;
+    return fs::last_write_time(path, error);
+  };
+  const std::array changed{modified(c_.root / "staged"), modified(c_.backups),
+                           modified(c_.certificates / "current/ip.pem"), modified(c_.root / "releases.checked"),
+                           modified(AcceptedIndex()), modified(c_.root / "update-failed")};
+  if (cache.details && cache.identity == identity && cache.changed == changed && now < cache.refresh_at) return;
+  cache.details = CollectDashboardDetails(selected);
+  cache.identity = identity;
+  cache.changed = changed;
+  // Bound staleness even if a file was replaced with matching timestamps.
+  cache.refresh_at = now + kRefreshInterval;
+}
+
 HostFacts Controller::Facts(std::string_view state) {
   using Health = HealthCheck::State;
   HostFacts facts;
@@ -980,7 +1168,9 @@ HostFacts Controller::Facts(std::string_view state) {
   facts.orchestrator_version = FORTIS_ORCHESTRATOR_VERSION;
   facts.architecture = kArchitecture;
   const auto selected = Target(c_.root / "app/current");
-  const bool installed = selected != "NONE", running = installed && Running();
+  const bool installed = selected != "NONE";
+  const auto worker = installed ? State() : std::nullopt;
+  const bool running = worker && KeeperField(*worker, "running") == 1;
   facts.node_state = !state.empty()                    ? std::string(state)
                      : !installed                      ? "not-installed"
                      : fs::exists(c_.root / "pending") ? "updating"
@@ -997,46 +1187,14 @@ HostFacts Controller::Facts(std::string_view state) {
     } catch (const std::exception&) { facts.node_version = "unreadable"; }
   }
   facts.runs_in = HostKind();
-  if (running) {
-    try {
-      using Type = codec::BoundedJsonType;
-      const Json report(Api("/node-services.json", false, 500));
-      const auto list = report.Field(report.Root(), "services");
-      Require(report.Is(list, Type::kArray), "missing node services");
-      for (auto item = report.Get().token(list)->first_child; item != codec::kBoundedJsonNoToken;
-           item = report.Get().token(item)->next_sibling) {
-        const auto name = report.String(report.Field(item, "name"));
-        const auto enabled = report.Field(item, "enabled");
-        Require(!name.empty() && name.size() <= 80 && facts.services.size() < 32 &&
-                    std::all_of(name.begin(), name.end(), [](unsigned char c) { return c >= 32 && c < 127; }) &&
-                    (report.Is(enabled, Type::kTrue) || report.Is(enabled, Type::kFalse)) &&
-                    std::none_of(facts.services.begin(), facts.services.end(),
-                                 [&](const NodeService& service) { return service.name == name; }),
-                "invalid node service entry");
-        const auto* details = std::find_if(std::begin(kNodeServices), std::end(kNodeServices),
-                                           [&](const auto& service) { return name == service.name; });
-        const auto optional_string = [&](const char* key) {
-          const auto token = report.Field(item, key);
-          return report.Is(token, Type::kString) ? report.String(token) : std::string{};
-        };
-        const auto id = optional_string("id");
-        const auto page = optional_string("page");
-        const auto api = optional_string("api");
-        const bool has_paths = !id.empty() && id.size() <= 40 &&
-            std::all_of(id.begin(), id.end(), [](unsigned char c) {
-              return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
-            }) && page == "/" + id && api == "/api/v1/" + id;
-        const auto fallback_link = details == std::end(kNodeServices) ? "" : details->link;
-        facts.services.push_back({name, details == std::end(kNodeServices) ? "Enabled" : details->description,
-                                  has_paths ? page : fallback_link,
-                                  report.Is(enabled, Type::kTrue),
-                                  has_paths ? id : "", has_paths ? api : ""});
-      }
-    } catch (const std::exception&) {
-      // Older nodes omit this route. A missing or invalid report says nothing about enabled services.
-      facts.services.clear();
-    }
-  }
+  DashboardCache temporary;
+  auto& dashboard = dashboard_ ? *dashboard_ : temporary;
+  RefreshDashboard(dashboard, selected, worker.value_or(""), running);
+  const auto& details = *dashboard.details;
+  facts.services = dashboard.services;
+  facts.history = details.history;
+  facts.staged = details.staged;
+  facts.newest_release = details.newest_release;
   ReadIdentity(c_.keys_state / "identity.public", facts);
   facts.orchestrator.push_back({"Orchestrator",
                                 facts.runs_in == "container"
@@ -1049,8 +1207,8 @@ HostFacts Controller::Facts(std::string_view state) {
     facts.address = c_.address;
     facts.domain = c_.domain;
     HealthCheck certificate{"Certificate", "Not issued yet.", Health::kWaiting};
-    try {
-      const auto validity = acme::ReadValidity(Read(c_.certificates / "current/ip.pem", 64 * 1024));
+    if (details.certificate) {
+      const auto& validity = *details.certificate;
       const uint64_t now = facts.generated_ms / 1000;
       const bool expired = validity.not_after <= now + 3600;
       const bool due = !expired && validity.not_after - now < (validity.not_after - validity.not_before) / 3;
@@ -1059,9 +1217,6 @@ HostFacts Controller::Facts(std::string_view state) {
                                     : "Valid until ") +
                            PageDate(validity.not_after * 1000) + ".";
       certificate.state = expired ? Health::kFailing : due ? Health::kWaiting : Health::kHealthy;
-    } catch (const std::exception&) {
-      // No certificate yet: the first one is requested before the node starts.
-      certificate.state = Health::kWaiting;
     }
     facts.orchestrator.push_back(std::move(certificate));
   }
@@ -1069,16 +1224,15 @@ HostFacts Controller::Facts(std::string_view state) {
   facts.store = c_.store;
   facts.channel = c_.channel;
   facts.automatic_updates = AutomaticUpdates();
-  facts.update = UpdateReport(selected);
-  // Both are extras: a ledger that cannot be read leaves them out and the
-  // pages are written all the same.
+  facts.update = UpdateReport();
+  if (facts.automatic_updates) facts.update.skipped = details.skipped;
+  // An unreadable ledger entry does not stop publication.
   try {
     if (running && ledger_->Head().active) {
       const auto serving = ledger_->Load(ledger_->Head().active);
       facts.node_since_ms = serving.started ? serving.started : serving.ready;
     }
-    facts.history = History();
-  } catch (const std::exception&) { facts.history.clear(); }
+  } catch (const std::exception&) {}
   if (facts.store_configured) {
     // A host that updates itself keeps asking the store by itself, so a
     // store that does not answer is said here but is no fault of this host.
@@ -1089,22 +1243,13 @@ HostFacts Controller::Facts(std::string_view state) {
                          facts.automatic_updates ? "The release store has not answered yet. This host keeps asking."
                                                  : "The release store has not been checked yet.",
                          unanswered};
-    try {
-      const auto checked = Integer(std::string_view(Read(c_.root / "releases.checked", 32)).substr(0, 13));
+    if (const auto checked = details.releases_checked) {
       const bool recent = facts.generated_ms < checked + 48ULL * 3600 * 1000;
       releases.detail = "Last checked " + PageDate(checked) + (recent ? "." : ": more than two days ago.");
       releases.state = recent ? Health::kHealthy : unanswered;
-      const auto index = ParseReleaseIndex(Read(AcceptedIndex(), 256 * 1024));
-      if (!index.releases.empty()) facts.newest_release = index.releases.back().version;
-    } catch (const std::exception&) { releases.state = unanswered; }
+    }
     facts.orchestrator.push_back(std::move(releases));
   }
-  if (fs::is_directory(c_.root / "staged"))
-    for (const auto& entry : fs::directory_iterator(c_.root / "staged")) {
-      const auto name = entry.path().filename().string();
-      if (Token(name) && name.front() != '.' && "releases/" + name != selected) facts.staged.push_back(name);
-    }
-  std::sort(facts.staged.begin(), facts.staged.end());
   struct statvfs disk {};
   if (statvfs(c_.data.c_str(), &disk) == 0) {
     facts.disk_bytes = static_cast<uint64_t>(disk.f_blocks) * disk.f_frsize;
@@ -1115,14 +1260,7 @@ HostFacts Controller::Facts(std::string_view state) {
   facts.orchestrator.push_back(
       {"Disk", room ? "Enough free space for an update." : "Less than 300 MB free: an update may not fit.",
        room ? Health::kHealthy : Health::kFailing});
-  uint64_t newest_backup = 0;
-  if (fs::is_directory(c_.backups))
-    for (const auto& entry : fs::directory_iterator(c_.backups)) {
-      const auto name = entry.path().filename().string();
-      const auto stamp = name.substr(0, name.find('-'));
-      if (stamp.size() == 13 && std::all_of(stamp.begin(), stamp.end(), [](char ch) { return ch >= '0' && ch <= '9'; }))
-        newest_backup = std::max(newest_backup, Integer(stamp));
-    }
+  const auto newest_backup = details.newest_backup;
   facts.orchestrator.push_back({"Backups",
                                 newest_backup ? "Last backup " + PageDate(newest_backup) + ", kept on this machine."
                                               : "None yet. One is made before every update.",
@@ -1153,6 +1291,11 @@ void Controller::PublishHealth(std::string_view state) {
   try {
     PublishPages(ledger_->PublicDirectory(), Facts(state));
   } catch (const std::exception& error) { std::cerr << "Pages not updated: " << error.what() << '\n'; }
+  try {
+    PublishKernelFirewall(ledger_->PublicDirectory(), HostKind() == "machine", NowMs());
+  } catch (const std::exception&) {
+    // Firewall counters are optional and do not affect readiness.
+  }
 }
 /** While no node serves, the page server shows the pages on the public HTTP
  * port. The keeper stops it again when a node starts. */
@@ -1693,10 +1836,8 @@ uint64_t Controller::DownloadedSoFar(const UpdatePlan& plan) const {
   }
   return 0;
 }
-/** What the pages say about updates: the saved plan, and from the accepted
- * list every newer release that was not taken. `selected` is the installed
- * release as `app/current` names it. Reads local files only. */
-UpdateFacts Controller::UpdateReport(const std::string& selected) const {
+/** The saved plan and download progress, refreshed with the health page. */
+UpdateFacts Controller::UpdateReport() const {
   UpdateFacts update;
   if (!AutomaticUpdates()) {
     update.message = c_.store.empty() ? "No release store is set. Releases are installed by the operator."
@@ -1713,17 +1854,6 @@ UpdateFacts Controller::UpdateReport(const std::string& selected) const {
   update.last_check_ms = plan.last_check_ms;
   update.next_check_ms = plan.next_check_ms;
   if (plan.state == "downloading" && !plan.candidate.empty()) update.downloaded_bytes = DownloadedSoFar(plan);
-  try {
-    const auto choice = ChooseRelease(ParseReleaseIndex(Read(AcceptedIndex(), 256 * 1024)));
-    update.skipped = choice.skipped;
-    if (choice.newest && "releases/" + choice.newest->version != selected &&
-        fs::exists(FailureMark(choice.newest->manifest_sha256)))
-      update.skipped.push_back(
-          {choice.newest->version, "did not install on this host and is not tried again automatically", false});
-  } catch (const std::exception&) {
-    // No list has been accepted yet, so nothing was skipped.
-    update.skipped.clear();
-  }
   return update;
 }
 /** The last few installs and rollbacks, newest first, from the deployment
@@ -2698,9 +2828,10 @@ int main(int argc, char** argv) {
   try {
     Require(argc >= 3 && (argc <= 4 || (argc == 5 && (std::string_view(argv[2]) == "update-commit" ||
                                                       std::string_view(argv[2]) == "service" ||
-                                                      std::string_view(argv[2]) == "env"))),
+                                                      std::string_view(argv[2]) == "env" ||
+                                                      std::string_view(argv[2]) == "firewall"))),
             "usage: native-controller CONFIG "
-            "start|stop|update|update-commit|service|env|recover|status|adopt|"
+            "start|stop|update|update-commit|service|env|firewall|recover|status|adopt|"
             "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
             "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]]");
     const fs::path config = argv[1];
@@ -2747,6 +2878,25 @@ int main(int argc, char** argv) {
       }
       return fortis::host::console::Run(published, self_path, config, "/var/log/fortis-orchestrator.log");
     }
+    if (action == "firewall") {
+      Require(geteuid() == 0, "firewall request details require a host administrator");
+      std::string request = "firewall";
+      if (argc >= 4) {
+        const std::string_view address(argv[3]);
+        Require(!address.empty() && address.size() < 46 &&
+                    address.find_first_not_of("0123456789abcdefABCDEF.:") == std::string_view::npos,
+                "invalid IP address");
+        request += " " + std::string(address);
+        if (argc == 5) {
+          const uint64_t before = Integer(argv[4]);
+          Require(before > 0, "invalid firewall cursor");
+          request += " " + std::to_string(before);
+        }
+      }
+      const auto root = Configure(config, true).root;
+      std::cout << KeeperRequest(root, request, 3) << '\n';
+      return 0;
+    }
     if (action == "keeper") {
       const auto plan = Plan(config);
       return RunKeeper(plan);
@@ -2771,13 +2921,14 @@ int main(int argc, char** argv) {
     }
     std::cout << "Orchestrator supervising; runs in: " << HostKind() << '\n' << std::flush;
     KeyService keys;
+    DashboardCache dashboard;
     unsigned failures = 0, fast_restarts = 0;
     auto last_restart = SteadyClock::now() - std::chrono::seconds(61);
     while (!interrupted) {
       try {
         auto settings = Configure(config, false);
         keys.Tick(settings.keys_state);
-        Controller controller(std::move(settings));
+        Controller controller(std::move(settings), &dashboard);
         controller.Action("tick");
         failures = 0;
         if (controller.Restarted()) {

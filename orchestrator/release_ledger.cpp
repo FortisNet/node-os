@@ -104,7 +104,12 @@ ReleaseLedger::ReleaseLedger(fs::path root) : root_(std::move(root)) {
     Require(Read(EventPath(root_, head.sequence), 4096) == bytes, "ledger head/event mismatch");
     head_ = head;
     // Repair projections if publication was interrupted after head persistence.
-    AtomicFile(root_ / "deployments" / (std::to_string(record.id) + ".state"), bytes);
+    const auto projection = root_ / "deployments" / (std::to_string(record.id) + ".state");
+    bool intact = false;
+    try {
+      intact = Read(projection, 4096) == bytes;
+    } catch (const std::runtime_error&) {}
+    if (!intact) AtomicFile(projection, bytes);
   }
   for (unsigned tail = 0; tail < 4096; ++tail) {
     Require(head_.sequence < kMaxPublicInteger, "ledger sequence exhausted");

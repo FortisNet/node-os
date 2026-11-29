@@ -1,0 +1,4 @@
+# Apply atomically to the existing FortisNet firewall.
+flush chain inet fortis web_excess
+add counter inet fortis web_mode_enforce
+add rule inet fortis web_excess counter name web_dropped drop

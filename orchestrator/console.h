@@ -39,6 +39,9 @@ struct Report {
   std::string node_state, node_version, node_sha256;
   uint64_t node_since_ms = 0;
   std::vector<Check> orchestrator, node;
+  std::vector<std::pair<std::string, uint64_t>> firewall_sources;
+  std::vector<std::string> firewall_detail;
+  std::string firewall_message;
   std::vector<Service> services;
   std::string update_state, update_message, newest;
   std::vector<std::string> staged;
@@ -49,7 +52,7 @@ struct Report {
 /** Read health.json and node.json from the folder the orchestrator publishes them in. */
 Report Load(const std::filesystem::path& published);
 
-enum class Screen { kOverview, kServices, kReleases, kHealth, kIdentity, kLog, kActions };
+enum class Screen { kOverview, kServices, kReleases, kHealth, kIdentity, kLog, kActions, kFirewall };
 /** One screen as lines of plain ASCII, at most `width` characters each.
  * With `color`, states are coloured with ANSI codes (not counted in width). */
 std::vector<std::string> Render(const Report& report, Screen screen, unsigned width, bool color,

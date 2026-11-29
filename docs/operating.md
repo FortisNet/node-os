@@ -83,6 +83,11 @@ create another rather than try to repair it by hand.
 
 ## The first page and health
 
+The supervisor checks node health every tick. It refreshes descriptive
+dashboard data when the worker, release or relevant files change, with a
+periodic refresh as a fallback. The live health timestamp, disk space and
+download progress continue to update on the supervisor cadence.
+
 The orchestrator is the only author of what this host shows about itself. It
 writes five finished files, every few seconds and whenever something changes:
 
@@ -165,6 +170,33 @@ enabled and which operations are registered. For disabled services, the
 page and API index stay available and operations return 404. Core routes
 such as `/healthz` stay available. The dashboard shows **Service report
 unavailable** when the running node cannot supply the list.
+
+## Firewall observations
+
+Open `/firewall` for masked traffic statistics and the disk image's
+kernel threshold observations. Use `fortis firewall` or console tab
+**8** to inspect recent request metadata by IP as an administrator.
+[Firewall guide](firewall.md)
+
+## Local performance benchmark
+
+On Linux with Python and OpenSSL installed, build the Node OS controller
+and the native node from their respective checkouts, then run this from
+the Node OS checkout. Use sibling checkouts or pass `--node-tests` with
+the path to the node's test directory.
+
+```sh
+python3 tests/node_os_benchmark.py build/native-controller ../node/build/fortis_node
+```
+
+The fixture uses a locally generated certificate and signing key, the real
+keeper and node process, and a test shim for the container runtime. It
+measures authenticated network-catalog reads over reused and new HTTPS
+connections, read interruptions during signed updates, and controller
+time and memory when verifying an already selected release. It reports
+JSON and deletes its temporary data. Run each controller sequentially on the
+same Linux machine for a comparison. The fixture uses local synthetic
+data and omits production preflight and observation timers.
 
 ## Node environment settings
 

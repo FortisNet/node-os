@@ -58,13 +58,13 @@ MLDSA_SOURCES := $(addprefix $(MLDSA)/,sign.c packing.c polyvec.c poly.c ntt.c r
 MLDSA_DEFINES := -DDILITHIUM_MODE=5 -Drandombytes=fortis_mldsa_randombytes
 CRYPTO_LIBS := $(BUILD)/libfortis_sqisign.a $(BUILD)/libfortis_mldsa.a
 
-ORCHESTRATOR_SOURCES := $(addprefix orchestrator/,native_update.cpp node_keeper.cpp acme_client.cpp page_server.cpp release_ledger.cpp backup.cpp release_fetch.cpp update_plan.cpp pages.cpp first_boot.cpp console.cpp)
+ORCHESTRATOR_SOURCES := $(addprefix orchestrator/,native_update.cpp node_keeper.cpp acme_client.cpp page_server.cpp release_ledger.cpp backup.cpp release_fetch.cpp update_plan.cpp pages.cpp first_boot.cpp console.cpp firewall.cpp)
 SANDBOX_SOURCES := sandbox/sandbox_spec.cpp sandbox/sandbox_manager.cpp
 LIB_SOURCES := lib/bounded_json.cpp lib/outbound_https.cpp lib/sandbox_socket.cpp
 # What the node copies (docs/fortis-did.md, section 12), and the key service.
 KEYS_CLIENT_SOURCES := $(addprefix keys/client/,key_algorithms.cpp randomness.cpp mldsa87.cpp sqisign_v.cpp secp256k1.cpp key_client.cpp socket_io.cpp key_log.cpp)
 KEYS_SOURCES := $(addprefix keys/,key_service.cpp key_store.cpp secret_memory.cpp signing_log.cpp)
-TEST_SOURCES := tests/release_ledger_test.cpp tests/sandbox_spec_test.cpp tests/parser_fuzz.cpp tests/keys_test.cpp tests/key_client_tool.cpp
+TEST_SOURCES := tests/firewall_test.cpp tests/release_ledger_test.cpp tests/sandbox_spec_test.cpp tests/parser_fuzz.cpp tests/keys_test.cpp tests/key_client_tool.cpp
 # How long `make fuzz` runs.
 FUZZ_SECONDS ?= 60
 SOURCES := $(ORCHESTRATOR_SOURCES) $(SANDBOX_SOURCES) $(LIB_SOURCES) $(KEYS_CLIENT_SOURCES) $(KEYS_SOURCES) $(TEST_SOURCES)
@@ -116,6 +116,8 @@ $(BUILD)/native-controller: $(call object,$(ORCHESTRATOR_SOURCES) lib/bounded_js
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS_LIBS) -pthread -o $@
 $(BUILD)/fortis-sandbox: $(call object,$(SANDBOX_SOURCES) lib/sandbox_socket.cpp lib/bounded_json.cpp) $(MBEDTLS_LIBS)
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS)/library/libmbedcrypto.a -pthread -o $@
+$(BUILD)/firewall_test: $(call object,tests/firewall_test.cpp orchestrator/firewall.cpp lib/bounded_json.cpp) $(MBEDTLS_LIBS)
+	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS)/library/libmbedcrypto.a -pthread -o $@
 $(BUILD)/release_ledger_test: $(call object,tests/release_ledger_test.cpp orchestrator/release_ledger.cpp lib/bounded_json.cpp) $(MBEDTLS_LIBS)
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS)/library/libmbedcrypto.a -pthread -o $@
 $(BUILD)/fortis-keyd: $(call object,$(KEYS_SOURCES) $(KEYS_CLIENT_SOURCES)) $(CRYPTO_LIBS) $(MBEDTLS_LIBS)
@@ -135,7 +137,8 @@ fuzz: $(BUILD)/parser_fuzz
 	@mkdir -p $(BUILD)/fuzz-corpus
 	$(BUILD)/parser_fuzz -max_total_time=$(FUZZ_SECONDS) -max_len=4096 -timeout=10 -print_final_stats=1 $(BUILD)/fuzz-corpus tests/fuzz-seeds
 
-unit-tests: $(BUILD)/release_ledger_test $(BUILD)/sandbox_spec_test $(BUILD)/keys_test
+unit-tests: $(BUILD)/firewall_test $(BUILD)/release_ledger_test $(BUILD)/sandbox_spec_test $(BUILD)/keys_test
+	$(BUILD)/firewall_test
 	$(BUILD)/release_ledger_test
 	$(BUILD)/sandbox_spec_test
 	$(BUILD)/keys_test

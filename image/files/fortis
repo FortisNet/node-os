@@ -14,6 +14,7 @@ case "$1" in
 fortis                     The console: the node's state, identity, services, releases,
                            the host's health and machine, and these commands, in one screen
 fortis status              The full health report and the running release, as JSON
+fortis firewall [IP [BEFORE]]  Show private source statistics or page through retained requests
 fortis releases            The releases the store offers, and which this host can run
 fortis fetch VERSION       Download and verify a release, without installing it
 fortis update VERSION      Install a downloaded release (or: fortis update FOLDER)

@@ -291,7 +291,7 @@ open its input prompt. Press **Q** to quit.
 ```text
 +----------------------------------------------------------------------------------------+
 | FORTISNET NODE  The node is running                                                    |
-|  1 Overview  [2 Services]  3 Releases   4 Health   5 Identity   6 Log   7 Actions      |
+|  1 Overview  [2 Services]  3 Releases   4 Health   5 Identity   6 Log   7 Actions   8 Firewall      |
 +----------------------------------------------------------------------------------------+
 | [on ] Price discovery        Prices, history, candles and token discovery              |
 | [on ] News & media           Publisher feeds, articles and reactions                   |
@@ -311,6 +311,7 @@ open its input prompt. Press **Q** to quit.
 | `5` | **Identity**: the DID and machine ID, and the key service ([Fortis DID](#fortis-did)) |
 | `6` | **Log**: the end of the orchestrator's log |
 | `7` | **Actions**: select an operator command and press **Enter**, or use the letter beside it. Update accepts a version, `commit:SHA` with the full 40-character SHA, or an absolute signed release folder. Install, stop, restore and recovery actions ask for confirmation |
+| `8` | **Firewall**: inspect recent requests by source IP |
 | `q` | Quit |
 
 It refreshes every two seconds, works without colour (`NO_COLOR`, or a plain
@@ -329,6 +330,7 @@ After `ssh alpine@ADDRESS`, as `doas fortis COMMAND` (in a container:
 | --- | --- |
 | `fortis` | The console, above |
 | `fortis status` | The full health report and the running release, as JSON |
+| `fortis firewall [IP [BEFORE]]` | Show administrator-only source statistics and request history. The public page at `/firewall` uses rotating source hashes. [Firewall guide](docs/firewall.md) |
 | `fortis releases` | The releases the store offers, and which this host can run |
 | `fortis fetch VERSION` | Download and verify a release, without installing it |
 | `fortis update VERSION` | Install a downloaded release; `fortis update FOLDER` installs a release folder |

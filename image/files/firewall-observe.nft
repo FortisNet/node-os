@@ -1,0 +1,4 @@
+# Keep the counters and allow excess traffic again.
+flush chain inet fortis web_excess
+add counter inet fortis web_mode_enforce
+delete counter inet fortis web_mode_enforce

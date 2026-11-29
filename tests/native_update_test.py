@@ -15,6 +15,7 @@ import time
 import platform
 import pty
 import select
+import signal
 import termios
 import unittest
 
@@ -53,7 +54,9 @@ name=a[-1];bundle=pathlib.Path(a[a.index('--bundle')+1]);preflight='-preflight-'
 config=json.loads((bundle/'config.json').read_text())
 count=int(a[a.index('--preserve-fds')+1]);listeners=[];sockets={}
 for fd in range(3,3+count):
- sockets[fd]=socket.socket(fileno=os.dup(fd));host,port=sockets[fd].getsockname();listeners.append('%s:%d'%(host,port))
+ sockets[fd]=socket.socket(fileno=os.dup(fd))
+ if sockets[fd].family == socket.AF_INET:
+  host,port=sockets[fd].getsockname();listeners.append('%s:%d'%(host,port))
 (p/('config-preflight.json' if preflight else 'config-page.json' if page else 'config-node.json')).write_text(json.dumps({'config':config,'listeners':listeners}))
 s=load();root=None;selected=None;unhealthy=False
 def mounted(target):return pathlib.Path(next(m['source'] for m in config['mounts'] if m['destination']==target))
@@ -74,6 +77,13 @@ pathlib.Path(a[a.index('--pid-file')+1]).write_text(str(os.getpid()))
 if not preflight and (p/'crash-loop').exists():time.sleep(.2);sys.exit(1)
 env=dict(v.split('=',1) for v in config['process']['env'])
 inside={int(k):sockets[int(v)] for k,v in (e.split('=') for e in env['FORTIS_LISTEN_FDS'].split(','))}
+if 'FORTIS_FIREWALL_AUDIT_FD' in env and (p/'firewall-events').is_file():
+ audit=sockets[int(env['FORTIS_FIREWALL_AUDIT_FD'])]
+ for event in (p/'firewall-events').read_bytes().splitlines():
+  while True:
+   try:audit.send(event);break
+   except BlockingIOError:time.sleep(.01)
+
 tls=None
 def load_certificates(*_):
  # Like the node: one certificate per configured name, from the selected
@@ -101,6 +111,8 @@ def challenge(path):
  except (OSError,StopIteration):return 404,''
 def answer(path):
  if unhealthy:return 503,'{}'
+ if path in ('/healthz','/node-services.json') and (p/'count-probes').exists():
+  with (p/'probe-calls').open('a') as calls:calls.write(path+'\n')
  if path=='/v1/networks':return (404 if env.get('FORTIS_NATIVE_NETWORK_CATALOG')=='0' else 401),'{}'
  if preflight:return 200,'{"ok":true}'
  if path=='/node-services.json':
@@ -296,6 +308,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.run_action('update', two)
         self.assertEqual(self.selected(), 'releases/two')
         self.assertEqual(os.readlink(self.root / 'app/previous'), 'releases/one')
+
         self.assertEqual(len(list((self.root / 'backups').iterdir())), 2)
         config = self.launched()['config']
         self.assertTrue(config['root']['readonly'])
@@ -317,6 +330,41 @@ FORTIS_NATIVE_MIN_REQUESTS=0
             self.assertEqual(check['process'][field], config['process'][field], field)
         self.assertTrue(any(value.startswith('FORTIS_LISTEN_FDS=8080=3') for value in config['process']['env']))
         self.assertEqual(list(self.path.glob('ran-*')), [])
+
+    def test_streamed_verification_checks_remote_elf_tables_and_last_chunk(self):
+        package = self.package('streamed', padding=128 * 1024)
+        path = package / 'fortis-node'
+        manifest = package / 'manifest'
+        binary = bytearray(path.read_bytes())
+        table = 8190
+        dynamic = 65520
+        struct.pack_into('<Q', binary, 32, table)
+        struct.pack_into('<H', binary, 56, 2)
+        struct.pack_into('<IIQQQQQQ', binary, table, 0x6474e551, 6, 0, 0, 0, 0, 2097152, 16)
+        struct.pack_into('<IIQQQQQQ', binary, table + 56, 2, 4, dynamic, 0, 0, 32, 32, 8)
+        struct.pack_into('<QQQQ', binary, dynamic, 4, 0, 1, 0)  # DT_NEEDED in the second entry
+
+        def write_signed():
+            path.write_bytes(binary)
+            fields = manifest.read_text().splitlines()
+            digest = hashlib.sha256(binary).hexdigest()
+            manifest.write_text('\n'.join(f'sha256={digest}' if line.startswith('sha256=') else line
+                                          for line in fields) + '\n')
+            self.sign(package)
+
+        write_signed()
+        result = self.run_action('update', package, success=False)
+        self.assertIn('shared library or search path refused', result.stderr)
+        struct.pack_into('<Q', binary, dynamic + 16, 0)  # DT_NULL
+        write_signed()
+        binary[-1] ^= 1
+        path.write_bytes(binary)
+        result = self.run_action('update', package, success=False)
+        self.assertIn('executable hash mismatch', result.stderr)
+        binary[-1] ^= 1
+        path.write_bytes(binary)
+        self.run_action('update', package)
+        self.assertEqual(self.selected(), 'releases/streamed')
 
     def test_failed_candidate_rolls_back_without_losing_acknowledged_writes(self):
         self.run_action('update', self.release)
@@ -921,6 +969,111 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertIn('COINGECKO_TIER=demo', self.launched()['config']['process']['env'])
         self.assertFalse(journal.exists())
 
+    def test_firewall_masks_public_peers_and_pages_private_requests(self):
+        peer = "192.0.2.123"
+        path = self.root / "deployment/public"
+        events = [f"{peer} GET 200 /v1/networks/:network" for _ in range(270)]
+        events += ["198.51.100.23 GET 429 /v1/prices", f"{peer} GET 200 /unsafe?private=fixture-secret", "@stats 7 2 3"]
+        (self.path / "firewall-events").write_text("\n".join(events) + "\n")
+        self.run_action("update", self.release)
+        self.assertIn("FORTIS_FIREWALL_AUDIT_STATS=1", self.launched()["config"]["process"]["env"])
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            report = json.loads(self.keeper("firewall").removeprefix("ok "))
+            if report["retained"] == 271 and (path / "firewall.json").exists():
+                public = json.loads((path / "firewall.json").read_text())
+                if public["requestsObserved"] == 271 and public["nodeCountersAvailable"]:
+                    break
+            time.sleep(.1)
+        else:
+            self.fail("firewall observations were not published")
+        self.assertEqual(report["rejectedAuditEvents"], 1)
+        self.assertEqual(public["http429Or503"], 1)
+        self.assertEqual(public["auditDropsSinceKeeperStart"], 7)
+        self.assertEqual(public["early429SinceKeeperStart"], 2)
+        self.assertEqual(public["early503SinceKeeperStart"], 3)
+        self.assertEqual(len(public["sources"]), 1)
+        self.assertRegex(public["sources"][0]["sourceHash"], r"^[a-f0-9]{24}$")
+        for file in ("firewall.html", "firewall.json", "firewall-kernel.json"):
+            body = (path / file).read_text()
+            for private in (peer, "198.51.100.23", "fixture-secret", "/v1/networks/:network"):
+                self.assertNotIn(private, body)
+        first = json.loads(self.keeper(f"firewall {peer}").removeprefix("ok "))
+        self.assertEqual(len(first["requests"]), 256)
+        self.assertGreater(first["nextBefore"], 0)
+        end = json.loads(self.keeper(f"firewall {peer} {first['nextBefore']}").removeprefix("ok "))
+        self.assertEqual(len(end["requests"]), 14)
+        self.assertEqual(end["nextBefore"], 0)
+        self.assertEqual(first["requests"][0]["route"], "/v1/networks/:network")
+        self.assertIn("invalid IP address", self.keeper("firewall invalid"))
+        if os.geteuid() == 0:
+            self.assertEqual(json.loads(self.run_action("firewall", peer).stdout)["address"], peer)
+
+    def test_supervisor_refreshes_health_without_refetching_dashboard_details(self):
+        self.run_action('update', self.release)
+        (self.path / 'count-probes').touch()
+        calls = self.path / 'probe-calls'
+        supervisor = subprocess.Popen([str(ROOT / 'image/files/manage-native-node.sh'),
+                                       str(self.config), 'supervise'], env=self.environment,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            def wait_for_calls(path, count):
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and supervisor.poll() is None:
+                    lines = calls.read_text().splitlines() if calls.exists() else []
+                    if lines.count(path) >= count:
+                        return lines
+                    time.sleep(.05)
+                self.fail(f'expected {count} supervisor requests for {path}')
+
+            recent = wait_for_calls('/healthz', 3)
+            self.assertEqual(recent.count('/node-services.json'), 1)
+            before = self.published('health.json')
+            (self.root / 'backups' / '1893456000000-fixture').mkdir()
+            wait_for_calls('/healthz', 5)
+            self.assertNotIn('1 January 2030', before)
+            self.assertIn('1 January 2030', self.published('health.json'))
+            self.assertEqual(calls.read_text().splitlines().count('/node-services.json'), 1)
+            self.assertIn('running=0', self.keeper('stop 1'))
+            wait_for_calls('/node-services.json', 2)
+        finally:
+            supervisor.terminate()
+            supervisor.wait(timeout=15)
+
+    def test_paused_firewall_writer_leaves_keeper_responsive(self):
+        self.run_action('update', self.release)
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(str(self.root / 'keeper.sock'))
+            keeper, _, _ = struct.unpack('3i', client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            client.sendall(b'ping\n')
+            client.recv(256)
+        children = (Path('/proc') / str(keeper) / 'task' / str(keeper) / 'children').read_text().split()
+        node = json.loads((self.path / 'state.json').read_text())['pids']['fortis-node']
+        writer, = set(map(int, children)) - {node}
+        path = self.root / 'deployment/public/firewall.json'
+
+        def await_snapshot(previous=None):
+            deadline = time.monotonic() + 7
+            while time.monotonic() < deadline:
+                if path.exists():
+                    observed = json.loads(path.read_text())['observedAtMs']
+                    if observed != previous:
+                        return observed
+                time.sleep(.05)
+            self.fail('firewall snapshot did not advance')
+
+        await_snapshot()
+        os.kill(writer, signal.SIGSTOP)
+        try:
+            before = json.loads(path.read_text())['observedAtMs']
+            time.sleep(5.2)
+            self.assertTrue(self.node_running())
+            self.assertTrue(self.keeper('firewall').startswith('ok '))
+            self.assertEqual(json.loads(path.read_text())['observedAtMs'], before)
+        finally:
+            os.kill(writer, signal.SIGCONT)
+        await_snapshot(before)
+
     def test_console_shows_what_the_first_page_shows(self):
         # Before the orchestrator has published anything, the console says so.
         self.assertIn('not published yet', self.run_action('console', 'snapshot').stdout)
@@ -942,6 +1095,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
             self.assertIn(command, listed.stdout)
 
     def test_console_keyboard_navigation_and_commands(self):
+        (self.path / "firewall-events").write_text("192.0.2.123 GET 200 /v1/networks/:network\n")
         self.run_action('update', self.release)
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
@@ -973,6 +1127,14 @@ FORTIS_NATIVE_MIN_REQUESTS=0
             os.write(master, b' ')
             expect(b'> [on ] Network catalog')
             os.write(master, b'\x1b[D\x1b[D')
+            expect(b'[8 Firewall]')
+            if os.geteuid() == 0:
+                expect(b'192.0.2.123')
+                os.write(master, b'\r')
+                expect(b'Requests from 192.0.2.123')
+                expect(b'/v1/networks/:network')
+                os.write(master, b'b')
+            os.write(master, b'\x1b[D')
             expect(b'[7 Actions]')
             os.write(master, b'\x1b[B\x1b[B\r')
             expect(b'Enter a version, commit:SHA or absolute release folder')
@@ -2011,6 +2173,11 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         (pages / 'health.html').write_text('<!DOCTYPE html><title>health</title>')
         (pages / 'health.json').write_text('{"status":200}\n')
         (pages / 'node.json').write_text('{"schemaVersion":1}\n')
+
+        (pages / 'firewall.html').write_text('<!doctype html><title>Firewall</title>')
+        (pages / 'firewall.json').write_text('{"sources":[]}\n')
+        (pages / 'firewall-kernel.json').write_text('{"available":false}\n')
+        (pages / 'firewall-private.json').write_text('must not be public')
         (pages / 'health.status').write_text(f'200 {int(time.time() * 1000)}\n')
         server = subprocess.Popen([str(ROOT / 'image/files/manage-native-node.sh'), str(challenges), 'page-server',
                                    str(pages)],
@@ -2037,6 +2204,11 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         # The orchestrator's pages, whole, with the status the report states.
         self.assertEqual(get('/'), (200, first_page))
         self.assertEqual(get('/?utm=x')[0], 200)
+        self.assertEqual(get('/firewall'), (200, '<!doctype html><title>Firewall</title>'))
+        self.assertEqual(get('/firewall.json', 'HEAD'), (200, ''))
+        self.assertEqual(get('/firewall-kernel.json'), (200, '{"available":false}\n'))
+        self.assertNotEqual(get('/firewall-private.json')[0], 200)
+
         self.assertEqual(get('/', 'HEAD'), (200, ''))
         self.assertEqual(get('/health'), (200, '<!DOCTYPE html><title>health</title>'))
         self.assertEqual(get('/health.json'), (200, '{"status":200}\n'))

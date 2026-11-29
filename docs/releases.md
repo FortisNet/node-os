@@ -201,6 +201,18 @@ HTTPS while running. See [the contract with the node](development.md#the-contrac
 
 ### Rollback and database recovery
 
+The verifier checks the signed manifest, streams the executable through
+SHA-256 and reads bounded windows of ELF metadata from the same file
+descriptor. The controller still verifies the copies used at each staging
+and installation boundary.
+
+The update stops the node, takes a consistent backup of its full data
+directory and starts the selected release on the same persistent volume.
+The node has already synced acknowledged writes. The new process rebuilds
+its in-memory index from the log and fills application caches as it reads
+durable data. Cache entries that existed only in the old process start fresh.
+[Node storage and cache behavior](https://github.com/FortisNet/node/blob/main/docs/architecture.md#5-storage)
+
 Automatic rollback selects the previously verified binary and keeps the
 current database. This preserves writes acknowledged by the candidate.
 Before releasing a storage-format change, verify that the previous
