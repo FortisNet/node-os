@@ -126,3 +126,44 @@ release is ready when an operator can install, update, roll back, and
 restore a wallet-serving node using the documented commands, and the
 wallet can tolerate one configured node going offline without replaying
 writes or leaking credentials.
+
+## Repeat the local Docker milestone
+
+Use Docker Desktop or Docker Engine, Python 3, OpenSSL, and the Flutter SDK.
+Put the `node` and `node-os` checkouts next to each other. In
+`FortisWallet/app`, run `flutter pub get` before starting this test.
+Use the [node release build guide](https://github.com/FortisNet/node/blob/main/docs/manual-docker-test.md)
+to build three releases for Docker's architecture. Use distinct known-good
+binaries for the baseline, update, and candidate that will be stopped
+during observation. The baseline and rollback candidate must preserve
+the same database format. The update must serve the versioned service
+directory and wallet APIs. The harness creates a disposable signing key
+and re-signs the test manifests locally.
+
+From `node-os`, build the host image and run the harness:
+
+```sh
+./image/build-dev-image.sh fortis-node-os:wallet-lab
+python3 tests/two_node_wallet_smoke.py \
+  --image fortis-node-os:wallet-lab \
+  --baseline /path/to/older-release/ARCH \
+  --release /path/to/current-release/ARCH \
+  --rollback /path/to/another-release/ARCH \
+  --wallet ../../FortisWallet/app
+```
+
+The two nodes have separate volumes and certificates from local test
+authorities. The harness rejects an unsigned update, installs a signed
+update, stops a verified candidate after an authenticated write, verifies
+that write on the previous binary, and restores a backup to the second
+volume. FortisWallet's Dart test then stops the primary, reads the
+network catalog from the standby over verified HTTPS with a separately
+enrolled credential, and checks that a device revocation stays on the
+primary. The test starts the primary again on exit. Add `--keep` to leave
+the two nodes and their volumes running for inspection. The default run
+removes the isolated lab.
+
+In the wallet's Integrations settings, opt in to a fallback HTTPS origin
+for a profile and primary. The first slice covers the network catalog and
+spot-price reads. Sync resumption and encrypted identity recovery are
+separate milestones in this plan.
