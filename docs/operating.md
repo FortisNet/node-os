@@ -166,6 +166,71 @@ page and API index stay available and operations return 404. Core routes
 such as `/healthz` stay available. The dashboard shows **Service report
 unavailable** when the running node cannot supply the list.
 
+## Node environment settings
+
+Use `fortis env` as the host administrator to manage settings that the
+node reads at startup. For example, on a Node OS machine:
+
+```sh
+doas fortis env set COINGECKO_TIER
+doas fortis env set COINGECKO_API_KEY
+doas fortis env list
+doas fortis env get COINGECKO_TIER
+```
+
+Enter `demo` or `pro` at the tier prompt, then enter the key at the key
+prompt. In Docker, replace `doas` with `docker exec -it fortis-node`,
+using your container's name. For automation, pass one value on standard
+input. Use `docker exec -i` with a pipe. The value is hidden in terminal
+input and is excluded from command-line arguments. `env list` shows
+names only. `env get NAME` prints the value to the terminal or pipe, so
+use it carefully with credentials.
+
+To do the same in the interactive `fortis` console, go to **Actions** and
+choose **List node environment names**, **Read one node environment
+value**, **Set one node environment value**, or **Remove one node
+environment override**. The prompts for reading, setting and removing
+an override accept a variable name. The set action then asks for its
+value with echo disabled.
+
+Names use uppercase letters, digits and underscores, beginning with a
+letter. Values are single printable lines. Find the current size limits
+and reserved names in `OperatorEnvName` and `OperatorEnvValue` in
+[the controller](../orchestrator/native_update.cpp). Node OS owns
+listener, identity and storage wiring. Use `fortis service` for the
+service switches. The node release defines which other variables it
+supports and validates them at startup. Check the
+[node configuration reference](https://github.com/FortisNet/node#configuration)
+for provider-specific options. Use either a CoinGecko key file or
+`COINGECKO_API_KEY` according to that release's configuration rules.
+
+The administrator-only override file is `operator-node.env` in the
+host state directory, `/var/lib/fortis/state` in the images. Overrides
+take precedence over `/etc/fortis/node.env`. Use `fortis env unset NAME`
+to drop an override and fall back to the base setting or the node's
+default. A signed node update reuses the same overrides. A Docker
+restart or replacement also retains them when it uses the same
+persistent host state volume.
+
+The keeper injects the effective environment when it launches the node.
+The node reads it once at startup and keeps the configuration in memory
+for the life of the process. It does not poll for changes.
+
+- When the node is running, `fortis env set` and `fortis env unset` apply
+  changes through a short restart of the node process. Node OS checks
+  readiness and restores the previous settings if startup fails. If the
+  restart is interrupted, the supervisor or `fortis recover` can restore
+  the previous settings.
+- When the node is stopped, the command saves the change for the next
+  start, when the node validates it.
+- Repeating the same override skips the restart. If you edit a referenced
+  file in place, such as an Ethereum RPC profile or checkpoint, run
+  `fortis stop` followed by `fortis start` to load the edited file.
+
+The database backup excludes these environment overrides. Keep a separate
+protected copy of the host configuration and provision credentials
+before restoring onto a fresh host.
+
 ## Updates of the node
 
 A host with a release store installs newer node releases by itself; a host
