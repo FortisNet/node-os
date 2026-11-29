@@ -95,10 +95,9 @@ these are the **host interface**, and it has a number.
 
 - A release's manifest may say `host_interface=N`: the one number it was
   built against. A manifest that does not say means 1.
-- The orchestrator offers a range of numbers, today 1 to 1. It refuses a
-  release outside the range before anything of it runs, however the release
-  arrived, with a message such as *"this release needs host interface 2;
-  this Node OS offers 1 to 1"*.
+- Read a host's supported range in `/node.json` or `fortis status`.
+  The orchestrator refuses an incompatible release before launching it and
+  reports which interface the release needs.
 - The number goes up only when the node needs something new from its host.
   An orchestrator that learns a new number keeps offering the previous one.
 
@@ -200,6 +199,24 @@ the page server serves it. Current node releases serve the same file over
 HTTPS while running. See [the contract with the node](development.md#the-contract-with-the-node).
 
 ### Rollback and database recovery
+
+An update stages and preflights the candidate before asking the running
+node to drain. Current nodes stop admitting new requests at shutdown and
+give admitted work a bounded response window. Node OS waits for a clean
+exit before taking the database backup and handing over the volume.
+
+A release built for host interface 2 starts with a private loopback readiness
+listener. The keeper activates the public listener after the controller has
+checked the executable, database health, and application routes. Interface 1
+releases use their original startup path. Upgrade Node OS before deploying
+an interface 2 release to a host that only offers interface 1.
+
+For an authenticated catalog check, enroll a dedicated probe device and set
+`FORTIS_NATIVE_READINESS_TOKEN_FILE` to its bearer token file. Use HTTPS and
+an administrator-owned file with permissions `0600`. Keep the network
+catalog enabled. An update replacing a running node checks the token before
+stopping it and again on the candidate's loopback listener before activation.
+The credential stays out of the node's environment and public reports.
 
 The verifier checks the signed manifest, streams the executable through
 SHA-256 and reads bounded windows of ELF metadata from the same file
@@ -309,6 +326,7 @@ given at creation ([image/README.md](../image/README.md#settings-at-creation-whe
 | `FORTIS_NATIVE_AUTO_UPDATE` | `1`: install the newest release the host can run by itself. `0`: only what the operator installs | `1` |
 | `FORTIS_NATIVE_UPDATE_CHECK_SECONDS` | How often the store is asked, 30 to 86400 | `3600` |
 | `FORTIS_NATIVE_UPDATE_DELAY_SECONDS` | The longest random wait before an install, 0 to 3600 | `300` |
+| `FORTIS_NATIVE_READINESS_TOKEN_FILE` | Private file containing the probe device bearer for an authenticated catalog check on interface 2 updates | No credential check |
 | `FORTIS_NATIVE_FETCH_STATE`, `FORTIS_NATIVE_FETCH_USER` | The folder and the user of the unprivileged process | `/var/lib/fortis-fetch` (a host made from an image is given `/var/lib/fortis/fetch`), `10004` |
 | `FORTIS_NATIVE_RECOVERY_KEY` | A second public key that may sign lists and releases | None |
 

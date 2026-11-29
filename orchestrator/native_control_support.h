@@ -59,7 +59,7 @@ static_assert(false, "The orchestrator is built for x86_64 and aarch64 only");
  * the releases the one before it ran, and an old Node OS simply does not
  * take a release it cannot serve. */
 inline constexpr unsigned kHostInterfaceMin = 1;
-inline constexpr unsigned kHostInterfaceMax = 1;
+inline constexpr unsigned kHostInterfaceMax = 2;
 /** No manifest or release list may name a number above this. */
 inline constexpr unsigned kHostInterfaceLimit = 1000;
 inline constexpr bool HostInterfaceOffered(unsigned number) {

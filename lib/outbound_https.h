@@ -95,6 +95,10 @@ struct OutboundResponse {
   bool has_content_type = false;
   bool has_location = false;
   bool has_retry_after = false;
+  // The Node OS maintenance-cache warmer only accepts explicitly public,
+  // unvaried responses from the live loopback node.
+  bool has_cache_control = false;
+  bool cache_unsafe = false;
   // The certificate authority protocol (RFC 8555) hands each next request's
   // anti-replay value in this header; no other caller reads it.
   bool has_replay_nonce = false;
@@ -105,6 +109,7 @@ struct OutboundResponse {
   char content_type[256]{};
   char location[1024]{};
   char retry_after[128]{};
+  char cache_control[128]{};
   char replay_nonce[256]{};
 };
 

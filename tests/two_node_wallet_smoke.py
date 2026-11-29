@@ -39,9 +39,9 @@ time.sleep(10 ** 7)
 """
 
 
-def run(*args, ok=True, timeout=120):
+def run(*args, ok=True, timeout=120, input=None):
     result = subprocess.run([str(arg) for arg in args], text=True,
-                            capture_output=True, timeout=timeout)
+                            capture_output=True, timeout=timeout, input=input)
     if ok is not None and (result.returncode == 0) != ok:
         raise RuntimeError(f'{args[0]} failed: {result.stderr.strip()} {result.stdout.strip()}')
     return result
@@ -69,7 +69,7 @@ class Host:
         self.data = name + '-data'
         self.ca = scratch / (name + '-ca.pem')
 
-    def start(self, public_key):
+    def start(self, public_key, *, memory_limit=None):
         run('docker', 'volume', 'create', self.volume)
         run('docker', 'volume', 'create', self.data)
         run('docker', 'run', '-d', '--name', self.authority,
@@ -89,6 +89,7 @@ class Host:
         self.opener = build_opener(ProxyHandler({}), NoRedirect(),
                                    HTTPSHandler(context=ssl.create_default_context(cafile=str(self.ca))))
         run('docker', 'run', '-d', '--name', self.name,
+            *(['--memory', memory_limit] if memory_limit else []),
             '--network', f'container:{self.authority}',
             '--cap-add', 'SYS_ADMIN', '--cap-add', 'NET_ADMIN', '--cap-add', 'SYS_PTRACE',
             '--security-opt', 'apparmor=unconfined', '--cgroupns', 'private', '--init',
@@ -114,11 +115,11 @@ class Host:
     def fortis(self, *args, **kwargs):
         return self.shell(['fortis', *args], **kwargs)
 
-    def request(self, path, token=None):
+    def request(self, path, token=None, *, timeout=2):
         headers = {'Authorization': f'Bearer {token}'} if token else {}
         request = Request(self.url + path, headers=headers)
         try:
-            with self.opener.open(request, timeout=2) as response:
+            with self.opener.open(request, timeout=timeout) as response:
                 return response.status, response.read()
         except HTTPError as error:
             with error:
@@ -127,6 +128,14 @@ class Host:
     def token(self):
         # The public lab enables unverified desktop enrollment.
         return enroll(self.opener, self.url, platform='macos', app_version='docker-continuity', timeout=3)
+
+    def configure_readiness(self, token):
+        remote = '/var/lib/fortis/state/lab-readiness-token'
+        run('docker', 'exec', '-i', '-u', '0:0', self.name, 'sh', '-ec',
+            'umask 077; cat > "$1"; chmod 600 "$1"; '
+            'printf "FORTIS_NATIVE_READINESS_TOKEN_FILE=%s\\n" "$1" >> "$2"',
+            'configure-readiness', remote, '/etc/fortis/orchestrator.conf', input=token + '\n')
+        assert self.shell(['stat', '-c', '%a:%u', remote]).stdout.strip() == '600:0'
 
     def report(self):
         code, body = self.request('/node.json')

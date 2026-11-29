@@ -77,6 +77,7 @@ pathlib.Path(a[a.index('--pid-file')+1]).write_text(str(os.getpid()))
 if not preflight and (p/'crash-loop').exists():time.sleep(.2);sys.exit(1)
 env=dict(v.split('=',1) for v in config['process']['env'])
 inside={int(k):sockets[int(v)] for k,v in (e.split('=') for e in env['FORTIS_LISTEN_FDS'].split(','))}
+gate=sockets.get(int(env.get('FORTIS_ACTIVATION_FD','-1')))
 if 'FORTIS_FIREWALL_AUDIT_FD' in env and (p/'firewall-events').is_file():
  audit=sockets[int(env['FORTIS_FIREWALL_AUDIT_FD'])]
  for event in (p/'firewall-events').read_bytes().splitlines():
@@ -111,6 +112,7 @@ def challenge(path):
  except (OSError,StopIteration):return 404,''
 def answer(path):
  if unhealthy:return 503,'{}'
+ if path=='/errorsz' and gate and (p/'hold-candidate-readiness').exists():return 503,'{}'
  if path in ('/healthz','/node-services.json') and (p/'count-probes').exists():
   with (p/'probe-calls').open('a') as calls:calls.write(path+'\n')
  if path=='/v1/networks':return (404 if env.get('FORTIS_NATIVE_NETWORK_CATALOG')=='0' else 401),'{}'
@@ -147,8 +149,13 @@ def serve(listener,secure,plain_http=False):
   connection.close()
  except (OSError,ssl.SSLError):pass
 while True:
- for ready in select.select(list(inside.values()),[],[],.05)[0]:
-  serve(ready,tls is not None and ready is inside.get(8080),ready is inside.get(8082))
+ listeners=[sock for port,sock in inside.items() if port != (8080 if gate else 8083)]
+ if gate:listeners.append(gate)
+ for ready in select.select(listeners,[],[],.05)[0]:
+  if gate and ready is gate:
+   if gate.recv(1)!=b'1':sys.exit(2)
+   gate.close();gate=None
+  else:serve(ready,tls is not None and ready in (inside.get(8080),inside.get(8083)),ready is inside.get(8082))
 '''
 
 
@@ -1236,8 +1243,8 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.run_action('update', self.release)
         self.publish(self.package('two'))
         # Newer still, but made for a host interface this orchestrator does not offer.
-        self.publish(self.package('three', host_interface=2))
-        self.assertIn('three  (needs host interface 2; this Node OS offers 1 to 1)', self.run_action('releases').stdout)
+        self.publish(self.package('three', host_interface=3))
+        self.assertIn('three  (needs host interface 3; this Node OS offers 1 to 2)', self.run_action('releases').stdout)
         self.run_action('tick')
         self.assertEqual(self.selected(), 'releases/two')
         self.assertTrue(self.node_running())
@@ -1252,7 +1259,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         host = report['host']
         self.assertEqual((host['architecture'], host['hostInterfaceMin'], host['hostInterfaceMax'], host['channel'],
                           host['automaticUpdates'], host['store']),
-                         (ARCHITECTURE, 1, 1, 'stable', True, self.store.url))
+                         (ARCHITECTURE, 1, 2, 'stable', True, self.store.url))
         self.assertIn(host['runsIn'], ('machine', 'container'))
         self.assertTrue(host['nodeOsVersion'])
         update = report['update']
@@ -1261,7 +1268,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertLess(abs(update['lastCheckMs'] - time.time() * 1000), 30000)
         self.assertGreater(update['nextCheckMs'], update['lastCheckMs'])
         self.assertEqual(report['skipped'],
-                         [{'version': 'three', 'reason': 'needs host interface 2; this Node OS offers 1 to 1'}])
+                         [{'version': 'three', 'reason': 'needs host interface 3; this Node OS offers 1 to 2'}])
         self.assertEqual([(event['version'], event['result']) for event in report['history']],
                          [('two', 'installed'), ('one', 'installed')])
         # The first page says the same in words, and a release this host cannot
@@ -1269,7 +1276,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         for name in ('index.html',):
             page = self.published(name)
             self.assertIn('Release two was installed.', page)
-            self.assertIn('A newer release, three, was not installed: it needs host interface 2', page)
+            self.assertIn('A newer release, three, was not installed: it needs host interface 3', page)
             self.assertIn('A newer Node OS can run it.', page)
         self.assertEqual((self.health()['status'], self.health()['healthy']), (200, True))
         # Nothing is left staged for an operator to install, and the next tick has nothing to do.
@@ -1278,12 +1285,12 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.run_action('tick')
         self.assertEqual(len(self.store.requests), before)
         # An operator cannot fetch what the host cannot run either.
-        self.assertIn('needs host interface 2', self.run_action('fetch', 'three', success=False).stderr)
+        self.assertIn('needs host interface 3', self.run_action('fetch', 'three', success=False).stderr)
         self.assertEqual(self.downloads().count(f'/{ARCHITECTURE}/releases/three/fortis-node'), 0)
 
     def test_release_needing_another_host_interface_is_refused_however_it_arrives(self):
-        result = self.run_action('update', self.package('newer', host_interface=2), success=False)
-        self.assertIn('this release needs host interface 2; this Node OS offers 1 to 1', result.stderr)
+        result = self.run_action('update', self.package('newer', host_interface=3), success=False)
+        self.assertIn('this release needs host interface 3; this Node OS offers 1 to 2', result.stderr)
         for value in ('0', '1001', 'two', ''):
             with self.subTest(host_interface=value):
                 self.run_action('update', self.package('bad-' + (value or 'empty'), host_interface=value), success=False)
@@ -1446,6 +1453,53 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.run_action('fetch', 'two')
         self.run_action('update', 'two')
         self.assertEqual(self.selected(), 'releases/two')
+
+    def test_candidate_waits_for_private_readiness_before_accepting_public_requests(self):
+        port = self.free_port()
+        with self.config.open('a') as file:
+            file.write(f'FORTIS_NATIVE_PORT={port}\nFORTIS_NATIVE_HEALTH_ATTEMPTS=10\n')
+        package = self.package('gated', host_interface=2)
+        hold = self.path / 'hold-candidate-readiness'
+        hold.touch()
+        args = [str(ROOT / 'image/files/manage-native-node.sh'), str(self.config), 'update', str(package)]
+        with subprocess.Popen(args, env=self.environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as update:
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    try:
+                        fields = dict(item.split('=', 1) for item in self.keeper('state').split()[1:])
+                        preview = int(fields.get('preview', '0'))
+                        if preview:
+                            break
+                    except (OSError, ValueError):
+                        pass
+                    time.sleep(.05)
+                else:
+                    self.fail('private readiness listener was not created')
+                with socket.create_connection(('127.0.0.1', port), timeout=.2) as client:
+                    client.sendall(b'GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n')
+                    with self.assertRaises(TimeoutError):
+                        client.recv(256)
+                with socket.create_connection(('127.0.0.1', preview), timeout=1) as client:
+                    client.sendall(b'GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n')
+                    self.assertIn(b'200', client.recv(256).split(b'\r\n')[0])
+            finally:
+                hold.unlink(missing_ok=True)
+            stdout, stderr = update.communicate(timeout=15)
+            self.assertEqual(update.returncode, 0, stdout + stderr)
+        self.assertIn('preview=0', self.keeper('state'))
+        with socket.create_connection(('127.0.0.1', port), timeout=1) as client:
+            client.sendall(b'GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n')
+            self.assertIn(b'200', client.recv(256).split(b'\r\n')[0])
+
+    def test_failed_gated_candidate_restores_the_previous_worker(self):
+        self.run_action('update', self.release)
+        (self.path / 'hold-candidate-readiness').touch()
+        failed = self.run_action('update', self.package('gated', host_interface=2), success=False)
+        self.assertIn('new release readiness failed', failed.stderr)
+        self.assertEqual(self.selected(), 'releases/one')
+        self.assertIn('preview=0', self.keeper('state'))
+        self.assertTrue(self.node_running())
 
     def test_invalid_automatic_update_settings_are_refused(self):
         for setting in ('FORTIS_NATIVE_AUTO_UPDATE=2', 'FORTIS_NATIVE_UPDATE_CHECK_SECONDS=29',

@@ -1,4 +1,5 @@
 #pragma once
+#include "maintenance_cache.h"
 
 #include "native_control_support.h"
 
@@ -85,6 +86,8 @@ struct HostFacts {
   std::vector<HealthCheck> orchestrator, node;
   unsigned processors = 0;
   uint64_t memory_bytes = 0, disk_bytes = 0, disk_free_bytes = 0;
+  std::optional<uint64_t> memory_used_bytes;
+  std::string memory_scope;
   std::string address, domain;      // what the certificate is for; may be empty
   std::string newest_release;       // newest in the accepted release index; may be empty
   std::vector<std::string> staged;  // releases downloaded and waiting for `update`
@@ -92,6 +95,12 @@ struct HostFacts {
   std::string store;               // the release store as configured; empty when none is
   std::string channel;             // the release channel this host follows
   bool automatic_updates = false;  // a store is configured and the host installs from it by itself
+  bool maintenance_cache_enabled = true;
+  unsigned cache_connections_limit = MaintenanceCache::kDefaultConnections;
+  MaintenanceCache::Capacity cache_next_capacity, cache_active_capacity;
+  uint64_t cache_hits = 0, cache_misses = 0, cache_bypasses = 0, cache_body_bytes = 0;
+  uint64_t cache_seed_expirations = 0, cache_response_expirations = 0, cache_purges = 0;
+  uint64_t cache_connections_active = 0, cache_connections_peak = 0;
   UpdateFacts update;
   std::vector<ReleaseEvent> history;  // newest first; the last few installs and rollbacks
   // While the host is still being set up: what it is waiting for, in one

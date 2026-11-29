@@ -277,8 +277,32 @@ way as everything here, is the next step.
 | Install a signed main-branch build by commit | `doas fortis update-commit SHA` | `docker exec fortis-node fortis update-commit SHA` |
 | Switch a node service off | `doas fortis service off ai` | `docker exec fortis-node fortis service off ai` |
 | Stop the host installing releases by itself | Set `FORTIS_NATIVE_AUTO_UPDATE=0` in `/etc/fortis/orchestrator.conf` | The same file, inside the container |
+| Control the HTTPS maintenance cache | `doas fortis cache status\|on\|off` | `docker exec fortis-node fortis cache status\|on\|off` |
 | Back up the database | `doas fortis backup` | `docker exec fortis-node fortis backup` |
 | See everything at once, with the commands a key away | `doas fortis` | `docker exec -it fortis-node fortis` |
+
+### How HTTPS requests and caching work
+
+Node OS holds the public listening socket. The running node accepts HTTPS
+from that socket, applies its API access rules, and can reuse internal
+data such as stored price quotes. During an update or rollback, Node OS can
+briefly answer an anonymous `GET /node-features.json` itself. The host
+requires a matching HTTPS host and port, the exact path, and a fresh public
+response. Authenticated requests, writes, and requests asking to bypass
+caching need the live node.
+
+The host cache defaults to ON for up to three seconds. It uses one 64 KiB
+response slot under a 100 MB ceiling. A fresh response replaces the
+previous one, and a timer removes expired entries even when there is no
+client traffic. The node uses separate limits for its own service data.
+The homepage shows cache requests, current memory use, and the configured
+maintenance HTTPS maximum beside the disk tag. The maximum defaults to
+10,240. Use `fortis cache connections [COUNT]` to view or change it and
+`fortis cache stats` or `fortis cache purge` to inspect or clear the cache.
+The homepage and `fortis cache status` show the effective connection
+count and memory budget. At launch the maintenance responder gets
+at most half of available memory, including cgroup headroom.
+[Maintenance cache flows, eligibility, diagnostics, and Docker test](docs/maintenance-cache.md)
 
 ### The console: `fortis`
 
@@ -335,6 +359,10 @@ After `ssh alpine@ADDRESS`, as `doas fortis COMMAND` (in a container:
 | `fortis fetch VERSION` | Download and verify a release, without installing it |
 | `fortis update VERSION` | Install a downloaded release; `fortis update FOLDER` installs a release folder |
 | `fortis update-commit SHA [FOLDER]` | Install a signed build for a full source commit. In the console, enter `commit:SHA` when updating |
+| `fortis cache status\|on\|off` | Show or change the HTTPS maintenance cache. The Node OS homepage and CLI show the default of ON for three seconds, with a 100 MB ceiling and one 64 KiB slot. [Maintenance cache](docs/maintenance-cache.md) |
+| `fortis cache stats` | Read maintenance cache activity and current payload bytes |
+| `fortis cache purge` | Clear the current cached response |
+| `fortis cache connections [COUNT]` | View or set the maximum for the next maintenance responder |
 | `fortis service on\|off ID` | Save a service setting and restart the running node when the setting changes |
 | `fortis env list` | Show manageable node environment names |
 | `fortis env get NAME` | Print one effective value |
@@ -400,6 +428,7 @@ that there are exactly these two is provisional and expected to change.
 | [docs/images.md](docs/images.md) | The three images, how a disk image differs from a container image, and why Docker cannot boot a disk |
 | [docs/operating.md](docs/operating.md) | Host access, service controls, logs, identity, and status reports |
 | [docs/releases.md](docs/releases.md) | Publishing node releases, how hosts fetch them, automatic updates and their settings, and which releases a host can run |
+| [docs/maintenance-cache.md](docs/maintenance-cache.md) | HTTPS handover and rollback, cache eligibility, memory and connection budgets, diagnostics, and a Docker test |
 | [docs/backup.md](docs/backup.md) | Backup and restore |
 | [docs/wallet-recovery-plan.md](docs/wallet-recovery-plan.md) | Proposed wallet failover, sync recovery and host restore |
 | [Node and Node OS backlog](https://github.com/FortisNet/node/blob/main/TODO.md) | Deferred network, release and platform work |

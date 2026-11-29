@@ -1,4 +1,5 @@
 #include "pages.h"
+#include "maintenance_cache.h"
 #include <ctime>
 
 namespace fortis::host::updates {
@@ -91,7 +92,8 @@ std::string FootFacts(const HostFacts& facts) {
   std::string out = "<ul class=\"tags\" aria-label=\"This machine\"><li>" + std::to_string(facts.processors) +
                     (facts.processors == 1 ? " processor" : " processors") + "</li><li>" + Size(facts.memory_bytes) +
                     " memory</li><li>" + Size(facts.disk_bytes) + " disk, " + Size(facts.disk_free_bytes) +
-                    " free</li></ul><dl class=\"foot-facts\"><dt>Status</dt><dd role=\"status\"><span class=\"dot " +
+                    " free</li><li>Max HTTPS connections (maintenance) " + std::to_string(facts.cache_connections_limit) +
+                    "</li></ul><dl class=\"foot-facts\"><dt>Status</dt><dd role=\"status\"><span class=\"dot " +
                     kind + "\" aria-hidden=\"true\"></span>" + headline +
                     (facts.waiting_for.empty() ? std::string() : "<small>" + Escape(facts.waiting_for) + "</small>") +
                     "</dd><dt>Node OS</dt><dd>" + Escape(facts.orchestrator_version) +
@@ -304,11 +306,34 @@ std::string RenderNodeJson(const HostFacts& facts) {
          ",\"hostInterfaceMin\":" + std::to_string(kHostInterfaceMin) +
          ",\"hostInterfaceMax\":" + std::to_string(kHostInterfaceMax) + ",\"channel\":" + Quote(facts.channel) +
          ",\"automaticUpdates\":" + (facts.automatic_updates ? "true" : "false") +
+         ",\"maintenanceCache\":{\"enabled\":" + (facts.maintenance_cache_enabled ? "true" : "false") +
+         ",\"defaultEnabled\":" + (MaintenanceCache::kDefaultEnabled ? "true" : "false") +
+         ",\"ttlSeconds\":" + std::to_string(MaintenanceCache::kLifetimeSeconds) +
+         ",\"maxBytes\":" + std::to_string(MaintenanceCache::kMaxCacheBytes) +
+         ",\"entryMaxBytes\":" + std::to_string(MaintenanceCache::kMaxBodyBytes) +
+         ",\"requests\":" + std::to_string(facts.cache_hits + facts.cache_misses + facts.cache_bypasses) +
+         ",\"hits\":" + std::to_string(facts.cache_hits) + ",\"misses\":" + std::to_string(facts.cache_misses) +
+         ",\"bypasses\":" + std::to_string(facts.cache_bypasses) +
+         ",\"bodyBytes\":" + std::to_string(facts.cache_body_bytes) +
+         ",\"seedExpirations\":" + std::to_string(facts.cache_seed_expirations) +
+         ",\"responseExpirations\":" + std::to_string(facts.cache_response_expirations) +
+         ",\"purges\":" + std::to_string(facts.cache_purges) +
+         ",\"maxHttpsConnections\":" + std::to_string(facts.cache_connections_limit) +
+         ",\"activeHttpsConnections\":" + std::to_string(facts.cache_connections_active) +
+         ",\"peakHttpsConnections\":" + std::to_string(facts.cache_connections_peak) +
+         ",\"availableMemoryBytes\":" + std::to_string(facts.cache_next_capacity.available_bytes) +
+         ",\"effectiveHttpsConnections\":" + std::to_string(facts.cache_next_capacity.connections) +
+         ",\"responderMemoryLimitBytes\":" + std::to_string(facts.cache_next_capacity.budget_bytes()) +
+         ",\"activeResponderMemoryLimitBytes\":" + std::to_string(facts.cache_active_capacity.budget_bytes()) +
+         ",\"activeResponderConnectionLimit\":" + std::to_string(facts.cache_active_capacity.connections) + "}" +
          ",\"store\":" + (facts.store.empty() ? "null" : Quote(facts.store)) +
          ",\"address\":" + (facts.address.empty() ? "null" : Quote(facts.address)) +
          ",\"name\":" + (facts.domain.empty() ? "null" : Quote(facts.domain)) +
          "},\"machine\":{\"processors\":" + std::to_string(facts.processors) +
          ",\"memoryBytes\":" + std::to_string(facts.memory_bytes) +
+         ",\"memoryUsedBytes\":" +
+         (facts.memory_used_bytes ? std::to_string(*facts.memory_used_bytes) : std::string("null")) +
+         ",\"memoryUsedScope\":" + (facts.memory_scope.empty() ? "null" : Quote(facts.memory_scope)) +
          ",\"diskBytes\":" + std::to_string(facts.disk_bytes) +
          ",\"diskFreeBytes\":" + std::to_string(facts.disk_free_bytes) +
          "},\"waitingFor\":" + (facts.waiting_for.empty() ? std::string("null") : Quote(facts.waiting_for)) +
@@ -360,6 +385,32 @@ std::string NodeSection(const HostFacts& facts) {
   std::string body = "<p class=\"note\">" + Escape(StateWords(facts).second);
   if (!facts.node_version.empty()) body += " Release " + Escape(facts.node_version) + ".";
   body += "</p>" + (facts.node.empty() ? std::string() : Checks(facts.node)) + Updates(facts);
+  body += "<dl class=\"facts\"><dt>Maintenance cache</dt><dd>";
+  body += facts.maintenance_cache_enabled ? "On" : "Off";
+  body += " · default ";
+  body += MaintenanceCache::kDefaultEnabled ? "on" : "off";
+  body += " · " + std::to_string(MaintenanceCache::kLifetimeSeconds) + " seconds · " +
+          std::to_string(MaintenanceCache::kMaxCacheBytes / 1'000'000) + " MB ceiling</dd>";
+  body += "<dt>Cache requests</dt><dd>" + std::to_string(facts.cache_hits + facts.cache_misses + facts.cache_bypasses) +
+          " · " + std::to_string(facts.cache_hits) + " hits · " + std::to_string(facts.cache_misses) +
+          " misses · " + std::to_string(facts.cache_bypasses) + " bypasses</dd>";
+  body += "<dt>Cached response memory</dt><dd>" + std::to_string(facts.cache_body_bytes) +
+          " bytes · " + std::to_string(facts.cache_response_expirations) + " expired responses</dd>";
+  body += "<dt>Maintenance HTTPS budget</dt><dd>";
+  if (facts.cache_next_capacity.connections) {
+    body += Size(facts.cache_next_capacity.budget_bytes()) + " · " +
+            std::to_string(facts.cache_next_capacity.connections) + " connections at current headroom";
+  } else {
+    body += "Paused until sufficient memory is available";
+  }
+  if (facts.cache_active_capacity.connections)
+    body += " · active limit " + Size(facts.cache_active_capacity.budget_bytes());
+  body += "</dd>";
+  body += "<dt>Memory in use</dt><dd>";
+  body += facts.memory_used_bytes ? Size(*facts.memory_used_bytes) +
+                                      (facts.memory_scope == "node-os-container" ? " · Node OS container" : " · machine")
+                                  : "Unavailable";
+  body += "</dd></dl>";
   return Section("node", "FortisNet node", facts.node_version.empty() ? "NOT INSTALLED" : "RELEASES", body);
 }
 

@@ -679,6 +679,7 @@ bool parse_header_field(char* line, bool trailer, HeaderState* state,
   while (end > value && (end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
 
   if (trailer) {
+    response->cache_unsafe = true;
     if (strcasecmp(line, "content-length") == 0 ||
         strcasecmp(line, "transfer-encoding") == 0 ||
         strcasecmp(line, "host") == 0 || strcasecmp(line, "connection") == 0 ||
@@ -711,6 +712,15 @@ bool parse_header_field(char* line, bool trailer, HeaderState* state,
       return false;
     }
     state->have_content_encoding = true;
+    response->cache_unsafe = true;
+  } else if (strcasecmp(line, "cache-control") == 0) {
+    if (response->has_cache_control ||
+        !copy_bounded_header(response->cache_control, sizeof(response->cache_control), value))
+      response->cache_unsafe = true;
+    response->has_cache_control = true;
+  } else if (strcasecmp(line, "set-cookie") == 0 || strcasecmp(line, "vary") == 0 ||
+             strcasecmp(line, "age") == 0 || strcasecmp(line, "content-range") == 0) {
+    response->cache_unsafe = true;
   } else if (strcasecmp(line, "connection") == 0) {
     if (!parse_connection_tokens(value, state)) { *error = OutboundError::kHttp; return false; }
   } else if (strcasecmp(line, "content-type") == 0) {

@@ -276,11 +276,17 @@ installs something else. [releases.md](releases.md) has the whole story.
 | Install one release by hand | `doas fortis fetch VERSION`, then `doas fortis update VERSION` |
 | Select a signed main-branch build by commit | `doas fortis update-commit SHA`, or console **7 → U** and `commit:SHA` |
 | Keep a host on the release it has | Set `FORTIS_NATIVE_AUTO_UPDATE=0` in `/etc/fortis/orchestrator.conf` |
+| Control the HTTPS maintenance cache | `doas fortis cache status\|on\|off` |
 | Follow the other channel | Set `FORTIS_NATIVE_CHANNEL=edge` (or `stable`). Having these two channels is provisional and expected to change |
 
-Settings are read again at every step, so a change needs no restart. While
-the host downloads or installs a release, other `fortis` commands answer
-"another update is active": wait for it to finish.
+The controller reads these settings again on subsequent checks. An install
+takes the update lock. Commands that need that lock may wait or report
+that another update is active.
 
-Not built yet: HTTPS on the page server. Until then, a visitor arriving over
-`https://` while no node runs gets no answer; `http://` works.
+The maintenance cache defaults to ON for three seconds. The Node OS homepage
+and `fortis cache status` show the current setting. During an update or
+rollback a temporary HTTPS responder can serve a fresh copy of
+`GET /node-features.json`. Check `fortis cache stats` for the active
+responder's budget and counters. The next launch can get fewer slots
+than the saved `fortis cache connections` setting when memory is tight.
+[Cache flows, memory and connection limits, diagnostics, and Docker test](maintenance-cache.md)
