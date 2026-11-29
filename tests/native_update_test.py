@@ -66,8 +66,10 @@ if not preflight and not page:
  if (p/'fail-target').exists() and (p/'fail-target').read_text()==selected:
   (p/'database/acknowledged').write_text('candidate acknowledged write must survive rollback')
   unhealthy=True
+bad_environment = (p/'fail-environment').exists() and (p/'fail-environment').read_text() in config['process']['env']
+unhealthy = unhealthy or bad_environment
 s.setdefault('pids',{})[name]=os.getpid();save(s)
-signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
+signal.signal(signal.SIGTERM,lambda *_:sys.exit(2 if bad_environment else 0))
 pathlib.Path(a[a.index('--pid-file')+1]).write_text(str(os.getpid()))
 if not preflight and (p/'crash-loop').exists():time.sleep(.2);sys.exit(1)
 env=dict(v.split('=',1) for v in config['process']['env'])
@@ -271,13 +273,14 @@ FORTIS_NATIVE_MIN_REQUESTS=0
                         str(directory / 'manifest.sig'), str(directory / 'manifest')],
                        check=True, capture_output=True)
 
-    def run_action(self, action, package=None, success=True, local=None):
+    def run_action(self, action, package=None, success=True, local=None, input_text=None):
         args = [str(ROOT / 'image/files/manage-native-node.sh'), str(self.config), action]
         if package:
             args.append(str(package))
         if local:
             args.append(str(local))
-        result = subprocess.run(args, env=self.environment, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(args, env=self.environment, capture_output=True, text=True,
+                                timeout=20, input=input_text)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result
 
@@ -856,6 +859,68 @@ FORTIS_NATIVE_MIN_REQUESTS=0
             services = self.node_report()['services']
             self.assertIn({'name': 'Network catalog', 'enabled': enabled}, services)
 
+    def test_operator_environment_persists_through_node_update_and_restart(self):
+        self.env_file.write_text('NODE_ENV=development\nCOINGECKO_TIER=demo\n')
+        setting = 'COINGECKO_API_KEY'
+        value = "fixture'key=123"
+        saved = self.run_action('env', 'set', local=setting, input_text=value + '\n')
+        self.assertIn('saved for the next start', saved.stdout)
+        self.assertNotIn(value, saved.stdout + saved.stderr)
+        self.assertFalse(self.node_running())
+        self.assertEqual((self.root / 'operator-node.env').stat().st_mode & 0o777, 0o600)
+        self.assertIn(setting, self.run_action('env', 'list').stdout.splitlines())
+        self.assertNotIn(value, self.run_action('env', 'list').stdout)
+        self.assertEqual(self.run_action('env', 'get', local=setting).stdout, value + '\n')
+        self.run_action('update', self.release)
+        self.assertIn(f'{setting}={value}', self.launched()['config']['process']['env'])
+        first_pid = self.keeper('state')
+        self.run_action('env', 'set', local='COINGECKO_TIER', input_text='pro\n')
+        self.assertNotEqual(self.keeper('state'), first_pid)
+        self.assertIn('COINGECKO_TIER=pro', self.launched()['config']['process']['env'])
+        self.run_action('env', 'set', local='COINGECKO_TIER', input_text='pro\n')
+        self.run_action('update', self.package('two'))
+        self.assertIn(f'{setting}={value}', self.launched()['config']['process']['env'])
+        self.assertIn('COINGECKO_TIER=pro', self.launched()['config']['process']['env'])
+        self.run_action('env', 'unset', local='COINGECKO_TIER')
+        self.assertIn('COINGECKO_TIER=demo', self.launched()['config']['process']['env'])
+        self.run_action('env', 'unset', local=setting)
+        self.run_action('env', 'get', local=setting, success=False)
+        for filename in ('index.html', 'health.json', 'node.json'):
+            self.assertNotIn(value, self.published(filename))
+            self.assertNotIn(setting, self.published(filename))
+
+    def test_operator_environment_rejects_runtime_fields_and_malformed_values(self):
+        for name in ('FORTIS_LISTEN_FDS', 'FORTIS_HTTPS_IP', 'FORTIS_NATIVE_NETWORK_CATALOG',
+                     'FORTIS_KEYS_FD', 'LD_PRELOAD', 'INVALID=NAME'):
+            self.run_action('env', 'set', local=name, input_text='value\n', success=False)
+        for value in ('one\ntwo\n', 'nul\x00byte\n', 'cr\r\n', 'a' * 4097 + '\n'):
+            self.run_action('env', 'set', local='COINGECKO_API_KEY', input_text=value, success=False)
+        self.assertFalse((self.root / 'operator-node.env').exists())
+
+    def test_operator_environment_rolls_back_an_unhealthy_restart(self):
+        self.run_action('env', 'set', local='COINGECKO_TIER', input_text='demo\n')
+        self.run_action('update', self.release)
+        (self.path / 'fail-environment').write_text('COINGECKO_TIER=pro')
+        rejected = self.run_action('env', 'set', local='COINGECKO_TIER', input_text='pro\n', success=False)
+        self.assertIn('previous settings restored', rejected.stderr)
+        self.assertTrue(self.node_running())
+        self.assertIn('COINGECKO_TIER=demo', self.launched()['config']['process']['env'])
+        self.assertFalse((self.root / 'operator-node.env.rollback').exists())
+
+    def test_interrupted_environment_change_can_be_recovered(self):
+        self.run_action('env', 'set', local='COINGECKO_TIER', input_text='demo\n')
+        self.run_action('update', self.release)
+        self.run_action('stop')
+        store = self.root / 'operator-node.env'
+        journal = self.root / 'operator-node.env.rollback'
+        journal.write_bytes(store.read_bytes())
+        journal.chmod(0o600)
+        store.write_text('COINGECKO_TIER="pro"\n')
+        self.run_action('recover')
+        self.assertTrue(self.node_running())
+        self.assertIn('COINGECKO_TIER=demo', self.launched()['config']['process']['env'])
+        self.assertFalse(journal.exists())
+
     def test_console_shows_what_the_first_page_shows(self):
         # Before the orchestrator has published anything, the console says so.
         self.assertIn('not published yet', self.run_action('console', 'snapshot').stdout)
@@ -915,6 +980,17 @@ FORTIS_NATIVE_MIN_REQUESTS=0
             expect(b'Type yes to go on')
             os.write(master, b'no\n')
             expect(b'fortis update: cancelled')
+            os.write(master, b'n')
+            expect(b'Enter an environment name')
+            os.write(master, b'COINGECKO_API_KEY\n')
+            expect(b'Value (hidden):')
+            os.write(master, b'hidden-fixture-value\n')
+            expect(b'Press Enter to return to the console.')
+            self.assertNotIn(b'hidden-fixture-value', pending)
+            os.write(master, b'\n')
+            expect(b'fortis env set COINGECKO_API_KEY: done')
+            self.assertEqual(self.run_action('env', 'get', local='COINGECKO_API_KEY').stdout,
+                             'hidden-fixture-value\n')
             os.write(master, b'q')
             self.assertEqual(process.wait(timeout=10), 0)
         finally:

@@ -340,7 +340,7 @@ void Log(std::vector<std::string>& out, const std::vector<std::string>& log, uns
   for (const auto& line : log) out.push_back(Clip(line, width));
 }
 
-enum class Prompt { kNone, kVersion, kUpdate, kFolder };
+enum class Prompt { kNone, kVersion, kUpdate, kFolder, kEnvName };
 
 struct ActionItem {
   char key;
@@ -348,6 +348,7 @@ struct ActionItem {
   const char* label;
   Prompt prompt = Prompt::kNone;
   bool confirm = false;
+  const char* env_mode = nullptr;
 };
 
 constexpr ActionItem kActions[] = {
@@ -363,6 +364,10 @@ constexpr ActionItem kActions[] = {
     {'d', "restore", "Restore a database backup folder", Prompt::kFolder, true},
     {'e', "recover", "Recover an interrupted update", Prompt::kNone, true},
     {'a', "adopt", "Adopt the running node"},
+    {'v', "env", "List node environment names", Prompt::kNone, false, "list"},
+    {'g', "env", "Read one node environment value", Prompt::kEnvName, false, "get"},
+    {'n', "env", "Set one node environment value", Prompt::kEnvName, false, "set"},
+    {'m', "env", "Remove one node environment override", Prompt::kEnvName, true, "unset"},
 };
 
 void Actions(std::vector<std::string>& out, unsigned width) {
@@ -532,13 +537,21 @@ std::string Frame(const Report& report, Screen screen, unsigned cols, unsigned r
 
 /** Read the argument the action needs, with an empty line to cancel. */
 std::string AskArgument(Prompt prompt) {
-  std::cout << (prompt == Prompt::kUpdate   ? "Enter a version, commit:SHA or absolute release folder"
-                : prompt == Prompt::kFolder ? "Enter an absolute folder path"
-                                            : "Enter a release version")
+  std::cout << (prompt == Prompt::kUpdate    ? "Enter a version, commit:SHA or absolute release folder"
+                : prompt == Prompt::kFolder  ? "Enter an absolute folder path"
+                : prompt == Prompt::kEnvName ? "Enter an environment name"
+                                             : "Enter a release version")
             << " (empty to cancel): " << std::flush;
   std::string line;
   std::getline(std::cin, line);
   const std::string_view input(line);
+  if (prompt == Prompt::kEnvName) {
+    return line.size() <= 100 &&
+                   std::all_of(line.begin(), line.end(),
+                               [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; })
+               ? line
+               : std::string{};
+  }
   if ((prompt == Prompt::kFolder || prompt == Prompt::kUpdate) && input.starts_with('/'))
     return input.size() <= 512 && std::all_of(input.begin(), input.end(), [](char c) { return c >= ' ' && c <= '~'; })
                ? line
@@ -738,8 +751,14 @@ int Run(const std::filesystem::path& published, const std::string& self, const s
       argument = AskArgument(item->prompt);
       go = !argument.empty();
     }
+    if (item && item->env_mode) {
+      second = std::move(argument);
+      argument = item->env_mode;
+    }
     if (go && item && item->confirm)
-      go = Confirm(("Run fortis " + action + (argument.empty() ? "" : " " + argument) + "?").c_str());
+      go = Confirm(("Run fortis " + action + (argument.empty() ? "" : " " + argument) +
+                    (second.empty() ? "" : " " + second) + "?")
+                       .c_str());
     if (go) {
       const int code = RunAction(self, config, action, argument, second);
       if (!g_stop && (item || code != 0)) {

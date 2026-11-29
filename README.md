@@ -334,6 +334,10 @@ After `ssh alpine@ADDRESS`, as `doas fortis COMMAND` (in a container:
 | `fortis update VERSION` | Install a downloaded release; `fortis update FOLDER` installs a release folder |
 | `fortis update-commit SHA [FOLDER]` | Install a signed build for a full source commit. In the console, enter `commit:SHA` when updating |
 | `fortis service on\|off ID` | Save a service setting and restart the running node when the setting changes |
+| `fortis env list` | Show manageable node environment names |
+| `fortis env get NAME` | Print one effective value |
+| `fortis env set NAME` | Read a value from stdin, persist it, and restart a running node |
+| `fortis env unset NAME` | Remove an override and apply the first-boot value if one exists |
 | `fortis retry FOLDER` | Install a release folder that was refused before |
 | `fortis backup` | Back up the node's database, and print the folder it wrote ([docs/backup.md](docs/backup.md)) |
 | `fortis restore FOLDER` | Put a backup back, checking it first; the database it replaces is kept |
@@ -351,6 +355,13 @@ service IDs. The node reports its service state through `/node-services.json`.
 Node OS publishes that state in `/node.json`, on the first page, and on
 console screen **2**. Current nodes also report their service page and API
 paths. The dashboard links to the node's own pages. [Service controls](docs/operating.md#node-service-controls)
+
+Set provider configuration with `fortis env set NAME`. For example,
+`docker exec -it fortis-node fortis env set COINGECKO_API_KEY` prompts for
+the value without echoing it. The same commands are in **Actions** in
+the interactive console. Node OS stores the overrides in private host
+state and supplies them to each release at startup. See
+[node environment settings](docs/operating.md#node-environment-settings).
 
 Commit updates require a signed build for the selected SHA. The release
 store provides indexed builds, and

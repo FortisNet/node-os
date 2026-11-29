@@ -23,9 +23,9 @@ native-controller CONFIG restore FOLDER    # a folder from here or elsewhere
   starts the node. If the node does not come up healthy, the previous
   database is put back.
 
-What a backup does not contain: secrets (the environment file, provider
-keys), the certificate account key, certificates, or the key service's
-identity directory. Keep the key service's persistent volume to preserve
+What a backup does not contain: the environment files (including
+operator overrides and provider keys), the certificate account key,
+certificates, or the key service's identity directory. Keep the key service's persistent volume to preserve
 the DID across restarts. Portable identity recovery is separate from
 a database restore. [Wallet continuity and recovery plan](wallet-recovery-plan.md)
 It is not encrypted and not signed. The manifest proves a backup is complete

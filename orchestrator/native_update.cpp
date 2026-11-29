@@ -15,12 +15,17 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/statvfs.h>
+#include <termios.h>
 #include <unistd.h>
 
 namespace fortis::host::updates {
 namespace {
 // The node's own writer lock inside its database folder.
 constexpr char kDatabaseLock[] = "fortis.kv.lock";
+constexpr size_t kNodeEnvBytes = 128 * 1024;
+constexpr size_t kNodeEnvValueBytes = 4096;
+constexpr char kNodeEnvFile[] = "operator-node.env";
+constexpr char kNodeEnvRollback[] = "operator-node.env.rollback";
 // Absolute path of this executable; the keeper is the same program.
 std::string self_path;
 constexpr uid_t kKeysUser = 10005;
@@ -106,7 +111,7 @@ struct Release {
   unsigned host_interface = 1;  // what the release needs from its host
 };
 struct Settings {
-  std::map<std::string, std::string> values, environment;
+  std::map<std::string, std::string> values, environment, operator_environment;
   fs::path config, root, data, backups, env, key, proc, sandbox_control, runtime_state;
   fs::path certificates, challenges, acme_state, recovery_key, fetch_state, baked_release;
   // The key service's store: the pages show the public part of its identity.
@@ -210,6 +215,84 @@ void ConfigureStore(Settings& c) {
           refusal);
   c.store_url = std::string(address);
 }
+bool OperatorEnvName(std::string_view name) {
+  if (name.empty() || name.size() > 100 || name.front() < 'A' || name.front() > 'Z') return false;
+  if (!std::all_of(name.begin(), name.end(),
+                   [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }))
+    return false;
+  // The keeper supplies listener, identity and storage settings. Service
+  // switches have their own command and its readiness check.
+  for (const auto prefix :
+       {"FORTIS_NATIVE_", "FORTIS_HTTPS_", "FORTIS_ACME_", "FORTIS_KEYS_", "FORTIS_SANDBOX_", "LD_"})
+    if (name.starts_with(prefix)) return false;
+  return name != "FORTIS_KV_DIR" && name != "FORTIS_KV_LOCK_MODE" && name != "FORTIS_RELEASE_STATUS_DIR" &&
+         name != "FORTIS_LISTEN_FDS" && name != "FORTIS_HEALTH_PORT" && name != "FORTIS_HTTP_REDIRECT_PORT" &&
+         name != "GLIBC_TUNABLES";
+}
+bool OperatorEnvValue(std::string_view value) {
+  return value.size() <= kNodeEnvValueBytes &&
+         std::all_of(value.begin(), value.end(), [](unsigned char c) { return c >= ' ' && c <= '~'; });
+}
+void LoadNodeEnvironment(Settings& settings) {
+  PrivateFile(settings.env);
+  settings.environment = KeyValues(Read(settings.env, kNodeEnvBytes), true);
+  settings.operator_environment.clear();
+  const auto path = settings.root / kNodeEnvFile;
+  if (fs::symlink_status(path).type() == fs::file_type::not_found) return;
+  PrivateFile(path);
+  settings.operator_environment = KeyValues(Read(path, kNodeEnvBytes));
+  for (const auto& [name, value] : settings.operator_environment) {
+    Require(OperatorEnvName(name) && OperatorEnvValue(value), "invalid operator node environment");
+    settings.environment[name] = value;
+  }
+}
+std::string EnvironmentText(const std::map<std::string, std::string>& environment) {
+  std::string text;
+  for (const auto& [name, value] : environment) text.append(name).append("=\"").append(value).append("\"\n");
+  Require(text.size() <= kNodeEnvBytes, "operator node environment is full");
+  return text;
+}
+
+class NoEcho final {
+ public:
+  NoEcho() : terminal_(isatty(STDIN_FILENO) != 0) {
+    if (!terminal_) return;
+    Check(tcgetattr(STDIN_FILENO, &saved_), "read terminal settings");
+    auto hidden = saved_;
+    hidden.c_lflag &= static_cast<tcflag_t>(~(ECHO | ECHONL));
+    Check(tcsetattr(STDIN_FILENO, TCSANOW, &hidden), "disable terminal echo");
+    std::cout << "Value (hidden): " << std::flush;
+  }
+  ~NoEcho() {
+    if (terminal_) {
+      (void)tcsetattr(STDIN_FILENO, TCSANOW, &saved_);
+      std::cout << '\n';
+    }
+  }
+  NoEcho(const NoEcho&) = delete;
+  NoEcho& operator=(const NoEcho&) = delete;
+  bool Terminal() const { return terminal_; }
+
+ private:
+  bool terminal_;
+  termios saved_{};
+};
+std::string ReadOperatorEnvValue() {
+  // Interrupted input must unwind the terminal guard, even while waiting on a line.
+  struct sigaction stop {};
+  stop.sa_handler = OnSignal;
+  for (const int signal : {SIGINT, SIGTERM, SIGHUP}) (void)sigaction(signal, &stop, nullptr);
+  NoEcho input;
+  std::array<char, kNodeEnvValueBytes + 2> buffer{};
+  Require(static_cast<bool>(std::cin.getline(buffer.data(), buffer.size())) && !interrupted,
+          "expected one bounded environment value");
+  // getline counts its delimiter in gcount() when the line ended in one.
+  const auto count = static_cast<size_t>(std::cin.gcount()) - (std::cin.eof() ? 0 : 1);
+  std::string value(buffer.data(), count);
+  Require(OperatorEnvValue(value), "environment values must be a single printable line");
+  Require(input.Terminal() || std::cin.peek() == std::char_traits<char>::eof(), "expected one environment value");
+  return value;
+}
 Settings Configure(const fs::path& path, bool stopping) {
   PrivateFile(path);
   Settings c{};
@@ -227,7 +310,7 @@ Settings Configure(const fs::path& path, bool stopping) {
   Require(!Within(c.root, c.data) && !Within(c.data, c.root), "release state and database must be disjoint");
   Require(!Within(c.backups, c.data) && !Within(c.data, c.backups), "backup and database must be disjoint");
   PrivateFile(c.env);
-  c.environment = KeyValues(Read(c.env, 128 * 1024), true);
+  c.environment = KeyValues(Read(c.env, kNodeEnvBytes), true);
   Require(fs::is_regular_file(fs::symlink_status(c.key)), "public verification key absent");
   // The name, with "-preflight-<number>" added, becomes a container's host
   // name, which the kernel limits to 64 characters.
@@ -472,7 +555,11 @@ NodeContainer PageRuntime(const Settings& c) {
 // Read the configuration again for every start: a change applies without
 // restarting the keeper.
 std::vector<NodeListener> PlannedListeners(const fs::path& config) { return Listeners(Configure(config, true)); }
-NodeContainer PlannedNode(const fs::path& config) { return NodeRuntime(Configure(config, false)); }
+NodeContainer PlannedNode(const fs::path& config) {
+  auto settings = Configure(config, false);
+  LoadNodeEnvironment(settings);
+  return NodeRuntime(settings);
+}
 NodeContainer PlannedPage(const fs::path& config) { return PageRuntime(Configure(config, true)); }
 NodeContainer PlannedPreflight(const fs::path& config, const fs::path& release) {
   return PreflightRuntime(Configure(config, false), release);
@@ -638,6 +725,8 @@ class Controller final {
       Require((errno == EWOULDBLOCK || errno == EAGAIN) && wait, "another update is active");
       Pause(100);
     }
+    // Configuration may have changed while this command waited for the lock.
+    LoadNodeEnvironment(c_);
     Directory(c_.root / "app/releases", 0755);
     Check(chmod((c_.root / "app").c_str(), 0755), "app permissions");
     Directory(c_.backups, 0700);
@@ -651,6 +740,7 @@ class Controller final {
     ledger_.emplace(c_.root / "deployment");
   }
   void Action(const std::string& action, const fs::path& package = {}, const fs::path& local = {});
+  void EnvironmentAction(std::string_view mode, const std::string& name, const std::string& value);
   bool Restarted() const { return restarted_; }
 
  private:
@@ -698,6 +788,7 @@ class Controller final {
   fs::path FetchRelease(const std::string& version, std::string_view source = {});
   void UpdateFromCommit(std::string_view source, const fs::path& local = {});
   void SetService(std::string_view mode, std::string_view id);
+  void RecoverEnvironment();
   void ListReleases();
   // Automatic updates: the host installs the newest release it can run from
   // the store by itself. Off without a store.
@@ -2395,7 +2486,87 @@ void Controller::SetService(std::string_view mode, std::string_view id) {
   PublishHealth();
   std::cout << id << " is set to " << mode << '\n';
 }
+void Controller::RecoverEnvironment() {
+  const auto journal = c_.root / kNodeEnvRollback;
+  if (fs::symlink_status(journal).type() == fs::file_type::not_found) return;
+  PrivateFile(journal);
+  AtomicFile(c_.root / kNodeEnvFile, Read(journal, kNodeEnvBytes));
+  LoadNodeEnvironment(c_);
+  if (Running()) {
+    // A worker rejecting its startup configuration can already be exiting.
+    // Still restore service after an unclean exit, as in release recovery.
+    recovering_ = true;
+    try {
+      Stop("environment-rollback");
+    } catch (...) {
+      recovering_ = false;
+      throw;
+    }
+    recovering_ = false;
+  }
+  Start("environment-rollback");
+  fs::remove(journal);
+  SyncDirectory(c_.root);
+  PublishHealth();
+}
+void Controller::EnvironmentAction(std::string_view mode, const std::string& name, const std::string& value) {
+  if (mode == "list") {
+    for (const auto& [key, ignored] : c_.environment)
+      if (OperatorEnvName(key)) std::cout << key << '\n';
+    return;
+  }
+  Require(OperatorEnvName(name), "invalid or host-managed environment name");
+  if (mode == "get") {
+    const auto setting = c_.environment.find(name);
+    Require(setting != c_.environment.end(), "environment setting is not set");
+    std::cout << setting->second << '\n';
+    return;
+  }
+  Require(!fs::exists(c_.root / "pending"), "interrupted update: recover first");
+  RecoverEnvironment();
+  auto settings = c_.operator_environment;
+  if (mode == "set") settings[name] = value;
+  else settings.erase(name);
+  if (settings == c_.operator_environment) {
+    std::cout << name << " is unchanged\n";
+    return;
+  }
+  const auto text = EnvironmentText(settings);
+  const auto file = c_.root / kNodeEnvFile;
+  if (!Running()) {
+    AtomicFile(file, text);
+    std::cout << name << " saved for the next start\n";
+    return;
+  }
+
+  const auto journal = c_.root / kNodeEnvRollback;
+  AtomicFile(journal, EnvironmentText(c_.operator_environment));
+  try {
+    Stop("environment-configuration");
+    AtomicFile(file, text);
+    LoadNodeEnvironment(c_);
+    Start("environment-configuration");
+    fs::remove(journal);
+    SyncDirectory(c_.root);
+  } catch (...) {
+    const bool was_interrupted = interrupted != 0;
+    interrupted = 0;
+    try {
+      RecoverEnvironment();
+    } catch (...) {
+      if (was_interrupted) interrupted = 1;
+      throw std::runtime_error("environment change failed; recovery incomplete, run fortis recover");
+    }
+    if (was_interrupted) interrupted = 1;
+    throw std::runtime_error("environment change failed; previous settings restored");
+  }
+  PublishHealth();
+  std::cout << name << " applied; node restarted\n";
+}
 void Controller::Action(const std::string& action, const fs::path& package, const fs::path& local) {
+  if (action == "tick" || action == "start" || action == "recover" || action == "update" || action == "update-commit" ||
+      action == "retry" || action == "service")
+    RecoverEnvironment();
   if (action == "service") {
     SetService(package.string(), local.string());
     return;
@@ -2526,9 +2697,10 @@ int main(int argc, char** argv) {
   (void)signal(SIGHUP, OnSignal);
   try {
     Require(argc >= 3 && (argc <= 4 || (argc == 5 && (std::string_view(argv[2]) == "update-commit" ||
-                                                      std::string_view(argv[2]) == "service"))),
+                                                      std::string_view(argv[2]) == "service" ||
+                                                      std::string_view(argv[2]) == "env"))),
             "usage: native-controller CONFIG "
-            "start|stop|update|update-commit|service|recover|status|adopt|"
+            "start|stop|update|update-commit|service|env|recover|status|adopt|"
             "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
             "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]]");
     const fs::path config = argv[1];
@@ -2578,6 +2750,19 @@ int main(int argc, char** argv) {
     if (action == "keeper") {
       const auto plan = Plan(config);
       return RunKeeper(plan);
+    }
+    if (action == "env") {
+      const std::string_view mode = argc >= 4 ? argv[3] : "";
+      Require((mode == "list" && argc == 4) || ((mode == "get" || mode == "set" || mode == "unset") && argc == 5),
+              "usage: fortis env list | get NAME | set NAME | unset NAME");
+      const std::string name = argc == 5 ? argv[4] : "";
+      if (mode != "list") Require(OperatorEnvName(name), "invalid or host-managed environment name");
+      auto settings = Configure(config, false);
+      // Read before taking the update lock so an idle prompt cannot block the supervisor.
+      const std::string value = mode == "set" ? ReadOperatorEnvValue() : "";
+      Controller controller(std::move(settings));
+      controller.EnvironmentAction(mode, name, value);
+      return 0;
     }
     if (action != "supervise") {
       Controller controller(Configure(config, action == "stop"));

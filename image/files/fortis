@@ -20,6 +20,10 @@ fortis update VERSION      Install a downloaded release (or: fortis update FOLDE
 fortis update-commit SHA [FOLDER]   Install a signed release by source commit
 fortis service on|off ID   Persist a service setting and restart a running node if needed
                            IDs: prices news ai networks wallet cross-chain stocks dash-payments
+fortis env list             List node environment names, without values
+fortis env get NAME         Print one effective value, including a secret if requested
+fortis env set NAME         Read one value from stdin, save it, and restart a running node
+fortis env unset NAME       Remove the override and restart a running node
 fortis retry FOLDER        Install a release folder that was refused before
 fortis backup              Back up the node's database; prints the folder it wrote
 fortis restore FOLDER      Put a backup back, checking it first
@@ -33,6 +37,6 @@ fortis help                This list
 EOF
     exit 0
     ;;
-  service) export FORTIS_NATIVE_WAIT_LOCK=1 ;;
+  service | env) export FORTIS_NATIVE_WAIT_LOCK=1 ;;
 esac
 exec /usr/libexec/fortis/manage-native-node.sh /etc/fortis/orchestrator.conf "$@"

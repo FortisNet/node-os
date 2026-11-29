@@ -12,6 +12,10 @@ itself and have their own history in the node's repository.
 
 ### Added
 
+- Manage persistent node environment overrides with `fortis env` or the
+  console. A running node restarts to apply a change and restores its
+  previous settings if the new settings fail startup.
+
 - The key service, `fortis-keyd`, for the node's post-quantum identity
   (Fortis DID, [docs/fortis-did.md](docs/fortis-did.md)). On its first start
   it creates a `did:fortis:pq2` identity with ML-DSA-87, SQIsign-V and
