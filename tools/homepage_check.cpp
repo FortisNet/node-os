@@ -44,7 +44,7 @@ HostFacts Base() {
   // the network catalog is on while a node is installed; AI, stocks and Dash payments are off.
   for (const auto& s : kNodeServices) {
     const std::string_view name = s.name;
-    const bool on = !*s.variable || name == "Price discovery" || name == "News & media" ||
+    const bool on = name == "Network catalog" || name == "Price discovery" || name == "News & media" ||
                     name == "Wallet & chain data" || name == "Cross-chain quotes";
     f.services.push_back({s.name, s.description, s.link, on});
   }

@@ -17,6 +17,9 @@ fortis status              The full health report and the running release, as JS
 fortis releases            The releases the store offers, and which this host can run
 fortis fetch VERSION       Download and verify a release, without installing it
 fortis update VERSION      Install a downloaded release (or: fortis update FOLDER)
+fortis update-commit SHA [FOLDER]   Install a signed release by source commit
+fortis service on|off ID   Persist a service setting and restart a running node if needed
+                           IDs: prices news ai networks wallet cross-chain stocks dash-payments
 fortis retry FOLDER        Install a release folder that was refused before
 fortis backup              Back up the node's database; prints the folder it wrote
 fortis restore FOLDER      Put a backup back, checking it first
@@ -30,5 +33,6 @@ fortis help                This list
 EOF
     exit 0
     ;;
+  service) export FORTIS_NATIVE_WAIT_LOCK=1 ;;
 esac
 exec /usr/libexec/fortis/manage-native-node.sh /etc/fortis/orchestrator.conf "$@"

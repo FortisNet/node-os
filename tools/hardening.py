@@ -153,7 +153,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('release', type=Path)
     parser.add_argument('commands', type=Path)
-    parser.add_argument('--binary', choices=['native-controller', 'fortis-sandbox'], required=True)
+    reports = {'native-controller': 'controller-hardening.json', 'fortis-sandbox': 'sandbox-hardening.json',
+               'fortis-keyd': 'keyd-hardening.json'}
+    parser.add_argument('--binary', choices=reports, required=True)
     parser.add_argument('--architecture', choices=sorted(MACHINES), default='x86_64')
     parser.add_argument('--build', default='build-release', help='the BUILD directory the release was made in')
     args = parser.parse_args()
@@ -195,7 +197,7 @@ def main():
     if not references:
         raise ValueError('artifact has no observed stack-guard failure calls')
     report['observed_stack_guard_calls'] = references
-    (args.release / ({'native-controller': 'controller-hardening.json', 'fortis-sandbox': 'sandbox-hardening.json'}[args.binary])).write_text(json.dumps(report, indent=2) + '\n')
+    (args.release / reports[args.binary]).write_text(json.dumps(report, indent=2) + '\n')
     print('Native compiler/ELF hardening passed:', report['elf']['sha256'])
 
 

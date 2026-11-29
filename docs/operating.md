@@ -36,7 +36,7 @@ new host. If the address was used by an earlier host, SSH refuses with a
 
 | What | Command | Notes |
 | --- | --- | --- |
-| Which image this is | `cat /etc/fortis-image` | Commit, build time, base image |
+| Which image this is | `cat /etc/fortis-image` | Docker build tag, source commit, modification flag, build time, and bundled node version |
 | The boot report (boot check image) | `cat /var/log/fortis-bootcheck.txt` | Written once, a minute or two after first boot |
 | The system log | `doas tail -n 200 /var/log/messages` | Boot, network, SSH and first-boot messages |
 | First-boot messages only | `doas grep tiny-cloud /var/log/messages` | Network setup, the SSH key, disk growth |
@@ -91,7 +91,7 @@ writes five finished files, every few seconds and whenever something changes:
 | `index.html` | `/` | The first page: the node's public identity (DID) with copy buttons; the services the node provides; the node's state, release and health checks with what the host is doing about newer releases (or, without automatic updates, an available or staged update with the command to use); and in the left column the machine, the node's state, the Node OS and node release, the host's name and address, and since when the node runs. The orchestrator's own checks are in `/health.json` and `fortis status` |
 | `health.html` | `/health` | A page that sends the browser to the first page. It stays because `/health` is answered from it, with the report's status code, which monitoring may read |
 | `health.json` | `/health.json` | The same report for monitoring tools, in a fixed, versioned form; `identity` holds the DID and machine ID ([fortis-did.md](fortis-did.md#136-the-did-on-the-hosts-pages)) |
-| `node.json` | `/node.json` | Which release runs, what this Node OS can run, what the host is doing about newer releases ([releases.md](releases.md#what-the-host-shows)), and the node's `identity` |
+| `node.json` | `/node.json` | The running release, update status, public identity, and services reported by the node |
 | `health.status` | | One line, `STATUS WRITTEN_MS`, so whoever serves the report can answer with the right status code and notice a report that nobody refreshes |
 
 - **Self-contained.** One file each, with nothing loaded from
@@ -119,6 +119,47 @@ While the node runs, it serves these same files at `/`, `/health` and
 once it knows the file, and until then it is answered only while no node
 runs.
 
+## Node service controls
+
+All eight services default to on in the current node executable. To
+disable one, pass its ID to `fortis service off`. To restore it, use
+`fortis service on`. For example:
+
+```sh
+doas fortis service off ai
+doas fortis service on ai
+```
+
+For Docker, use your container's name in place of `fortis-node`:
+
+```sh
+docker exec fortis-node fortis service off ai
+docker exec fortis-node fortis service on ai
+```
+
+`fortis help` lists the IDs `prices`, `news`, `ai`, `networks`, `wallet`,
+`cross-chain`, `stocks`,
+and `dash-payments`. [Service IDs, settings, and routes](https://github.com/FortisNet/node/blob/main/docs/node-home.md#service-list)
+
+To do this in the console, run `doas fortis` on a machine or
+`docker exec -it fortis-node fortis` in Docker. Use **Left** and **Right**
+to reach **Services**, **Up** and **Down** to select an item, and **Space**
+to toggle it. On **Actions**, press **Enter** to run the selected command.
+When it asks for a version or folder, enter a value or submit a blank line
+to cancel. Actions such as update and restore ask for confirmation.
+
+The command saves the setting in `/etc/fortis/node.env`. If the service
+state changes on a running node, expect a short interruption while the
+node restarts. A stopped node applies the setting on its next start.
+Settings survive `docker restart` of the same container. When creating a
+replacement container, pass your chosen service settings at first boot.
+
+The node serves its own list at `/node-services.json`. Node OS reads it
+and publishes the same `services` list in `/node.json`, on the first page,
+and in console screen **2**. The page shows **Service report unavailable**
+when the running node cannot supply the list. Current releases return 404
+for disabled service routes. Core routes such as `/healthz` stay available.
+
 ## Updates of the node
 
 A host with a release store installs newer node releases by itself; a host
@@ -130,6 +171,7 @@ installs something else. [releases.md](releases.md) has the whole story.
 | See what the host is doing about releases | Open `/`, or `/node.json` |
 | See what the store offers | `doas fortis releases` |
 | Install one release by hand | `doas fortis fetch VERSION`, then `doas fortis update VERSION` |
+| Select a signed main-branch build by commit | `doas fortis update-commit SHA`, or console **7 → U** and `commit:SHA` |
 | Keep a host on the release it has | Set `FORTIS_NATIVE_AUTO_UPDATE=0` in `/etc/fortis/orchestrator.conf` |
 | Follow the other channel | Set `FORTIS_NATIVE_CHANNEL=edge` (or `stable`). Having these two channels is provisional and expected to change |
 

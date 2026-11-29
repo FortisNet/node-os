@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <grp.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -22,6 +23,78 @@ namespace {
 constexpr char kDatabaseLock[] = "fortis.kv.lock";
 // Absolute path of this executable; the keeper is the same program.
 std::string self_path;
+constexpr uid_t kKeysUser = 10005;
+
+/** Run the identity service independently of node installation and updates.
+ * The store is persistent. The socket lives in a separate runtime folder. */
+class KeyService final {
+ public:
+  KeyService() = default;
+  KeyService(const KeyService&) = delete;
+  KeyService& operator=(const KeyService&) = delete;
+  ~KeyService() {
+    if (pid_ <= 0) return;
+    (void)kill(pid_, SIGTERM);
+    while (waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
+  }
+
+  void Tick(const fs::path& store) {
+    if (pid_ > 0) {
+      const auto exited = waitpid(pid_, nullptr, WNOHANG);
+      if (exited == 0 || (exited < 0 && errno == EINTR)) return;
+      pid_ = 0;
+      std::cerr << "fortis-keyd stopped; retrying in five seconds\n";
+      retry_ = SteadyClock::now() + std::chrono::seconds(5);
+    }
+    if (SteadyClock::now() < retry_) return;
+    const fs::path executable = "/usr/libexec/fortis/fortis-keyd";
+    // Older installations and standalone controller tests have no key service.
+    if (access(executable.c_str(), X_OK) != 0) return;
+    const fs::path sockets = "/run/fortis-keys";
+    try {
+      Prepare(store);
+      Prepare(sockets);
+      const auto parent = getpid();
+      pid_ = Check(fork(), "start fortis-keyd");
+      if (pid_ == 0) {
+        (void)signal(SIGTERM, SIG_DFL);
+        if (setgroups(0, nullptr) == 0 && setgid(kKeysUser) == 0 && setuid(kKeysUser) == 0 &&
+            prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) == 0 &&
+            getppid() == parent && !interrupted)
+          execl(executable.c_str(), executable.c_str(), store.c_str(), sockets.c_str(), static_cast<char*>(nullptr));
+        const char message[] = "Could not launch fortis-keyd as its service user\n";
+        [[maybe_unused]] const auto written = write(STDERR_FILENO, message, sizeof(message) - 1);
+        _exit(1);
+      }
+    } catch (const std::exception& error) {
+      std::cerr << "fortis-keyd not started: " << error.what() << '\n';
+      retry_ = SteadyClock::now() + std::chrono::seconds(5);
+    }
+  }
+
+ private:
+  static void Prepare(const fs::path& path) {
+    Require(fs::canonical(path.parent_path()) == path.parent_path(), "key service parent must be canonical");
+    struct stat parent {};
+    Check(stat(path.parent_path().c_str(), &parent), "stat key service parent");
+    Require(parent.st_uid == 0 && (parent.st_mode & 0022) == 0, "key service parent must be writable only by root");
+    Require(mkdir(path.c_str(), 0700) == 0 || errno == EEXIST, "cannot create key service directory");
+    const FileDescriptor directory(
+        Check(open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC), "open key service directory"));
+    struct stat status {};
+    Check(fstat(directory.get(), &status), "stat key service directory");
+    // Recover a first boot interrupted between creating and owning the directory.
+    if (status.st_uid == 0 && (status.st_mode & 0777) == 0700 && fs::is_empty(path)) {
+      Check(fchown(directory.get(), kKeysUser, kKeysUser), "set key service directory owner");
+      return;
+    }
+    Require(status.st_uid == kKeysUser && status.st_gid == kKeysUser && (status.st_mode & 0777) == 0700,
+            "key service directory must be owned by UID/GID 10005 with mode 0700");
+  }
+
+  pid_t pid_ = 0;
+  SteadyClock::time_point retry_{};
+};
 struct IncidentCount {
   uint64_t count = 0, first_ms = 0;
 };
@@ -194,7 +267,7 @@ Settings Configure(const fs::path& path, bool stopping) {
   SafePath(c.keys_state);
   c.fetch_user = static_cast<unsigned>(Integer(c.Value("FORTIS_NATIVE_FETCH_USER", "10004"), 65534));
   c.store_loopback = Integer(c.Value("FORTIS_NATIVE_RELEASE_STORE_LOOPBACK", "0"), 1) != 0;
-  Require(c.fetch_user >= 1000 && c.fetch_user != 10001, "invalid release store settings");
+  Require(c.fetch_user >= 1000 && c.fetch_user != 10001 && c.fetch_user != kKeysUser, "invalid release store settings");
   ConfigureStore(c);
   // Which release list the host follows. Format 2 lists name their channel,
   // and a list for another channel is refused.
@@ -277,7 +350,8 @@ Settings Configure(const fs::path& path, bool stopping) {
     c.acme_contact = c.Value("FORTIS_NATIVE_ACME_CONTACT");
     c.acme_user = static_cast<unsigned>(Integer(c.Value("FORTIS_NATIVE_ACME_USER", "10002"), 65534));
     c.acme_loopback = Integer(c.Value("FORTIS_NATIVE_ACME_LOOPBACK", "0"), 1) != 0;
-    Require(c.acme_user >= 1000 && c.acme_user != 10001 && (!c.acme_loopback || !c.require_mount),
+    Require(c.acme_user >= 1000 && c.acme_user != 10001 && c.acme_user != kKeysUser &&
+                (!c.acme_loopback || !c.require_mount),
             "invalid certificate process settings");
     Require(c.Environment("FORTIS_HTTPS_CERT_DIR") == "/certificates" &&
                 c.Environment("FORTIS_ACME_CHALLENGE_DIR") == "/acme" &&
@@ -576,7 +650,7 @@ class Controller final {
     }
     ledger_.emplace(c_.root / "deployment");
   }
-  void Action(const std::string& action, const fs::path& package = {});
+  void Action(const std::string& action, const fs::path& package = {}, const fs::path& local = {});
   bool Restarted() const { return restarted_; }
 
  private:
@@ -620,8 +694,10 @@ class Controller final {
   void ShowPagesWhileStopped();
   ReleaseIndex CheckReleases(unsigned timeout = 150, bool keep_pages_fresh = false);
   void DownloadCandidate(const ReleaseIndexEntry& entry, unsigned timeout, bool keep_pages_fresh);
-  fs::path AdmitDownload(const ReleaseIndexEntry& entry);
-  fs::path FetchRelease(const std::string& version);
+  fs::path AdmitDownload(const ReleaseIndexEntry& entry, std::string_view source = {});
+  fs::path FetchRelease(const std::string& version, std::string_view source = {});
+  void UpdateFromCommit(std::string_view source, const fs::path& local = {});
+  void SetService(std::string_view mode, std::string_view id);
   void ListReleases();
   // Automatic updates: the host installs the newest release it can run from
   // the store by itself. Off without a store.
@@ -654,12 +730,12 @@ class Controller final {
   void Start(std::string reason, uint64_t previous = 0);
   void Stop(std::string reason);
   void Recover();
-  void Update(const fs::path& package);
+  void Update(const fs::path& package, std::string_view source = {});
   void Adopt();
   void Identity(const Release& release);
   void Boot(Deployment& record, const Release& release);
   bool Healthy(std::string_view expected_digest = {}, unsigned attempts = 0, bool require_persisted = true);
-  std::string Api(const std::string& path, bool status = false);
+  std::string Api(const std::string& path, bool status = false, unsigned timeout = 3000);
   void Observe(Deployment& record);
   void Phase(Deployment& record, const char* phase) {
     record.phase = phase;
@@ -699,9 +775,9 @@ void Controller::SpawnKeeper() const {
   }
   throw std::runtime_error("node keeper did not start; see log/keeper.log");
 }
-std::string Controller::Api(const std::string& path, bool status) {
-  const auto reply = c_.https ? Fetch(ServedName(c_), c_.port, path, c_.ca.c_str(), 3000)
-                              : Fetch("127.0.0.1", c_.port, path, nullptr, 3000);
+std::string Controller::Api(const std::string& path, bool status, unsigned timeout) {
+  const auto reply = c_.https ? Fetch(ServedName(c_), c_.port, path, c_.ca.c_str(), timeout)
+                              : Fetch("127.0.0.1", c_.port, path, nullptr, timeout);
   Require(reply.has_value(), "node did not answer on its public port");
   if (status) return std::to_string(reply->status);
   Require(reply->status >= 200 && reply->status < 300, "node refused a status request");
@@ -715,9 +791,12 @@ bool Controller::Healthy(std::string_view expected_digest, unsigned attempts, bo
       if (Running() && Answers(c_.health, "/healthz")) {
         const Json doc(Api("/errorsz"));
         const auto operational = doc.Field(doc.Root(), "operational");
+        const auto networks = Api("/v1/networks", true);
+        const auto setting = c_.environment.find("FORTIS_NATIVE_NETWORK_CATALOG");
+        const bool catalog_off = setting != c_.environment.end() && setting->second == "0";
         if ((!require_persisted || doc.Is(doc.Field(operational, "persisted"), codec::BoundedJsonType::kTrue)) &&
             doc.Is(doc.Field(operational, "writeFailed"), codec::BoundedJsonType::kFalse) &&
-            Api("/v1/networks", true) == "401") {
+            (networks == "401" || (catalog_off && networks == "404" && Api("/node-services.json", true) == "200"))) {
           if (!expected_digest.empty()) {
             const auto snapshot = Api("/releasesz");
             const Json metadata(snapshot);
@@ -827,15 +906,32 @@ HostFacts Controller::Facts(std::string_view state) {
     } catch (const std::exception&) { facts.node_version = "unreadable"; }
   }
   facts.runs_in = HostKind();
-  // Which services the node provides: only the named startup switches are
-  // read from its environment, and only whether each is 1, as the node reads
-  // them. Nothing else from that file reaches a page. A service without a
-  // switch is on whenever a node is installed, so with no node every service
-  // is off by default.
-  for (const auto& service : kNodeServices) {
-    const auto set = c_.environment.find(service.variable);
-    const bool on = *service.variable ? set != c_.environment.end() && set->second == "1" : installed;
-    facts.services.push_back({service.name, service.description, service.link, on});
+  if (running) {
+    try {
+      using Type = codec::BoundedJsonType;
+      const Json report(Api("/node-services.json", false, 500));
+      const auto list = report.Field(report.Root(), "services");
+      Require(report.Is(list, Type::kArray), "missing node services");
+      for (auto item = report.Get().token(list)->first_child; item != codec::kBoundedJsonNoToken;
+           item = report.Get().token(item)->next_sibling) {
+        const auto name = report.String(report.Field(item, "name"));
+        const auto enabled = report.Field(item, "enabled");
+        Require(!name.empty() && name.size() <= 80 && facts.services.size() < 32 &&
+                    std::all_of(name.begin(), name.end(), [](unsigned char c) { return c >= 32 && c < 127; }) &&
+                    (report.Is(enabled, Type::kTrue) || report.Is(enabled, Type::kFalse)) &&
+                    std::none_of(facts.services.begin(), facts.services.end(),
+                                 [&](const NodeService& service) { return service.name == name; }),
+                "invalid node service entry");
+        const auto* details = std::find_if(std::begin(kNodeServices), std::end(kNodeServices),
+                                           [&](const auto& service) { return name == service.name; });
+        facts.services.push_back({name, details == std::end(kNodeServices) ? "Enabled" : details->description,
+                                  details == std::end(kNodeServices) ? "" : details->link,
+                                  report.Is(enabled, Type::kTrue)});
+      }
+    } catch (const std::exception&) {
+      // Older nodes omit this route. A missing or invalid report says nothing about enabled services.
+      facts.services.clear();
+    }
   }
   ReadIdentity(c_.keys_state / "identity.public", facts);
   facts.orchestrator.push_back({"Orchestrator",
@@ -1217,7 +1313,7 @@ void Controller::DownloadCandidate(const ReleaseIndexEntry& entry, unsigned time
  * download is copied into the administrator's own folder before it is
  * verified, so what was verified cannot be swapped afterwards; anything
  * that fails is discarded. Returns the staged folder. */
-fs::path Controller::AdmitDownload(const ReleaseIndexEntry& entry) {
+fs::path Controller::AdmitDownload(const ReleaseIndexEntry& entry, std::string_view source) {
   const auto downloaded = c_.fetch_state / "staging" / entry.version;
   Directory(c_.root / "staged", 0700);
   const auto staged = c_.root / "staged" / entry.version;
@@ -1230,6 +1326,7 @@ fs::path Controller::AdmitDownload(const ReleaseIndexEntry& entry) {
     Require(DigestBytes(Read(incoming / "manifest", 1024)) == entry.manifest_sha256,
             "the downloaded release is not the one the index names");
     const auto release = Verify(c_, incoming);
+    Require(source.empty() || release.source == source, "signed release does not match the requested source commit");
     Require(release.version == entry.version && release.bytes == entry.bytes &&
                 release.host_interface == entry.host_interface,
             "the downloaded release does not match its index entry");
@@ -1248,7 +1345,7 @@ fs::path Controller::AdmitDownload(const ReleaseIndexEntry& entry) {
 /** `fetch VERSION`: download one release named by the accepted index and
  * stage it. Staging does not install: the operator runs `update VERSION`.
  * Returns the staged folder. */
-fs::path Controller::FetchRelease(const std::string& version) {
+fs::path Controller::FetchRelease(const std::string& version, std::string_view source) {
   Require(Token(version), "invalid release version");
   const auto index = CheckReleases();
   const auto* entry = index.Find(version);
@@ -1257,9 +1354,20 @@ fs::path Controller::FetchRelease(const std::string& version) {
   if (!HostInterfaceOffered(entry->host_interface))
     throw std::runtime_error("this release " + InterfaceRefusal(entry->host_interface));
   DownloadCandidate(*entry, 900, false);
-  const auto staged = AdmitDownload(*entry);
+  const auto staged = AdmitDownload(*entry, source);
   std::cout << "Staged release " << version << "; install it with: update " << version << '\n';
   return staged;
+}
+void Controller::UpdateFromCommit(std::string_view source, const fs::path& local) {
+  Require(Hex(source, 40), "provide the full 40-character lowercase Git commit SHA");
+  const auto version = "commit-" + std::string(source);
+  const auto candidate = local.empty() ? c_.root / "staged" / version : local;
+  Require(candidate.is_absolute(), "provide an absolute path to the signed release folder");
+  if (!local.empty() || fs::is_directory(candidate)) {
+    Update(candidate, source);
+  } else {
+    Update(FetchRelease(version, source), source);
+  }
 }
 /** Marks a release whose install was started on this host and did not
  * complete. Such a release is not tried again automatically, whatever the
@@ -2087,12 +2195,13 @@ void Controller::Recover() {
   std::cout << "Recovered previous binary; database retained without restoring "
                "stale data\n";
 }
-void Controller::Update(const fs::path& package) {
+void Controller::Update(const fs::path& package, std::string_view source) {
   Require(!fs::exists(c_.root / "pending"), "interrupted update: recover first");
   Adopt();
   Release release;
   try {
     release = Verify(c_, package);
+    Require(source.empty() || release.source == source, "signed release does not match the requested source commit");
   } catch (...) {
     auto rejected = ledger_->New("unverified", "");
     rejected.verified = false;
@@ -2117,7 +2226,7 @@ void Controller::Update(const fs::path& package) {
     if (fs::exists(installed)) {
       Require(Read(package / "manifest", 1024) == Read(installed / "manifest", 1024),
               "version already exists with different content");
-      (void)Verify(c_, installed);
+      Require(Verify(c_, installed).source == release.source, "installed release identity does not match");
     } else {
       const auto staging =
           c_.root / "app/releases" / (".upload-" + std::to_string(getpid()) + "-" + std::to_string(record.id));
@@ -2126,7 +2235,7 @@ void Controller::Update(const fs::path& package) {
         for (const char* name : {"fortis-node", "manifest", "manifest.sig"})
           CopyFile(package / name, staging / name, false);
         const auto copied = Verify(c_, staging);
-        Require(copied.version == release.version && copied.digest == release.digest,
+        Require(copied.version == release.version && copied.digest == release.digest && copied.source == release.source,
                 "staged release identity changed during upload");
         Check(chmod((staging / "fortis-node").c_str(), 0555), "executable permissions");
         for (const char* name : {"manifest", "manifest.sig"})
@@ -2229,7 +2338,55 @@ void Controller::Update(const fs::path& package) {
     std::rethrow_exception(error);
   }
 }
-void Controller::Action(const std::string& action, const fs::path& package) {
+void Controller::SetService(std::string_view mode, std::string_view id) {
+  Require(mode == "on" || mode == "off", "usage: fortis service on|off SERVICE");
+  const auto* details = std::find_if(std::begin(kNodeServices), std::end(kNodeServices),
+                                     [&](const auto& service) { return id == service.id; });
+  Require(details != std::end(kNodeServices), "unknown service ID; see fortis help");
+  Require(!fs::exists(c_.root / "pending"), "interrupted update: recover first");
+  const bool enabled = mode == "on";
+  const auto reported = [&]() {
+    const auto facts = Facts({});
+    const auto entry = std::find_if(facts.services.begin(), facts.services.end(),
+                                    [&](const NodeService& service) { return service.name == details->name; });
+    Require(entry != facts.services.end(), "the running node did not report the requested service");
+    return entry->enabled;
+  };
+  const bool restart = Running() && reported() != enabled;
+  const std::string previous = Read(c_.env, 128 * 1024);
+  const auto environment = c_.environment;
+  const std::string prefix = std::string(details->setting) + "=";
+  std::istringstream lines(previous);
+  std::string updated;
+  for (std::string line; std::getline(lines, line);)
+    if (!line.starts_with(prefix)) updated += line + "\n";
+  updated += prefix + (enabled ? "1\n" : "0\n");
+  if (restart) Stop("service-configuration");
+  try {
+    AtomicFile(c_.env, updated, 0600);
+    c_.environment[details->setting] = enabled ? "1" : "0";
+    if (restart) {
+      Start("service-configuration");
+      Require(reported() == enabled, "the node did not apply the requested service setting");
+    }
+  } catch (...) {
+    AtomicFile(c_.env, previous, 0600);
+    c_.environment = environment;
+    if (restart) {
+      Stop("service-configuration-rollback");
+      Start("service-configuration-rollback");
+      PublishHealth();
+    }
+    throw;
+  }
+  PublishHealth();
+  std::cout << id << " is set to " << mode << '\n';
+}
+void Controller::Action(const std::string& action, const fs::path& package, const fs::path& local) {
+  if (action == "service") {
+    SetService(package.string(), local.string());
+    return;
+  }
   if (action == "adopt") {
     Adopt();
     ledger_->Publish();
@@ -2260,9 +2417,16 @@ void Controller::Action(const std::string& action, const fs::path& package) {
     PublishHealth();
     return;
   }
+  if (action == "update-commit") {
+    UpdateFromCommit(package.string(), local);
+    PublishHealth();
+    return;
+  }
   if (action == "update") {
     // A bare version names a release staged by `fetch`; a path names a folder.
-    Update(package.is_absolute() ? package : c_.root / "staged" / package);
+    const auto selection = package.string();
+    if (selection.starts_with("commit:")) UpdateFromCommit(std::string_view(selection).substr(7));
+    else Update(package.is_absolute() ? package : c_.root / "staged" / package);
     PublishHealth();
     return;
   }
@@ -2348,11 +2512,12 @@ int main(int argc, char** argv) {
   (void)signal(SIGINT, OnSignal);
   (void)signal(SIGHUP, OnSignal);
   try {
-    Require(argc >= 3 && argc <= 4,
+    Require(argc >= 3 && (argc <= 4 || (argc == 5 && (std::string_view(argv[2]) == "update-commit" ||
+                                                      std::string_view(argv[2]) == "service"))),
             "usage: native-controller CONFIG "
-            "start|stop|update|recover|status|adopt|"
+            "start|stop|update|update-commit|service|recover|status|adopt|"
             "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
-            "[PACKAGE|FOLDER|VERSION]");
+            "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]]");
     const fs::path config = argv[1];
     const std::string action = argv[2];
     std::error_code unresolved;
@@ -2403,15 +2568,18 @@ int main(int argc, char** argv) {
     }
     if (action != "supervise") {
       Controller controller(Configure(config, action == "stop"));
-      controller.Action(action, argc == 4 ? fs::path(argv[3]) : fs::path{});
+      controller.Action(action, argc >= 4 ? fs::path(argv[3]) : fs::path{}, argc == 5 ? fs::path(argv[4]) : fs::path{});
       return 0;
     }
     std::cout << "Orchestrator supervising; runs in: " << HostKind() << '\n' << std::flush;
+    KeyService keys;
     unsigned failures = 0, fast_restarts = 0;
     auto last_restart = SteadyClock::now() - std::chrono::seconds(61);
     while (!interrupted) {
       try {
-        Controller controller(Configure(config, false));
+        auto settings = Configure(config, false);
+        keys.Tick(settings.keys_state);
+        Controller controller(std::move(settings));
         controller.Action("tick");
         failures = 0;
         if (controller.Restarted()) {

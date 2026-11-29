@@ -5,7 +5,7 @@
 | Folder | What it holds |
 | --- | --- |
 | [orchestrator/](../orchestrator) | One C++ program with several modes: it installs, starts, updates and recovers the node, owns the public ports, obtains certificates and serves a page when no node does |
-| [keys/](../keys) | The key service, `fortis-keyd`, which holds the node's identity keys, and in [keys/client/](../keys/client) the library the node uses to reach it ([fortis-did.md](fortis-did.md)). Not in the images yet |
+| [keys/](../keys) | The packaged key service, `fortis-keyd`, which holds the node's identity keys, and its client library in [keys/client/](../keys/client). See [fortis-did.md](fortis-did.md) for integration status |
 | [third_party/crypto/](../third_party/crypto) | ML-DSA-87 and SQIsign-V reference code, copied unchanged, only the files the key service links; [MANIFEST.json](../third_party/crypto/MANIFEST.json) pins each by hash |
 | [sandbox/](../sandbox) | The sandbox manager for running untrusted jobs under gVisor. Not part of the images yet |
 | [lib/](../lib) | Source files copied from the node: an HTTPS client, a JSON reader and small support headers. `ORIGIN.json` records where each came from |
@@ -252,7 +252,8 @@ also build and test directly: `make` and `make test`.
 ### The release build
 
 [build-release.sh](../build-release.sh) produces static, position-independent
-programs with musl and GCC. Every compiler invocation is recorded and
+builds of the controller, sandbox manager and key service with musl and GCC.
+Every compiler invocation is recorded and
 [tools/hardening.py](../tools/hardening.py) checks that each source file was
 compiled with the hardening profile ([tools/hardening.mk](../tools/hardening.mk):
 stack protector, stack clash protection, fortify, full RELRO, no executable
@@ -299,9 +300,9 @@ Linux.
 ### Trying a container image on your own computer
 
 [image/test-container.sh](../image/test-container.sh) starts a container image
-beside a stand-in certificate authority and checks the whole path: first
-boot, the certificate, the install of the node, the node answering over
-HTTPS under its system call filter.
+beside a stand-in certificate authority. It checks automatic certificate
+issuance, the node serving HTTPS under its system call filter, and the
+same DID and machine ID on both sides of a container restart.
 
 ```sh
 ./image/test-container.sh fortis-node-os:COMMIT-aarch64          # on an ARM computer
@@ -314,18 +315,23 @@ puts the node in its container (`crun`) does not survive that translation.
 
 To try a change to the orchestrator without building the release images,
 [image/build-dev-image.sh](../image/build-dev-image.sh) builds the
-orchestrator from this checkout, static and hardened as a release is, and
-puts it with the `fortis` command on top of the published container image,
-for this computer's processor. It is not a release: unsigned, and its version
-is `dev`.
+orchestrator and `fortis-keyd` from this checkout and adds them with the
+`fortis` command to the published container image. The orchestrator reports
+version `dev`.
 
 ```sh
-./image/build-dev-image.sh                             # fortis-node-os:dev
+./image/build-dev-image.sh fortis-node-os:dev          # choose the Docker tag
 ./image/test-container.sh fortis-node-os:dev --keep    # then: docker exec -it NAME fortis
 ```
 
 The README's [Trying your changes on your own computer](../README.md#trying-your-changes-on-your-own-computer)
 lists what to do with it once it runs.
+
+Use `docker image inspect fortis-node-os:dev` to see the
+`org.opencontainers.image.revision` label. Inside the container,
+`cat /etc/fortis-image` shows the build tag, base Git commit, and
+`modified=yes` when the build used working-tree changes. The bundled
+node's version and source commit describe its own build separately.
 
 
 ## Rules this code keeps

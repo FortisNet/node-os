@@ -206,11 +206,34 @@ The operator's commands work with or without automatic updates:
 fortis releases          # check the store, list what it offers
 fortis fetch VERSION     # download and stage one release
 fortis update VERSION    # install a staged release
+fortis update-commit SHA # fetch and install a signed main-commit build
 ```
 
 `fetch` only stages; the operator decides when to run `update`, which then
 does what an update always does: preflight, backup, switch, observe, and
 roll back on failure.
+
+### Install a build by Git commit
+
+Pass the full 40-character commit SHA to `fortis update-commit SHA`. In
+the console, open **Actions**, press **U** and enter `commit:SHA`.
+The command looks for `commit-SHA` among staged releases or in the
+configured signed release list, then checks that the signed manifest
+names the same source commit before installing it.
+
+On a trusted build machine, fetch `origin/main` in the **FortisNet/node**
+checkout and check out the selected commit. Verify that
+`git merge-base --is-ancestor HEAD origin/main` exits successfully, run the
+node verification gate and build with
+`make native-release VERSION="commit-$(git rev-parse HEAD)"`. Submit it
+through the normal signing workflow. The workflow checks main ancestry
+and both manifests before approval. Publish the signed release to the
+release list your host uses, or copy the signed folder for its architecture
+to the host and run `fortis update-commit SHA /absolute/path/to/release`.
+
+Commit builds are selected manually by this updater. To stay on the
+selected commit, set `FORTIS_NATIVE_AUTO_UPDATE=0`. Keep commit builds in a
+separate store or channel while older hosts share an automatic update list.
 
 ## What is checked, and by whom
 

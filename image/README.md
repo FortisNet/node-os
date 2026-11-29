@@ -294,13 +294,14 @@ disk. See [The container packaging](#the-container-packaging).
 | `nftables` and its five libraries (packages) | Alpine | The firewall. Reasons are in [packages.host.why](packages.host.why); the build fails when an added package has none |
 | `/etc/nftables.nft` | [files/nftables.nft](files/nftables.nft) | The rules: from outside, only ports 22, 80 and 443 are reachable |
 | `/usr/libexec/fortis/native-controller` | the orchestrator release | The orchestrator |
+| `/usr/libexec/fortis/fortis-keyd` | the orchestrator release | The identity service. The supervisor starts it as UID/GID 10005. Its persistent store is `/var/lib/fortis/keys` |
 | `/usr/libexec/fortis/manage-native-node.sh`, `run-native-service.sh` | [files/](files/) | Its two launch scripts |
 | `/usr/libexec/fortis/container-start.sh` | [files/container-start.sh](files/container-start.sh) | The start command of the container packaging; unused on a machine |
 | `/usr/sbin/fortis` | [files/fortis](files/fortis) | The operator's command: `doas fortis status` |
 | `/etc/init.d/fortis-native` | [files/fortis-native.openrc](files/fortis-native.openrc) | The service that configures a new host and runs the orchestrator |
 | `/usr/share/fortis/release-public.pem` | the given key | The one release key the host trusts |
 | `/usr/share/fortis/node-release/` | the given release | The node release installed on first boot |
-| `/etc/fortis-image` | written by the build | As in every image, plus the orchestrator version and hash, the node version and hash, and the hash of the release key |
+| `/etc/fortis-image` | written by the build | Build tag, Node OS commit and modification status, executable hashes, bundled node version and source commit, and release key hash |
 
 ### What a new machine does by itself
 

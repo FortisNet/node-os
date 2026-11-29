@@ -134,10 +134,10 @@ does it.
 - **Whatever talks to the network has no privileges either.** Certificate
   requests and downloads run as their own users; the administrator's side
   checks everything they bring back.
-- **Small enough to read.** The orchestrator runs no other program except
-  the container runtime `crun`: no shell, `curl` or package manager is in the
-  path of an update. There is no container daemon and no remote management
-  agent.
+- **Small enough to read.** The orchestrator runs the container runtime
+  `crun` and the local identity service `fortis-keyd`. Updates run without
+  a shell, `curl` or a package manager. There is no container daemon or remote
+  management agent.
 - **Hardened builds.** Static, position-independent programs; every source
   file's compiler flags are audited before a release is accepted.
 - **Checked before it is published.** Every change is built with two
@@ -223,8 +223,9 @@ The whole list, step by step, is
 
 The design, why each method was chosen, the protocol byte by byte, C++
 examples and what is done so far are in
-[docs/fortis-did.md](docs/fortis-did.md). It is being built now and is not in
-the images yet.
+[docs/fortis-did.md](docs/fortis-did.md). Images built from this checkout
+start and supervise the key service. Passing a signing connection to
+compatible node releases is planned.
 
 ## Built in public
 
@@ -326,15 +327,19 @@ way as everything here, is the next step.
 | List releases on offer | `doas fortis releases` | `docker exec fortis-node fortis releases` |
 | Download and verify one by hand | `doas fortis fetch VERSION` | `docker exec fortis-node fortis fetch VERSION` |
 | Install it by hand | `doas fortis update VERSION` | `docker exec fortis-node fortis update VERSION` |
+| Install a signed main-branch build by commit | `doas fortis update-commit SHA` | `docker exec fortis-node fortis update-commit SHA` |
+| Switch a node service off | `doas fortis service off ai` | `docker exec fortis-node fortis service off ai` |
 | Stop the host installing releases by itself | Set `FORTIS_NATIVE_AUTO_UPDATE=0` in `/etc/fortis/orchestrator.conf` | The same file, inside the container |
 | Back up the database | `doas fortis backup` | `docker exec fortis-node fortis backup` |
 | See everything at once, with the commands a key away | `doas fortis` | `docker exec -it fortis-node fortis` |
 
 ### The console: `fortis`
 
-`fortis` with no arguments opens the console: one ASCII screen, in any
-terminal over SSH, with everything the first page shows and the operator's
-commands a key away.
+`fortis` with no arguments opens the interactive console. Use **Left**
+and **Right** to change tabs. Use **Up** and **Down** to select items or
+scroll a report. On **Services**, press **Space** to toggle the selected
+service. On **Actions**, press **Enter** to run the selected command or
+open its input prompt. Press **Q** to quit.
 
 ```text
 +----------------------------------------------------------------------------------------+
@@ -343,22 +348,22 @@ commands a key away.
 +----------------------------------------------------------------------------------------+
 | [on ] Price discovery        Prices, history, candles and token discovery              |
 | [on ] News & media           Publisher feeds, articles and reactions                   |
-| [off] AI models              Not enabled                                               |
+| > [off] AI models            Not enabled                                               |
 | [on ] Network catalog        Supported networks and their capabilities                 |
 | ...                                                                                    |
-| Updated 28 November 2026, 16:54 UTC  -  refreshes by itself  -  1-7 screens, q quit    |
+| < > tabs  ^ v pick  Space toggle                                                       |
 +----------------------------------------------------------------------------------------+
 ```
 
 | Key | Screen |
 | --- | --- |
 | `1` | **Overview**: the node's state, health, Node OS, release, name, address, running time, the machine, the DID, services and releases in one page |
-| `2` | **Services**: what the node provides, each on or off |
+| `2` | **Services**: the node's reported service settings. Press **Space** on a service to change its setting |
 | `3` | **Releases**: the running release and its checks, automatic updates, what is waiting or available, skipped releases and the install history |
 | `4` | **Health**: every check of the host and of the node, as in `/health.json` |
 | `5` | **Identity**: the DID and machine ID, and the key service ([Fortis DID](#fortis-did)) |
 | `6` | **Log**: the end of the orchestrator's log |
-| `7` | **Actions**: `R` releases, `F` fetch, `U` update, `B` backup, `S` stop, `T` start, `C` certificates, `J` status. Each runs as the command below would; fetch and update ask for the version, and update and stop ask before they act |
+| `7` | **Actions**: select an operator command and press **Enter**, or use the letter beside it. Update accepts a version, `commit:SHA` with the full 40-character SHA, or an absolute signed release folder. Install, stop, restore and recovery actions ask for confirmation |
 | `q` | Quit |
 
 It refreshes every two seconds, works without colour (`NO_COLOR`, or a plain
@@ -380,6 +385,8 @@ After `ssh alpine@ADDRESS`, as `doas fortis COMMAND` (in a container:
 | `fortis releases` | The releases the store offers, and which this host can run |
 | `fortis fetch VERSION` | Download and verify a release, without installing it |
 | `fortis update VERSION` | Install a downloaded release; `fortis update FOLDER` installs a release folder |
+| `fortis update-commit SHA [FOLDER]` | Install a signed build for a full source commit. In the console, enter `commit:SHA` when updating |
+| `fortis service on\|off ID` | Save a service setting and restart the running node when the setting changes |
 | `fortis retry FOLDER` | Install a release folder that was refused before |
 | `fortis backup` | Back up the node's database, and print the folder it wrote ([docs/backup.md](docs/backup.md)) |
 | `fortis restore FOLDER` | Put a backup back, checking it first; the database it replaces is kept |
@@ -390,6 +397,17 @@ After `ssh alpine@ADDRESS`, as `doas fortis COMMAND` (in a container:
 | `fortis certificates` | Renew the HTTPS certificate if it is due |
 | `fortis console snapshot` | Every console screen once, as plain text |
 | `fortis help` | The list of commands |
+
+The current node enables all eight services by default. Use
+`fortis service on ai` to turn AI back on, or `fortis help` to see all
+service IDs. The node reports its service state through `/node-services.json`.
+Node OS publishes that state in `/node.json`, on the first page, and on
+console screen **2**. [Service controls](docs/operating.md#node-service-controls)
+
+Commit updates require a signed build for the selected SHA. The release
+store provides indexed builds, and
+`fortis update-commit SHA /absolute/path/to/release` accepts a local signed
+bundle. [Commit release instructions](docs/releases.md#install-a-build-by-git-commit)
 
 Also on a machine:
 
@@ -419,7 +437,7 @@ that there are exactly these two is provisional and expected to change.
 | --- | --- |
 | [docs/first-boot.md](docs/first-boot.md) | From a new machine to a running node, step by step, and the settings you can give at creation |
 | [docs/images.md](docs/images.md) | The three images, how a disk image differs from a container image, and why Docker cannot boot a disk |
-| [docs/operating.md](docs/operating.md) | Reaching a host, its logs, the first page and the health report |
+| [docs/operating.md](docs/operating.md) | Host access, service controls, logs, identity, and status reports |
 | [docs/releases.md](docs/releases.md) | Publishing node releases, how hosts fetch them, automatic updates and their settings, and which releases a host can run |
 | [docs/backup.md](docs/backup.md) | Backup and restore |
 | [docs/fortis-did.md](docs/fortis-did.md) | The node's post-quantum identity and the key service that keeps its keys from the node |
@@ -456,14 +474,13 @@ and rebuilt when you change it:
 python3 tools/homepage_check.py          # http://127.0.0.1:8000/, situations at /scenarios
 ```
 
-**A whole host in Docker**, with this checkout's orchestrator: the published
-container image with the orchestrator and the `fortis` command built from
-your checkout on top, for your computer's own processor. It starts beside a
-stand-in certificate authority, sets itself up, gets a certificate, installs
-the node and serves it over HTTPS, as a real host does.
+**A whole host in Docker** uses the published image as a base and adds
+the orchestrator, `fortis`, and `fortis-keyd` from this checkout. It starts
+beside a stand-in certificate authority, obtains a certificate, installs
+the bundled node, and serves it over HTTPS.
 
 ```sh
-./image/build-dev-image.sh                               # makes fortis-node-os:dev, in about a minute
+./image/build-dev-image.sh fortis-node-os:dev          # choose the Docker tag
 ./image/test-container.sh fortis-node-os:dev --keep      # starts it, checks it, leaves it running
 ```
 
@@ -473,17 +490,17 @@ name, for example `https://127.0.0.1:50858/` and
 
 | To do this | Run |
 | --- | --- |
-| See the first page | Open the printed address. Its certificate is from the stand-in authority, so the browser warns: accept it |
+| See the first page | Open the printed HTTPS address, including its port. Browsers may warn about the local certificate authority |
 | Open the console | `docker exec -it NAME fortis` (`-it` for the interactive screen) |
 | Run one command | `docker exec NAME fortis help`, `docker exec NAME fortis status`, and the others in [Every command](#every-command) |
 | See every console screen as text | `docker exec NAME fortis console snapshot` |
-| Give it a placeholder identity, to see the Node Identity card | `docker exec NAME sh -c 'mkdir -p /var/lib/fortis/keys && printf "did=did:fortis:pq2:%0128d\nmachine=23f0fa94a8128aa4319eec3c910c54e5\n" 0 > /var/lib/fortis/keys/identity.public'` |
-| Remove it | The `docker rm -f ...` command it printed, then `docker image rm fortis-node-os:dev fortis-node-os-release:local-dev` |
+| See the generated DID and machine ID | Open the Node Identity card or run `docker exec NAME fortis console snapshot`. The smoke test checks both values survive a restart |
+| Check the image build metadata | `docker exec NAME cat /etc/fortis-image` |
+| Remove it | Run the cleanup command printed by the smoke test |
 
-What differs from a real host: the node release inside is the published
-image's, so its own pages (`/dashboard` and the service pages) are whatever
-that release serves; it switches on no service but the network catalog; and
-the orchestrator calls its version `dev`.
+The development image carries the node release from its published base.
+To test the service controls with a node built from your checkout, use
+the [manual Docker guide](https://github.com/FortisNet/node/blob/main/docs/manual-docker-test.md).
 
 ## What is not done yet
 
