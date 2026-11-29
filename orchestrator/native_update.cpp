@@ -29,6 +29,10 @@ constexpr size_t kNodeEnvBytes = 128 * 1024;
 constexpr size_t kNodeEnvValueBytes = 4096;
 constexpr char kNodeEnvFile[] = "operator-node.env";
 constexpr char kNodeEnvRollback[] = "operator-node.env.rollback";
+constexpr char kPromotionWatch[] = "promotion-watch";
+constexpr std::string_view kPostPromotionJournal = "\npost-promotion\n";
+constexpr uint64_t kCrashWindowMs = 60000;
+constexpr unsigned kCrashThreshold = 3;
 // Absolute path of this executable; the keeper is the same program.
 std::string self_path;
 constexpr uid_t kKeysUser = 10005;
@@ -131,7 +135,7 @@ struct Settings {
   // from it by itself.
   std::string channel = "stable";
   bool auto_update = true, maintenance_cache = MaintenanceCache::kDefaultEnabled;
-  unsigned update_check_seconds = 3600, update_delay_seconds = 300;
+  unsigned update_check_seconds = 600, update_delay_seconds = 300;
   fs::path readiness_token;
   unsigned fetch_user = 10004;
   bool store_loopback = false;
@@ -139,7 +143,7 @@ struct Settings {
   unsigned acme_user = 10002;
   bool acme_loopback = false;
   unsigned port = 8080, health = 8080, http = 80, attempts = 30, observation = 30, samples = 10,
-           observation_timeout = 120;
+           observation_timeout = 120, rollback_watch_seconds = 1800;
   bool https = false, require_mount = true, preflight = true, verify_pid = true, emulated_fixture = false;
   std::string Value(const char* field, const std::string& fallback = {}) const {
     const auto found = values.find(field);
@@ -346,8 +350,8 @@ Settings Configure(const fs::path& path, bool stopping) {
       c.address_lookup.push_back(service);
     }
   }
-  // The release store is optional: without it, releases arrive as folders.
-  c.store = c.Value("FORTIS_NATIVE_RELEASE_STORE");
+  // An explicit empty setting keeps a host on manual releases.
+  c.store = c.Value("FORTIS_NATIVE_RELEASE_STORE", kDefaultReleaseStore);
   c.fetch_state = c.Value("FORTIS_NATIVE_FETCH_STATE", "/var/lib/fortis-fetch");
   SafePath(c.fetch_state);
   c.keys_state = c.Value("FORTIS_NATIVE_KEYS_STATE", "/var/lib/fortis/keys");
@@ -365,7 +369,7 @@ Settings Configure(const fs::path& path, bool stopping) {
   // `update_delay_seconds` before installing, so that hosts do not all
   // download and restart in the same minute.
   c.auto_update = Integer(c.Value("FORTIS_NATIVE_AUTO_UPDATE", "1"), 1) != 0;
-  c.update_check_seconds = static_cast<unsigned>(Integer(c.Value("FORTIS_NATIVE_UPDATE_CHECK_SECONDS", "3600"), 86400));
+  c.update_check_seconds = static_cast<unsigned>(Integer(c.Value("FORTIS_NATIVE_UPDATE_CHECK_SECONDS", "600"), 86400));
   c.update_delay_seconds = static_cast<unsigned>(Integer(c.Value("FORTIS_NATIVE_UPDATE_DELAY_SECONDS", "300"), 3600));
   Require(c.update_check_seconds >= 30, "invalid automatic update settings");
   c.port = static_cast<unsigned>(Integer(c.Value("FORTIS_NATIVE_PORT", "8080"), 65535));
@@ -387,6 +391,9 @@ Settings Configure(const fs::path& path, bool stopping) {
   c.observation_timeout = static_cast<unsigned>(Integer(
       c.Value("FORTIS_NATIVE_OBSERVE_TIMEOUT_SECONDS", std::to_string(std::max(120U, c.observation * 3))), 1800));
   Require(c.observation_timeout > c.observation, "observation deadline must exceed observation duration");
+  c.rollback_watch_seconds =
+      static_cast<unsigned>(Integer(c.Value("FORTIS_NATIVE_ROLLBACK_WATCH_SECONDS", "1800"), 86400));
+  Require(c.rollback_watch_seconds >= kCrashWindowMs / 1000, "post-promotion watch must last at least one minute");
   c.preflight = Integer(c.Value("FORTIS_NATIVE_PREFLIGHT", "1"), 1) != 0;
   c.verify_pid = Integer(c.Value("FORTIS_NATIVE_VERIFY_PID", "1"), 1) != 0;
   c.emulated_fixture = Integer(c.Value("FORTIS_NATIVE_EMULATED_FIXTURE", "0"), 1) != 0;
@@ -859,6 +866,45 @@ void Select(const Settings& c, std::string_view target, std::string_view name = 
   SyncDirectory(c.root / "app");
 }
 
+// Only the controller reads or writes this file, under the update lock. The
+// three most recent observed exits survive controller and host restarts.
+struct PromotionWatch {
+  std::string candidate, fallback, fallback_digest, manifest;
+  uint64_t deployment = 0, promoted = 0, deadline = 0, last_launch = 0;
+  std::array<uint64_t, kCrashThreshold> exits{};
+
+  static std::optional<PromotionWatch> Load(const fs::path& path) {
+    if (!fs::exists(path)) return std::nullopt;
+    PrivateFile(path);
+    const auto fields = KeyValues(Read(path, 2048));
+    PromotionWatch watch;
+    watch.candidate = fields.at("candidate");
+    watch.fallback = fields.at("fallback");
+    watch.fallback_digest = fields.at("fallback_digest");
+    watch.manifest = fields.at("manifest");
+    watch.deployment = Integer(fields.at("deployment"));
+    watch.promoted = Integer(fields.at("promoted"));
+    watch.deadline = Integer(fields.at("deadline"));
+    watch.last_launch = Integer(fields.at("last_launch"));
+    for (size_t i = 0; i < watch.exits.size(); ++i) watch.exits[i] = Integer(fields.at("exit" + std::to_string(i)));
+    Require(Token(watch.candidate) && Token(watch.fallback) && watch.candidate != watch.fallback &&
+                Hex(watch.fallback_digest) && Hex(watch.manifest) && watch.deployment &&
+                watch.promoted < watch.deadline && std::is_sorted(watch.exits.begin(), watch.exits.end()),
+            "invalid post-promotion watch");
+    return watch;
+  }
+
+  void Save(const fs::path& path) const {
+    std::string value = "candidate=" + candidate + "\nfallback=" + fallback + "\nfallback_digest=" + fallback_digest +
+                        "\nmanifest=" + manifest + "\ndeployment=" + std::to_string(deployment) +
+                        "\npromoted=" + std::to_string(promoted) + "\ndeadline=" + std::to_string(deadline) +
+                        "\nlast_launch=" + std::to_string(last_launch) + "\n";
+    for (size_t i = 0; i < exits.size(); ++i)
+      value += "exit" + std::to_string(i) + "=" + std::to_string(exits[i]) + "\n";
+    AtomicFile(path, value);
+  }
+};
+
 struct DashboardDetails {
   std::vector<ReleaseEvent> history;
   std::vector<std::string> staged;
@@ -893,6 +939,13 @@ class Controller final {
     }
     // Configuration may have changed while this command waited for the lock.
     LoadNodeEnvironment(c_);
+    const auto preference = c_.root / "auto-update";
+    if (fs::symlink_status(preference).type() != fs::file_type::not_found) {
+      PrivateFile(preference);
+      const auto value = Read(preference, 2);
+      Require(value == "0\n" || value == "1\n", "invalid saved auto-update setting");
+      c_.auto_update = value == "1\n";
+    }
     const auto cache_preference = c_.root / "maintenance-cache";
     if (fs::symlink_status(cache_preference).type() != fs::file_type::not_found) {
       PrivateFile(cache_preference);
@@ -914,17 +967,17 @@ class Controller final {
   }
   void Action(const std::string& action, const fs::path& package = {}, const fs::path& local = {});
   void EnvironmentAction(std::string_view mode, const std::string& name, const std::string& value);
-  bool Restarted() const { return restarted_; }
+  const std::string& RestartedRelease() const { return restarted_release_; }
 
  private:
   Settings c_;
   FileDescriptor lock_;
   std::optional<ReleaseLedger> ledger_;
   DashboardCache* dashboard_;
-  bool recovering_ = false, restarted_ = false;
+  bool recovering_ = false;
   IncidentCounts baseline_nodes_, baseline_providers_;
   double baseline_p95_ = 0;
-  std::string expected_metadata_;
+  std::string expected_metadata_, restarted_release_;
   // The keeper owns the listening sockets and is the node's parent. A missing
   // keeper means nothing is running; starting work brings one up.
   std::string Keep(std::string_view request, unsigned timeout = 30) {
@@ -979,7 +1032,7 @@ class Controller final {
   std::optional<ReleaseIndexEntry> NewestToInstall(unsigned timeout);
   bool InstallCandidate(UpdatePlan& plan, const ReleaseIndexEntry& entry, unsigned download_timeout);
   void AutomaticUpdate();
-  bool InstallNewestFromStore(const Release& baked);
+  bool InstallNewestFromStore(std::string_view baked_version);
   uint64_t DownloadedSoFar(const UpdatePlan& plan) const;
   UpdateFacts UpdateReport() const;
   std::vector<ReleaseEvent> History() const;
@@ -995,15 +1048,16 @@ class Controller final {
   void Restore(const fs::path& folder);
   void Preflight(const fs::path& directory, uint64_t id);
   void CleanPreflight(uint64_t id);
-  void Start(std::string reason, uint64_t previous = 0);
+  void Start(std::string reason, uint64_t previous = 0, bool check_auth = false);
   void Stop(std::string reason);
   void WarmMaintenanceCache();
   void SetObservationCacheWatch(bool enabled);
   void Recover();
+  bool CheckPromotionWatch(std::string_view state);
   void Update(const fs::path& package, std::string_view source = {});
   void Adopt();
   void Identity(const Release& release);
-  void Boot(Deployment& record, const Release& release);
+  void Boot(Deployment& record, const Release& release, bool check_auth = false);
   bool Healthy(std::string_view expected_digest = {}, unsigned attempts = 0, bool require_persisted = true,
                unsigned preview = 0, bool authenticated = false);
   void CheckAuthenticatedCatalog(unsigned port) const;
@@ -1299,6 +1353,7 @@ HostFacts Controller::Facts(std::string_view state) {
   using Health = HealthCheck::State;
   HostFacts facts;
   facts.maintenance_cache_enabled = c_.maintenance_cache;
+  facts.cache_https_configured = c_.https;
   facts.cache_connections_limit = CacheConnectionLimit(c_);
   facts.cache_next_capacity = MaintenanceCache::CapacityFor(facts.cache_connections_limit, CacheMemoryAvailable());
   try {
@@ -1314,6 +1369,7 @@ HostFacts Controller::Facts(std::string_view state) {
     facts.cache_connections_peak = KeeperField(stats, "peak_connections");
     facts.cache_active_capacity = {KeeperField(stats, "available_bytes"),
                                    static_cast<unsigned>(KeeperField(stats, "connection_limit"))};
+    facts.cache_stats_available = true;
   } catch (const std::exception&) {
     // Before the keeper starts, there is no cache activity to report.
   }
@@ -1363,6 +1419,7 @@ HostFacts Controller::Facts(std::string_view state) {
     if (details.certificate) {
       const auto& validity = *details.certificate;
       const uint64_t now = facts.generated_ms / 1000;
+      facts.cache_tls_ready = validity.not_before <= now && now < validity.not_after;
       const bool expired = validity.not_after <= now + 3600;
       const bool due = !expired && validity.not_after - now < (validity.not_after - validity.not_before) / 3;
       certificate.detail = (expired ? "Expired or about to: "
@@ -1476,17 +1533,24 @@ void Controller::ShowPagesWhileStopped() {
  * waiting for. Whatever outside the release can fail is settled before the
  * release is committed to, so such a failure is never blamed on it. */
 void Controller::InstallBakedRelease() {
-  if (c_.baked_release.empty() || !fs::is_directory(c_.baked_release)) return;
-  Release release;
-  try {
-    release = Verify(c_, c_.baked_release);
-  } catch (const std::exception& error) {
-    waiting_for_ = std::string("The node release in the image cannot be used: ") + error.what() + ".";
-    return;
+  std::optional<Release> baked;
+  if (!c_.baked_release.empty() && fs::is_directory(c_.baked_release)) {
+    try {
+      auto release = Verify(c_, c_.baked_release);
+      if (fs::exists(c_.root / "quarantine" / release.digest))
+        waiting_for_ = "Installing the node release failed. An operator needs to look at this host.";
+      else
+        baked = std::move(release);
+    } catch (const std::exception& error) {
+      waiting_for_ = std::string("The node release in the image cannot be used: ") + error.what() + ".";
+    }
   }
-  if (fs::exists(c_.root / "quarantine" / release.digest)) {
-    waiting_for_ = "Installing the node release failed. An operator needs to look at this host.";
-    return;
+  if (!baked) {
+    if (!AutomaticUpdates()) return;
+    if (NowMs() < LoadUpdatePlan(PlanFile()).next_check_ms) {
+      waiting_for_ = "Waiting for the next signed release check.";
+      return;
+    }
   }
   if (c_.require_clock && !ClockSynchronised()) {
     waiting_for_ = "Waiting for the clock to be set by the time service.";
@@ -1523,8 +1587,12 @@ void Controller::InstallBakedRelease() {
   // A newer release than the one in the image, when the store has one this
   // host can run. Whatever goes wrong with it, the release in the image is
   // still there to install.
-  if (InstallNewestFromStore(release)) {
+  if (InstallNewestFromStore(baked ? std::string_view(baked->version) : std::string_view{})) {
     waiting_for_.clear();
+    return;
+  }
+  if (!baked) {
+    waiting_for_ = "Waiting for a compatible signed node release.";
     return;
   }
   waiting_for_ = "Installing the node.";
@@ -1645,7 +1713,11 @@ int FetchWorker(const Settings& c, const std::string& what) {
   }
   const auto store = Store(c);
   if (what == "index") {
-    DownloadIndex(store, staging);
+    try {
+      DownloadIndex(store, staging);
+    } catch (const ReleaseIndexUnavailable&) {
+      return kReleaseIndexUnavailableExit;
+    }
     return 0;
   }
   const auto colon = what.find(':');
@@ -1673,6 +1745,7 @@ ReleaseIndex Controller::CheckReleases(unsigned timeout, bool keep_pages_fresh) 
   PrepareFetchFolders();
   const auto worker = Command({self_path, c_.config.string(), "fetch-worker", "index"}, timeout, 16 * 1024,
                               KeepPagesFresh(keep_pages_fresh));
+  if (worker.exit == kReleaseIndexUnavailableExit) throw ReleaseIndexUnavailable();
   if (worker.exit != 0)
     throw std::runtime_error(worker.output.empty() ? "release index download failed" : worker.output);
   // Nothing the unprivileged process fetched is trusted before these checks.
@@ -1904,7 +1977,7 @@ bool Controller::InstallCandidate(UpdatePlan& plan, const ReleaseIndexEntry& ent
  * the supervisor as it always was, with the release it had: an install never
  * is what starts a node somebody stopped. */
 void Controller::AutomaticUpdate() {
-  if (!AutomaticUpdates()) return;
+  if (c_.store.empty()) return;
   auto plan = LoadUpdatePlan(PlanFile());
   SettleInterruptedStep(plan);
   const uint64_t interval_ms = c_.update_check_seconds * 1000ULL, delay_ms = c_.update_delay_seconds * 1000ULL;
@@ -1916,7 +1989,13 @@ void Controller::AutomaticUpdate() {
   std::optional<ReleaseIndexEntry> found;
   Announce(plan, "looking", "Looking for a newer node release.");
   try {
-    found = NewestToInstall(60);
+    if (AutomaticUpdates()) found = NewestToInstall(60);
+    else (void)CheckReleases(60, true);
+  } catch (const ReleaseIndexUnavailable& error) {
+    plan.Forget();
+    plan.next_check_ms = NowMs() + interval_ms;
+    Announce(plan, "idle", error.what());
+    return;
   } catch (const std::exception& error) {
     if (interrupted) throw;
     std::cerr << "Release store not checked: " << error.what() << '\n';
@@ -1928,6 +2007,11 @@ void Controller::AutomaticUpdate() {
   }
   plan.last_check_ms = NowMs();
   plan.next_check_ms = plan.last_check_ms + interval_ms;
+  if (!AutomaticUpdates()) {
+    plan.Forget();
+    Announce(plan, "idle", "The release store was checked. Automatic installation is off.");
+    return;
+  }
   if (!found) {
     plan.Forget();
     Announce(plan, "idle", "The release store offers nothing newer that this host can run.");
@@ -1952,7 +2036,7 @@ void Controller::AutomaticUpdate() {
  * the store silent, nothing newer, the download or the install failing)
  * the caller installs the release in the image, and the periodic check
  * updates later. The whole attempt at the store is given about a minute. */
-bool Controller::InstallNewestFromStore(const Release& baked) {
+bool Controller::InstallNewestFromStore(std::string_view baked_version) {
   if (!AutomaticUpdates()) return false;
   const auto give_up = SteadyClock::now() + std::chrono::seconds(60);
   auto plan = LoadUpdatePlan(PlanFile());
@@ -1969,18 +2053,24 @@ bool Controller::InstallNewestFromStore(const Release& baked) {
   Announce(plan, "looking", "Looking for the newest node release.");
   try {
     found = NewestToInstall(30);
+  } catch (const ReleaseIndexUnavailable& error) {
+    plan.Forget();
+    plan.next_check_ms = NowMs() + interval_ms;
+    Announce(plan, "idle", error.what());
+    return false;
   } catch (const std::exception& error) {
     if (interrupted) throw;
     std::cerr << "Release store not checked at first start: " << error.what() << '\n';
     plan.next_check_ms = NowMs() + interval_ms;
     Announce(plan, "failed",
-             "The release store could not be checked (" + PublicReason(error.what()) +
-                 "). Installing the release that came with the image; this host will ask again.");
+             "The release store could not be checked (" + PublicReason(error.what()) + "). " +
+                 (baked_version.empty() ? "This host will ask again."
+                                        : "Installing the release that came with the image; this host will ask again."));
     return false;
   }
   plan.last_check_ms = NowMs();
   plan.next_check_ms = plan.last_check_ms + interval_ms;
-  if (!found || found->version == baked.version) {
+  if (!found || found->version == baked_version) {
     plan.Forget();
     Announce(plan, "idle", "The release store offers nothing newer that this host can run.");
     return false;
@@ -2042,8 +2132,9 @@ std::vector<ReleaseEvent> Controller::History() const {
     if (result == nullptr) continue;
     // An installed release's record later holds why its node stopped, which
     // says nothing about the install.
-    events.push_back({record.version, record.digest, result, installed ? "none" : record.reason,
-                      record.stable ? record.stable : record.updated});
+    const bool rolled_back = record.outcome == "rolled-back";
+    events.push_back({record.version, record.digest, result, installed && !rolled_back ? "none" : record.reason,
+                      record.stable && !rolled_back ? record.stable : record.updated});
   }
   return events;
 }
@@ -2243,7 +2334,7 @@ void Controller::Adopt() {
   ledger_->Head().active = record.id;
   ledger_->Save(record);
 }
-void Controller::Boot(Deployment& record, const Release& release) {
+void Controller::Boot(Deployment& record, const Release& release, bool check_auth) {
   Require(ledger_->Head().instances < kMaxPublicInteger, "instance IDs exhausted");
   record.instance = ++ledger_->Head().instances;
   record.started = NowMs();
@@ -2260,7 +2351,7 @@ void Controller::Boot(Deployment& record, const Release& release) {
   expected_metadata_ = release.metadata ? release.digest : "";
   const bool authenticated =
       !c_.readiness_token.empty() &&
-      gated && record.previous && ledger_->Head().candidate == record.id && !recovering_;
+      (check_auth || (gated && record.previous && ledger_->Head().candidate == record.id && !recovering_));
   Require(Healthy(expected_metadata_, 0, true, preview, authenticated), "new release readiness failed");
   record.ready = NowMs();
   if (gated) (void)Keep("activate " + std::to_string(KeeperField(started, "pid")), 5);
@@ -2348,7 +2439,7 @@ void Controller::Stop(std::string reason) {
             "unclean or forced shutdown: previous release must recover before "
             "retrying");
 }
-void Controller::Start(std::string reason, uint64_t previous) {
+void Controller::Start(std::string reason, uint64_t previous, bool check_auth) {
   const auto target = Target(c_.root / "app/current");
   Require(target != "NONE", "current release absent");
   const auto release = Verify(c_, c_.root / "app" / target);
@@ -2360,12 +2451,12 @@ void Controller::Start(std::string reason, uint64_t previous) {
     ledger_->Publish();
     return;
   }
-  restarted_ = reason == "supervised-restart";
+  if (reason == "supervised-restart") restarted_release_ = release.digest;
   auto record = ledger_->New(release.version, release.digest, release.source);
   record.reason = std::move(reason);
   record.previous = previous;
   ledger_->Save(record);
-  Boot(record, release);
+  Boot(record, release, check_auth);
   record.stable = NowMs();
   record.phase = "stable";
   record.outcome = previous ? "recovered" : "restarted";
@@ -2603,6 +2694,31 @@ void Controller::Restore(const fs::path& folder) {
   std::cout << "Restored " << summary.entries << " entries from " << folder.string()
             << "; the previous database is kept in " << aside.string() << '\n';
 }
+bool Controller::CheckPromotionWatch(std::string_view state) {
+  // An older keeper does not report unexpected exits. A missing keeper,
+  // explicit stop, or host restart is not evidence against this release.
+  if (!state.ends_with(" unexpected=1") || KeeperField(state, "running")) return false;
+  const auto path = c_.root / kPromotionWatch;
+  auto watch = PromotionWatch::Load(path);
+  if (!watch || Target(c_.root / "app/current") != "releases/" + watch->candidate) return false;
+  const auto now = NowMs();
+  if (now < watch->promoted || now < watch->exits.back() || now >= watch->deadline) return false;
+  const auto launch = KeeperField(state, "started");
+  if (launch > watch->last_launch) {
+    std::rotate(watch->exits.begin(), watch->exits.begin() + 1, watch->exits.end());
+    watch->exits.back() = now;
+    watch->last_launch = launch;
+    watch->Save(path);
+  }
+  if (!watch->exits.front() || now - watch->exits.front() > kCrashWindowMs) return false;
+
+  // Reuse the update journal, so an interruption cannot restart the failed
+  // release or lose the already-counted crashes.
+  AtomicFile(c_.root / "pending", "releases/" + watch->fallback + std::string(kPostPromotionJournal));
+  Recover();
+  return true;
+}
+
 void Controller::Recover() {
   const auto pending = c_.root / "pending";
   if (!fs::exists(pending)) {
@@ -2618,19 +2734,38 @@ void Controller::Recover() {
     return;
   }
   auto old = Read(pending, 256);
-  if (!old.empty() && old.back() == '\n') old.pop_back();
+  std::optional<PromotionWatch> watch;
+  if (old.ends_with(kPostPromotionJournal)) {
+    old.resize(old.size() - kPostPromotionJournal.size());
+    watch = PromotionWatch::Load(c_.root / kPromotionWatch);
+    Require(watch && old == "releases/" + watch->fallback, "post-promotion recovery watch is missing or mismatched");
+    const auto current = Target(c_.root / "app/current");
+    Require(current == old || current == "releases/" + watch->candidate, "post-promotion selection changed");
+    const auto fallback = Verify(c_, c_.root / "app" / old);
+    Require(fallback.digest == watch->fallback_digest && !fs::exists(c_.root / "quarantine" / fallback.digest),
+            "post-promotion recovery release is no longer eligible");
+    const auto failed = ledger_->Load(watch->deployment);
+    Require(failed.version == watch->candidate && Hex(failed.digest) && failed.digest != fallback.digest,
+            "post-promotion deployment does not match the watch");
+    Quarantine(failed.digest, "post-promotion-crash-loop\n");
+    RememberFailure(watch->manifest, failed.version);
+  } else if (!old.empty() && old.back() == '\n') {
+    old.pop_back();
+  }
   Require(old == "NONE" || (old.starts_with("releases/") && Token(std::string_view(old).substr(9))),
           "invalid recovery target");
   recovering_ = true;
-  const uint64_t failed_id = ledger_->Head().candidate ? ledger_->Head().candidate : ledger_->Head().active;
+  const uint64_t failed_id =
+      watch ? watch->deployment : (ledger_->Head().candidate ? ledger_->Head().candidate : ledger_->Head().active);
   const auto failure_reason = failed_id ? ledger_->Load(failed_id).reason : "none";
   Stop("recovery");
   if (failed_id) {
     auto failed = ledger_->Load(failed_id);
     failed.phase = "rolled-back";
     failed.outcome = "rolled-back";
-    failed.reason = failure_reason == "none" ? "interrupted-update" : failure_reason;
-    failed.stopped = NowMs();
+    failed.reason =
+        watch ? "post-promotion-crash-loop" : (failure_reason == "none" ? "interrupted-update" : failure_reason);
+    if (!watch || !failed.stopped) failed.stopped = NowMs();
     failed.uncertain = true;
     ledger_->Head().candidate = 0;
     ledger_->Save(failed);
@@ -2639,9 +2774,9 @@ void Controller::Recover() {
     fs::remove(c_.root / "app/current");
     SyncDirectory(c_.root / "app");
   } else {
-    (void)Verify(c_, c_.root / "app" / old);
+    if (!watch) (void)Verify(c_, c_.root / "app" / old);
     Select(c_, old);
-    Start("rollback", failed_id);
+    Start("rollback", failed_id, watch.has_value());
   }
   fs::remove(pending);
   SyncDirectory(c_.root);
@@ -2719,6 +2854,8 @@ void Controller::Update(const fs::path& package, std::string_view source) {
     }
     Phase(record, "preflight");
     Preflight(installed, record.id);
+    const auto fallback =
+        old != "NONE" && old != target && Running() ? std::optional(Verify(c_, c_.root / "app" / old)) : std::nullopt;
     if (old != "NONE" && release.host_interface >= 2 && !c_.readiness_token.empty()) {
       Require(Running(), "authenticated readiness requires a running release before update");
       CheckAuthenticatedCatalog(c_.port);
@@ -2744,6 +2881,17 @@ void Controller::Update(const fs::path& package, std::string_view source) {
     Boot(record, release);
     Observe(record);
     if (old != "NONE") Select(c_, old, "previous");
+    if (fallback && fallback->digest != release.digest) {
+      PromotionWatch watch;
+      watch.candidate = release.version;
+      watch.fallback = fallback->version;
+      watch.fallback_digest = fallback->digest;
+      watch.manifest = Digest(installed / "manifest");
+      watch.deployment = record.id;
+      watch.promoted = record.stable;
+      watch.deadline = record.stable + c_.rollback_watch_seconds * 1000ULL;
+      watch.Save(c_.root / kPromotionWatch);
+    }
     record.duration_ms = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now() - started).count());
     ledger_->Save(record);
@@ -2918,6 +3066,25 @@ void Controller::EnvironmentAction(std::string_view mode, const std::string& nam
   std::cout << name << " applied; node restarted\n";
 }
 void Controller::Action(const std::string& action, const fs::path& package, const fs::path& local) {
+  if (action == "auto-update") {
+    const auto mode = package.string();
+    Require(local.empty() && (mode == "status" || mode == "on" || mode == "off"),
+            "usage: fortis auto-update status|on|off");
+    if (mode != "status") {
+      if (mode == "on" && !c_.auto_update) {
+        auto plan = LoadUpdatePlan(PlanFile());
+        plan.next_check_ms = 0;
+        SaveUpdatePlan(PlanFile(), plan);
+      }
+      AtomicFile(c_.root / "auto-update", mode == "on" ? "1\n" : "0\n");
+      c_.auto_update = mode == "on";
+      PublishHealth();
+    }
+    std::cout << (c_.auto_update ? "on" : "off");
+    if (c_.auto_update && c_.store.empty()) std::cout << " (no release store configured)";
+    std::cout << '\n';
+    return;
+  }
   if (action == "cache") {
     const auto mode = package.string();
     if (mode == "connections") {
@@ -3033,6 +3200,13 @@ void Controller::Action(const std::string& action, const fs::path& package, cons
   }
   Require(action == "start" || action == "tick", "unknown controller action");
   Recover();
+  if (action == "tick") {
+    const auto state = State();
+    if (state && CheckPromotionWatch(*state)) {
+      PublishHealth();
+      return;
+    }
+  }
   if (action == "tick" && Running() && ledger_->Head().active) {
     if (c_.verify_pid &&
         (!fs::exists(c_.root / "worker.identity") || Read(c_.root / "worker.identity", 256) != Instance())) {
@@ -3097,7 +3271,7 @@ int main(int argc, char** argv) {
                                                       std::string_view(argv[2]) == "firewall" ||
                                                       std::string_view(argv[2]) == "cache"))),
             "usage: native-controller CONFIG "
-            "start|stop|update|update-commit|cache|service|env|firewall|recover|status|adopt|"
+            "start|stop|update|update-commit|auto-update|cache|service|env|firewall|recover|status|adopt|"
             "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
             "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]]");
     const fs::path config = argv[1];
@@ -3198,6 +3372,7 @@ int main(int argc, char** argv) {
     KeyService keys;
     DashboardCache dashboard;
     unsigned failures = 0, fast_restarts = 0;
+    std::string restart_release;
     auto last_restart = SteadyClock::now() - std::chrono::seconds(61);
     while (!interrupted) {
       try {
@@ -3206,9 +3381,11 @@ int main(int argc, char** argv) {
         Controller controller(std::move(settings), &dashboard);
         controller.Action("tick");
         failures = 0;
-        if (controller.Restarted()) {
+        if (!controller.RestartedRelease().empty()) {
           const auto now = SteadyClock::now();
-          fast_restarts = now - last_restart < std::chrono::seconds(60) ? fast_restarts + 1 : 1;
+          const bool same_release = restart_release == controller.RestartedRelease();
+          fast_restarts = same_release && now - last_restart < std::chrono::seconds(60) ? fast_restarts + 1 : 1;
+          restart_release = controller.RestartedRelease();
           last_restart = now;
           if (fast_restarts >= 5) throw std::runtime_error("Repeated native node crashes; operator attention required");
         }

@@ -198,6 +198,7 @@ FORTIS_NATIVE_PREFLIGHT=0
 FORTIS_NATIVE_VERIFY_PID=0
 FORTIS_NATIVE_OBSERVE_SECONDS=0
 FORTIS_NATIVE_MIN_REQUESTS=0
+FORTIS_NATIVE_RELEASE_STORE=
 ''')
         self.config.chmod(0o600)
         (self.path / 'state.json').write_text('{}')
@@ -1405,7 +1406,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         install_at = int(self.plan()['install_at_ms'])
         self.assertTrue(0 <= install_at - time.time() * 1000 <= 3600 * 1000)
         # The list is asked for again when the wait is over, not before.
-        self.assertEqual(update['nextCheckMs'], min(install_at, update['lastCheckMs'] + 3600 * 1000))
+        self.assertEqual(update['nextCheckMs'], min(install_at, update['lastCheckMs'] + 600 * 1000))
         # Every tick is a new process: the time chosen is kept, and until it
         # comes nothing is installed. (A wait that happens to end within
         # seconds, once in some hundred runs, cannot show that.)
@@ -1444,15 +1445,31 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         for _ in range(2):
             self.run_action('tick')
         self.assertEqual(self.selected(), 'releases/one')
-        self.assertEqual(self.store.requests, [])
+        self.assertTrue(self.store.requests, 'disabled installation still checks the signed index')
+        self.assertEqual(self.downloads(), [])
         report = self.node_report()
         self.assertEqual((report['update']['state'], report['host']['automaticUpdates']), ('off', False))
         self.assertIn('switched off', report['update']['message'])
-        self.assertFalse((self.root / 'update.plan').exists())
+        self.assertEqual(int(self.plan()['next_check_ms']) - int(self.plan()['last_check_ms']), 600_000)
         # The operator's commands work as before.
         self.run_action('fetch', 'two')
         self.run_action('update', 'two')
         self.assertEqual(self.selected(), 'releases/two')
+
+    def test_auto_update_cli_persists_override_and_rechecks_when_enabled(self):
+        self.assertIn('on', self.run_action('auto-update', 'status').stdout)
+        self.release_store(automatic=True)
+        self.run_action('update', self.release)
+        self.run_action('auto-update', 'off')
+        self.assertEqual(self.run_action('auto-update', 'status').stdout.strip(), 'off')
+        self.assertEqual((self.root / 'auto-update').stat().st_mode & 0o777, 0o600)
+        self.publish(self.package('two', host_interface=2))
+        self.run_action('tick')
+        self.assertEqual(self.selected(), 'releases/one')
+        self.run_action('auto-update', 'on')
+        self.run_action('tick')
+        self.assertEqual(self.selected(), 'releases/two')
+        self.assertTrue(self.node_running())
 
     def test_candidate_waits_for_private_readiness_before_accepting_public_requests(self):
         port = self.free_port()
@@ -1612,7 +1629,9 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.run_action('update', self.release)
         state = self.keeper('state')
         self.store.close()
+        before_check = time.time() * 1000
         self.run_action('tick')
+        after_check = time.time() * 1000
         self.assertEqual(self.keeper('state'), state)
         self.assertEqual(self.selected(), 'releases/one')
         report = self.node_report()
@@ -1620,7 +1639,8 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertIn('The release store could not be checked', report['update']['message'])
         self.assertIsNone(report['update']['lastCheckMs'])
         # Asked again one interval later, not at every tick.
-        self.assertGreater(report['update']['nextCheckMs'], time.time() * 1000 + 3000 * 1000)
+        self.assertAlmostEqual(report['update']['nextCheckMs'] - (before_check + after_check) / 2,
+                               600_000, delta=(after_check - before_check) / 2 + 1)
         # Not a fault of this host: it serves, and says so.
         health = self.health()
         self.assertEqual((health['status'], health['healthy']), (200, True))
@@ -1752,7 +1772,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
 
     def new_host_with_store(self, *releases, reachable=True, **settings):
         """A new host whose image names a release store holding `releases`."""
-        host = self.new_host(**settings)
+        host = self.new_host(FORTIS_NATIVE_RELEASE_STORE=None, **settings)
         self.store_folder, self.store_layout = self.path / 'store', 'tree'
         self.store_folder.mkdir()
         for release in releases:
@@ -1788,6 +1808,23 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertEqual((report['running']['version'], report['update']['state']), ('one', 'failed'))
         self.assertIn('The release store could not be checked', report['update']['message'])
         self.assertEqual(self.health()['status'], 200)
+
+    def test_first_start_shows_a_message_when_no_channel_index_exists(self):
+        self.new_host_with_store()
+        self.run_action('tick')
+        self.assertEqual(self.selected(), 'releases/one')
+        self.assertTrue(self.node_running())
+        report = self.node_report()
+        message = 'No signed node release is available on this channel yet.'
+        self.assertEqual(report['update']['message'], message)
+        self.assertIn(message, self.published('index.html'))
+
+    def test_first_start_fetches_a_signed_release_without_a_baked_node(self):
+        host = self.new_host_with_store(self.package('two'), FORTIS_NATIVE_BAKED_RELEASE='')
+        self.assertTrue((host / 'usr/share/fortis/node-release').is_dir())
+        self.run_action('tick')
+        self.assertEqual(self.selected(), 'releases/two')
+        self.assertTrue(self.node_running())
         self.assertNotIn('Setup', [check['name'] for check in self.health()['orchestrator']['checks']])
 
     def test_first_start_downloads_nothing_when_the_image_has_the_newest_release(self):
@@ -1826,6 +1863,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
                   'FORTIS_NATIVE_HEALTH_HOST_PORT': ports[2],
                   'FORTIS_NATIVE_RUNTIME_STATE': str(self.path / 'runtime-state'),
                   'FORTIS_NATIVE_REQUIRE_CLOCK': '0', 'FORTIS_NATIVE_PREFLIGHT': '0', 'FORTIS_NATIVE_VERIFY_PID': '0',
+                  'FORTIS_NATIVE_RELEASE_STORE': '',
                   'FORTIS_NATIVE_HEALTH_ATTEMPTS': '1', 'FORTIS_NATIVE_OBSERVE_SECONDS': '0'}
         values.update(settings)
         (host / 'etc/fortis').mkdir(parents=True)
@@ -1844,7 +1882,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         return result.stdout
 
     def test_new_host_configures_itself_and_installs_the_baked_release(self):
-        host = self.new_host()
+        host = self.new_host(FORTIS_NATIVE_RELEASE_STORE='')
         self.assertIn('Host configured', self.first_boot(host))
         settings = dict(line.split('=', 1) for line in self.config.read_text().splitlines())
         self.assertEqual(settings['FORTIS_NATIVE_ROOT'], str(self.root))
@@ -1862,6 +1900,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.run_action('tick')
         self.assertEqual(self.selected(), 'releases/one')
         self.assertTrue(self.node_running())
+
         self.assertTrue((self.certificates / 'current/ip.pem').exists())
         report = self.health()
         self.assertEqual((report['status'], report['node']['state'], report['node']['version']), (200, 'serving', 'one'))
@@ -1874,6 +1913,15 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertEqual(self.config.read_text(), before)
         self.run_action('tick')
         self.assertTrue(self.node_running())
+
+    def test_first_boot_defaults_to_fortisnet_stable_updates(self):
+        host = self.new_host(FORTIS_NATIVE_RELEASE_STORE=None)
+        self.first_boot(host)
+        settings = dict(line.split('=', 1) for line in self.config.read_text().splitlines())
+        self.assertEqual(settings['FORTIS_NATIVE_RELEASE_STORE'], 'github:FortisNet/node-os')
+        self.assertEqual(settings['FORTIS_NATIVE_CHANNEL'], 'stable')
+        self.assertEqual(settings['FORTIS_NATIVE_AUTO_UPDATE'], '1')
+        self.assertFalse((self.root / 'app/current').exists())
 
     def test_new_host_waits_for_a_certificate_without_blaming_the_release(self):
         host = self.new_host()

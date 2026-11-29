@@ -231,7 +231,7 @@ class Keeper final {
   std::string State() const {
     return "running=" + std::to_string(node_.running ? 1 : 0) + " pid=" + std::to_string(node_.pid) +
            " started=" + std::to_string(node_.started) + " exit=" + std::to_string(node_.exit) +
-           " preview=" + std::to_string(preview_port_);
+           " preview=" + std::to_string(preview_port_) + " unexpected=" + std::to_string(node_.unexpected_exit);
   }
   std::string Handle(const std::string& request);
   void Serve();
@@ -471,6 +471,7 @@ void Keeper::Launch(Child& child, const NodeContainer& container,
   child.pipe = std::move(reader);
   child.exit = 0;
   child.pid = 0;
+  child.started = std::max(NowMs(), child.started + 1);
   child.stopping = false;
   child.unexpected_exit = false;
   const auto deadline = SteadyClock::now() + std::chrono::seconds(20);
@@ -481,7 +482,6 @@ void Keeper::Launch(Child& child, const NodeContainer& container,
       const auto text = Read(pid_file, 32);
       if (text.empty()) continue;  // The runtime is still writing it.
       child.pid = Integer(text.substr(0, text.find('\n')), INT32_MAX);
-      child.started = NowMs();
       child.running = true;
       return;
     }

@@ -199,13 +199,14 @@ ReleaseIndex ParseReleaseIndex(std::string_view text) {
 }
 
 void DownloadIndex(const StoreSettings& store, const fs::path& staging) {
-  // The signature first: an index published between the two requests then
-  // fails verification instead of pairing a new index with an old signature
-  // silently, and the next check simply tries again.
+  // An incomplete publication cannot be installed. The controller still
+  // verifies that the fetched signature covers the exact index bytes.
   const auto address = IndexAddress(store);
+  const auto index = Get(store, address, kIndexLimit);
+  if (index.status == 404) throw ReleaseIndexUnavailable();
+  Require(index.status == 200, "the release store does not have a requested file");
   const auto signature = Whole(store, address + ".sig", kSignatureLimit);
-  const auto index = Whole(store, address, kIndexLimit);
-  Save(staging / "index", index);
+  Save(staging / "index", index.body);
   Save(staging / "index.sig", signature);
 }
 

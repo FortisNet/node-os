@@ -80,7 +80,7 @@ docker run -d --name "$node" --network "container:$authority" ${FORTIS_TEST_RIGH
   -v "$shared:/shared:ro" \
   -e FORTIS_HTTPS_IP=127.0.0.1 -e FORTIS_NATIVE_ACME_LOOPBACK=1 \
   -e "FORTIS_NATIVE_ACME_DIRECTORY=$directory" -e "FORTIS_NATIVE_TLS_CA=$ca" \
-  -e FORTIS_NATIVE_REQUIRE_CLOCK=0 "$image" >/dev/null
+  -e FORTIS_NATIVE_REQUIRE_CLOCK=0 -e FORTIS_NATIVE_RELEASE_STORE= "$image" >/dev/null
 
 trust=$(mktemp)
 docker cp "$authority:$ca" "$trust" >/dev/null

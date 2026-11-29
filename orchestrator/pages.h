@@ -96,6 +96,7 @@ struct HostFacts {
   std::string channel;             // the release channel this host follows
   bool automatic_updates = false;  // a store is configured and the host installs from it by itself
   bool maintenance_cache_enabled = true;
+  bool cache_https_configured = false, cache_tls_ready = false, cache_stats_available = false;
   unsigned cache_connections_limit = MaintenanceCache::kDefaultConnections;
   MaintenanceCache::Capacity cache_next_capacity, cache_active_capacity;
   uint64_t cache_hits = 0, cache_misses = 0, cache_bypasses = 0, cache_body_bytes = 0;
@@ -131,6 +132,7 @@ std::string RenderFirstPage(const HostFacts& facts);
 
 /** Names of the published files, shared with whoever serves them. */
 inline constexpr char kFirstPageFile[] = "index.html";
+inline constexpr char kCachePageFile[] = "cache.html";
 inline constexpr char kHealthPageFile[] = "health.html";
 inline constexpr char kHealthJsonFile[] = "health.json";
 inline constexpr char kNodeJsonFile[] = "node.json";
@@ -140,7 +142,7 @@ inline constexpr char kHealthStatusFile[] = "health.status";
 /** A report older than this is stale and is answered with 503. */
 inline constexpr uint64_t kHealthFreshMs = 60 * 1000;
 
-/** Write the five files into `directory`, each replaced in one step so a
+/** Write the reports into `directory`, each replaced in one step so a
  * reader never sees half a file. */
 void PublishPages(const fs::path& directory, const HostFacts& facts);
 

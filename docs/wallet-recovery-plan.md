@@ -43,6 +43,9 @@ already has a verified mapping.
 
 ### Read failover
 
+[Planned maintenance and standby preparation](wallet-planned-maintenance-task.md)
+defines the next implementation task for FortisWallet and Node OS.
+
 1. Probe the fallback's service directory on the same HTTPS origin. Check
    the required version and service, then enroll a fresh device there if
    needed. Do this lazily when the app needs that node.
@@ -146,22 +149,37 @@ From `node-os`, build the host image and run the harness:
 ./image/build-dev-image.sh fortis-node-os:wallet-lab
 python3 tests/two_node_wallet_smoke.py \
   --image fortis-node-os:wallet-lab \
+  --node-os-revision FULL_IMAGE_SOURCE_COMMIT \
   --baseline /path/to/older-release/ARCH \
   --release /path/to/current-release/ARCH \
   --rollback /path/to/another-release/ARCH \
-  --wallet ../../FortisWallet/app
+  --wallet ../../FortisWallet/app \
+  --report build/wallet-lab/report.json
 ```
 
 The two nodes have separate volumes and certificates from local test
 authorities. The harness rejects an unsigned update, installs a signed
 update, stops a verified candidate after an authenticated write, verifies
 that write on the previous binary, and restores a backup to the second
-volume. FortisWallet's Dart test then stops the primary, reads the
+volume. It samples authenticated reads throughout the update and rollback
+against the primary, the standby, and a synthetic client with a prepared
+fallback. The report records source revisions, executable hashes, successful
+read p99 latency, status counts, and the longest interval between successful
+probes. The synthetic probe uses its own deadline and measures a prepared
+fallback rather than FortisWallet's planned-maintenance behavior.
+
+FortisWallet's Dart test then stops the primary, reads the
 network catalog from the standby over verified HTTPS with a separately
 enrolled credential, and checks that a device revocation stays on the
 primary. The test starts the primary again on exit. Add `--keep` to leave
 the two nodes and their volumes running for inspection. The default run
 removes the isolated lab.
+
+For a pinned run, build the image from a clean checkout of the revision
+passed to `--node-os-revision` and give each distinct release's full source
+commit in its manifest. A local test snapshot can pin pending changes
+without moving the development branches. The lab re-signs packages with a
+disposable key for its isolated hosts.
 
 In the wallet's Integrations settings, opt in to a fallback HTTPS origin
 for a profile and primary. The first slice covers the network catalog and

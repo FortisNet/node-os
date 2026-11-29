@@ -92,8 +92,8 @@ std::string Answer(int challenges, int pages, std::string_view request) {
   }
   target = target.substr(0, target.find('?'));
   if (pages >= 0) {
-    if (target == "/") {
-      const auto body = File(pages, kFirstPageFile, kPageBytes);
+    if (target == "/" || target == "/cache") {
+      const auto body = File(pages, target == "/" ? kFirstPageFile : kCachePageFile, kPageBytes);
       if (!body.empty()) return Response(200, "text/html; charset=utf-8", body, head);
     } else if (target == "/health" || target == "/health.json") {
       const bool json = target == "/health.json";

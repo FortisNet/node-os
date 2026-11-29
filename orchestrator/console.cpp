@@ -373,6 +373,8 @@ constexpr ActionItem kActions[] = {
     {'g', "env", "Read one node environment value", Prompt::kEnvName, false, "get"},
     {'n', "env", "Set one node environment value", Prompt::kEnvName, false, "set"},
     {'m', "env", "Remove one node environment override", Prompt::kEnvName, true, "unset"},
+    {'i', "auto-update", "Enable automatic updates", Prompt::kNone, false, "on"},
+    {'o', "auto-update", "Disable automatic updates", Prompt::kNone, false, "off"},
 };
 
 void Actions(std::vector<std::string>& out, unsigned width) {

@@ -275,13 +275,18 @@ installs something else. [releases.md](releases.md) has the whole story.
 | See what the store offers | `doas fortis releases` |
 | Install one release by hand | `doas fortis fetch VERSION`, then `doas fortis update VERSION` |
 | Select a signed main-branch build by commit | `doas fortis update-commit SHA`, or console **7 → U** and `commit:SHA` |
-| Keep a host on the release it has | Set `FORTIS_NATIVE_AUTO_UPDATE=0` in `/etc/fortis/orchestrator.conf` |
+| Turn off automatic installation | `doas fortis auto-update off` |
 | Control the HTTPS maintenance cache | `doas fortis cache status\|on\|off` |
 | Follow the other channel | Set `FORTIS_NATIVE_CHANNEL=edge` (or `stable`). Having these two channels is provisional and expected to change |
 
 The controller reads these settings again on subsequent checks. An install
 takes the update lock. Commands that need that lock may wait or report
 that another update is active.
+
+An accepted release that repeatedly crashes can still be rolled back.
+The previous signed executable reopens the live database, and Node OS
+skips the failed release on subsequent automatic checks.
+[Automatic rollback and the Docker test](automatic-rollback.md)
 
 The maintenance cache defaults to ON for three seconds. The Node OS homepage
 and `fortis cache status` show the current setting. During an update or

@@ -64,14 +64,62 @@ const char* Mark(State state) {
 const char* Word(State state) {
   return state == State::kHealthy ? "HEALTHY" : state == State::kWaiting ? "WAITING" : "NEEDS ATTENTION";
 }
-std::string Checks(const std::vector<HealthCheck>& checks) {
+struct CacheStatus {
+  const char* label;
+  const char* detail;
+  const char* style;
+  const char* mark;
+};
+CacheStatus MaintenanceStatus(const HostFacts& facts) {
+  if (!facts.maintenance_cache_enabled)
+    return {"OFF", "Maintenance caching is disabled.", "off", "&#8212;"};
+  if (!facts.cache_https_configured)
+    return {"WAITING", "Maintenance caching requires HTTPS.", "wait", Mark(State::kWaiting)};
+  if (!facts.cache_tls_ready)
+    return {"WAITING", "A usable HTTPS certificate is unavailable.", "wait", Mark(State::kWaiting)};
+  if (!facts.cache_stats_available)
+    return {"WAITING", "Cache statistics from the host are unavailable.", "wait", Mark(State::kWaiting)};
+  if (!facts.cache_next_capacity.connections && !facts.cache_active_capacity.connections)
+    return {"WAITING", "There is too little free memory to start the maintenance responder.", "wait",
+            Mark(State::kWaiting)};
+  return {"HEALTHY", "The host reports cache statistics and capacity. The responder starts when needed.",
+          "ok", Mark(State::kHealthy)};
+}
+std::string CacheActivity(const HostFacts& facts) {
+  if (!facts.cache_stats_available)
+    return "<dt>Cache requests</dt><dd>Unavailable</dd><dt>Cached response memory</dt><dd>Unavailable</dd>";
+  return "<dt>Cache requests</dt><dd>" + std::to_string(facts.cache_hits + facts.cache_misses + facts.cache_bypasses) +
+         " · " + std::to_string(facts.cache_hits) + " hits · " + std::to_string(facts.cache_misses) +
+         " misses · " + std::to_string(facts.cache_bypasses) + " bypasses</dd><dt>Cached response memory</dt><dd>" +
+         std::to_string(facts.cache_body_bytes) + " bytes · " +
+         std::to_string(facts.cache_response_expirations) + " expired responses</dd>";
+}
+std::string NodeChecks(const HostFacts& facts) {
   std::string out = "<ul class=\"checks\">";
-  for (const auto& check : checks) {
-    out += std::string("<li class=\"") + Class(check.state) + "\"><span class=\"check\" aria-hidden=\"true\">" +
-           Mark(check.state) + "</span><div><strong>" + Escape(check.name) + "</strong><p>" + Escape(check.detail) +
-           "</p></div><span class=\"state\">" + Word(check.state) + "</span></li>";
+  for (size_t i = 0; i < facts.node.size(); ++i) {
+    const auto& check = facts.node[i];
+    auto state = check.state;
+    std::string_view detail = check.detail;
+    if (check.name == "Running" && i + 1 < facts.node.size() && facts.node[i + 1].name == "Answering") {
+      state = facts.node[++i].state;
+      detail = state == State::kHealthy ? "The node is running and answers its health check."
+                                       : "The node is running, but its health check is not answering.";
+    }
+    out += std::string("<li class=\"") + Class(state) + "\"><span class=\"check\" aria-hidden=\"true\">" +
+           Mark(state) + "</span><div><strong>" + Escape(check.name) + "</strong><p>" + Escape(detail) +
+           "</p></div><span class=\"state\">" + Word(state) + "</span></li>";
   }
-  return out + "</ul>";
+  const auto status = MaintenanceStatus(facts);
+  out += std::string("<li class=\"caching ") + status.style +
+         "\"><span class=\"check\" aria-hidden=\"true\">" + status.mark +
+         "</span><div><strong><a href=\"/cache\">Caching</a></strong>"
+         "<dl class=\"facts\"><dt>Maintenance cache</dt><dd>";
+  out += facts.maintenance_cache_enabled ? "On" : "Off";
+  out += " · default ";
+  out += MaintenanceCache::kDefaultEnabled ? "on" : "off";
+  out += " · " + std::to_string(MaintenanceCache::kLifetimeSeconds) + " seconds · " +
+         std::to_string(MaintenanceCache::kMaxCacheBytes / 1'000'000) + " MB ceiling</dd>";
+  return out + CacheActivity(facts) + "</dl></div><span class=\"state\">" + status.label + "</span></li></ul>";
 }
 std::string Section(std::string_view id, std::string_view title, std::string_view label, std::string_view body) {
   return "<section aria-labelledby=\"" + std::string(id) + "\"><div class=\"section-head\"><h2 id=\"" +
@@ -101,6 +149,20 @@ std::string FootFacts(const HostFacts& facts) {
                     (facts.node_version.empty() ? std::string("None installed") : Escape(facts.node_version)) + "</dd>";
   if (!facts.domain.empty()) out += "<dt>Name</dt><dd>" + Escape(facts.domain) + "</dd>";
   if (!facts.address.empty()) out += "<dt>Address</dt><dd>" + Escape(facts.address) + "</dd>";
+  out += "<dt>Maintenance HTTPS budget</dt><dd>";
+  if (facts.cache_next_capacity.connections) {
+    out += Size(facts.cache_next_capacity.budget_bytes()) + " · " +
+           std::to_string(facts.cache_next_capacity.connections) + " connections at current headroom";
+  } else {
+    out += "Paused until sufficient memory is available";
+  }
+  if (facts.cache_active_capacity.connections)
+    out += " · active limit " + Size(facts.cache_active_capacity.budget_bytes());
+  out += "</dd><dt>Memory in use</dt><dd>";
+  out += facts.memory_used_bytes ? Size(*facts.memory_used_bytes) +
+                                      (facts.memory_scope == "node-os-container" ? " · Node OS container" : " · machine")
+                                 : "Unavailable";
+  out += "</dd>";
   out += "<dt>Running since</dt><dd>" +
          (facts.node_since_ms ? Escape(Date(facts.node_since_ms)) : std::string("Not running")) + "</dd></dl>";
   return out;
@@ -384,33 +446,7 @@ std::string RenderNodeJson(const HostFacts& facts) {
 std::string NodeSection(const HostFacts& facts) {
   std::string body = "<p class=\"note\">" + Escape(StateWords(facts).second);
   if (!facts.node_version.empty()) body += " Release " + Escape(facts.node_version) + ".";
-  body += "</p>" + (facts.node.empty() ? std::string() : Checks(facts.node)) + Updates(facts);
-  body += "<dl class=\"facts\"><dt>Maintenance cache</dt><dd>";
-  body += facts.maintenance_cache_enabled ? "On" : "Off";
-  body += " · default ";
-  body += MaintenanceCache::kDefaultEnabled ? "on" : "off";
-  body += " · " + std::to_string(MaintenanceCache::kLifetimeSeconds) + " seconds · " +
-          std::to_string(MaintenanceCache::kMaxCacheBytes / 1'000'000) + " MB ceiling</dd>";
-  body += "<dt>Cache requests</dt><dd>" + std::to_string(facts.cache_hits + facts.cache_misses + facts.cache_bypasses) +
-          " · " + std::to_string(facts.cache_hits) + " hits · " + std::to_string(facts.cache_misses) +
-          " misses · " + std::to_string(facts.cache_bypasses) + " bypasses</dd>";
-  body += "<dt>Cached response memory</dt><dd>" + std::to_string(facts.cache_body_bytes) +
-          " bytes · " + std::to_string(facts.cache_response_expirations) + " expired responses</dd>";
-  body += "<dt>Maintenance HTTPS budget</dt><dd>";
-  if (facts.cache_next_capacity.connections) {
-    body += Size(facts.cache_next_capacity.budget_bytes()) + " · " +
-            std::to_string(facts.cache_next_capacity.connections) + " connections at current headroom";
-  } else {
-    body += "Paused until sufficient memory is available";
-  }
-  if (facts.cache_active_capacity.connections)
-    body += " · active limit " + Size(facts.cache_active_capacity.budget_bytes());
-  body += "</dd>";
-  body += "<dt>Memory in use</dt><dd>";
-  body += facts.memory_used_bytes ? Size(*facts.memory_used_bytes) +
-                                      (facts.memory_scope == "node-os-container" ? " · Node OS container" : " · machine")
-                                  : "Unavailable";
-  body += "</dd></dl>";
+  body += "</p>" + NodeChecks(facts) + Updates(facts);
   return Section("node", "FortisNet node", facts.node_version.empty() ? "NOT INSTALLED" : "RELEASES", body);
 }
 
@@ -430,7 +466,44 @@ std::string RenderFirstPage(const HostFacts& facts) {
               "One node.<br>Many<br><span>possibilities.</span>", content);
 }
 
+static std::string RenderCachePage(const HostFacts& facts) {
+  const auto status = MaintenanceStatus(facts);
+  const auto& next = facts.cache_next_capacity;
+  const auto& active = facts.cache_active_capacity;
+  const std::string settings =
+      std::string("<dl class=\"facts\"><dt>Maintenance cache</dt><dd>") +
+      (facts.maintenance_cache_enabled ? "On" : "Off") + "</dd><dt>Default</dt><dd>" +
+      (MaintenanceCache::kDefaultEnabled ? "On" : "Off") + "</dd><dt>Maximum freshness</dt><dd>" +
+      std::to_string(MaintenanceCache::kLifetimeSeconds) + " seconds</dd><dt>Maximum response size</dt><dd>" +
+      std::to_string(MaintenanceCache::kMaxBodyBytes / 1024) + " KiB</dd><dt>Cache size ceiling</dt><dd>" +
+      std::to_string(MaintenanceCache::kMaxCacheBytes / 1'000'000) +
+      " MB</dd><dt>Configured connection ceiling</dt><dd>" + std::to_string(facts.cache_connections_limit) +
+      "</dd><dt>Estimated capacity at next launch</dt><dd>" +
+      (next.connections ? std::to_string(next.connections) + " connections · " + Size(next.budget_bytes())
+                        : std::string("Unavailable")) +
+      "</dd><dt>Active responder</dt><dd>" +
+      (active.connections ? std::to_string(active.connections) + " connection limit · " + Size(active.budget_bytes())
+                          : facts.cache_stats_available ? std::string("Idle") : std::string("Unavailable")) +
+      "</dd></dl><p class=\"note\">The responder can use up to half of available memory. Its connection limit may "
+      "be lower than the configured ceiling.</p>";
+  const std::string activity = "<dl class=\"facts\">" + CacheActivity(facts) + "</dl><p class=\"note\">"
+      "Counters cover requests handled during maintenance. A hit serves a fresh copy. A miss means an eligible "
+      "request had no fresh copy. A bypass is an ineligible request. Cached response memory counts the response "
+      "body copies.</p><p class=\"note\">Reported " + Date(facts.generated_ms) +
+      " · <a href=\"/cache\">Refresh</a> · <a href=\"/node.json\">View JSON report</a></p>";
+  const std::string summary = std::string("<p class=\"note\">") + status.detail +
+      "</p><p class=\"note\">During an update or rollback, Node OS can briefly reply with a fresh copy of "
+      "<code>GET /node-features.json</code>. Signed-in requests and writes need the running node. "
+      "Once a copy expires it cannot be served.</p><p class=\"note\"><a href=\"/\">Back to the node</a></p>";
+  const std::string content = Section("summary", "How it works", status.label, summary) +
+                              Section("settings", "Cache settings", "", settings) +
+                              Section("activity", "Cache activity", "", activity);
+  return Page(facts, "Maintenance cache · FortisNet node", "Public settings and activity for the maintenance cache.",
+              "FortisNet node", "Maintenance<br><span>cache.</span>", content);
+}
+
 void PublishPages(const fs::path& directory, const HostFacts& facts) {
+  Replace(directory / kCachePageFile, RenderCachePage(facts));
   Replace(directory / kFirstPageFile, RenderFirstPage(facts));
   Replace(directory / kHealthPageFile, RenderHealthPage(facts));
   Replace(directory / kHealthJsonFile, RenderHealthJson(facts));

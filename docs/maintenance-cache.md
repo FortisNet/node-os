@@ -112,6 +112,13 @@ backlog limits also affect how many connections can be served.
 
 ## Read the homepage counters
 
+Select **Caching** on the landing page to open the public `/cache`
+summary. A blue tick and **Healthy** mean that caching is enabled,
+HTTPS has a valid certificate, cache statistics are available and the
+host reports capacity. The responder starts on demand. **Off** means
+the preference is disabled. **Waiting** means a prerequisite is
+unavailable, with the reason shown on the summary page.
+
 | Display | Meaning |
 | --- | --- |
 | Cache requests | Complete HTTP request headers classified by the maintenance responder, split into hits, eligible misses, and bypasses. Normal live-node requests are outside these counts. |

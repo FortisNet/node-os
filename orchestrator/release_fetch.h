@@ -84,6 +84,10 @@ struct StoreSettings {
   StoreLayout layout = StoreLayout::kTree;
   std::string channel = "stable";  // names the list's folder in a flat store
 };
+struct ReleaseIndexUnavailable : std::runtime_error {
+  ReleaseIndexUnavailable() : std::runtime_error("No signed node release is available on this channel yet.") {}
+};
+inline constexpr int kReleaseIndexUnavailableExit = 4;
 /** Download the release list and its signature into `staging` (as `index`
  * and `index.sig`). Runs unprivileged. Verifies nothing: the caller's
  * administrator side decides whether what was fetched is acceptable. */

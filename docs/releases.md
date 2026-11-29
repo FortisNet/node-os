@@ -8,8 +8,9 @@ who signed it does.
 A host with a store installs the newest release it can run **by itself**: on
 its first start, and from then on whenever a newer one is published. A host
 without a store installs the release that came with its image and afterwards
-only what an operator gives it. **No store is set by default**; see
-[Settings](#settings) for how to name one.
+only what an operator gives it. Node OS defaults to the signed `stable`
+channel hosted in [FortisNet/node-os releases](https://github.com/FortisNet/node-os/releases).
+An explicit empty `FORTIS_NATIVE_RELEASE_STORE=` opts out of remote checks.
 
 ## What a store holds
 
@@ -113,7 +114,7 @@ With a store set, the supervisor does this by itself while the node runs:
 
 ```mermaid
 flowchart TD
-    A["Time for a check<br/>every hour unless set otherwise"] --> B["Download the list<br/>as an unprivileged user"]
+    A["Time for a check<br/>every 10 minutes unless set otherwise"] --> B["Download the list<br/>as an unprivileged user"]
     B --> C{"Signed by a key in this image?<br/>This host's channel? Not expired?<br/>Not older than the last one?"}
     C -- "no, or the store does not answer" --> D["Nothing changes<br/>ask again at the next check"]
     C -- "yes" --> E["Choose the newest release<br/>whose host interface this host offers"]
@@ -150,11 +151,26 @@ flowchart TD
   release in its image, and installs the newest release at once, without
   the random wait. If the store does not answer within about a minute, or
   has nothing newer that the host can run, the release in the image is
-  installed as before and the regular checks take over.
+  installed as before and the regular checks take over. If the channel index
+  is absent, the landing page reads “No signed node release is available
+  on this channel yet.” A host with no bundled release waits for the next
+  check.
 
-A host that should stay on the release an operator chose needs
-`FORTIS_NATIVE_AUTO_UPDATE=0`: otherwise the next check moves it to the
-newest release again.
+Automatic installation is on by default when a signed release store is
+configured. The supervisor checks that store every ten minutes by default
+while the node runs. It checks for the newest compatible signed artifact on
+the configured channel. The rollout delay spreads installs across hosts.
+
+```sh
+fortis auto-update status
+fortis auto-update off
+fortis auto-update on
+```
+
+The saved CLI preference overrides `FORTIS_NATIVE_AUTO_UPDATE` and survives
+a restart. The interactive console offers both switches under **Actions**.
+With installation off, scheduled checks still report available releases.
+Enabling installation schedules a fresh check on the next supervisor tick.
 
 ### What the host shows
 
@@ -232,6 +248,10 @@ durable data. Cache entries that existed only in the old process start fresh.
 
 Automatic rollback selects the previously verified binary and keeps the
 current database. This preserves writes acknowledged by the candidate.
+After initial observation passes, a persistent crash watch can still roll
+back a newly accepted release and make the signed release selector skip it.
+[How the crash watch works and how to test it in Docker](automatic-rollback.md)
+
 Before releasing a storage-format change, verify that the previous
 binary can open and read the candidate's writes during the rollback
 window. Use an explicit [database restore](backup.md) to replace the data
@@ -272,7 +292,7 @@ release list your host uses, or copy the signed folder for its architecture
 to the host and run `fortis update-commit SHA /absolute/path/to/release`.
 
 Commit builds are selected manually by this updater. To stay on the
-selected commit, set `FORTIS_NATIVE_AUTO_UPDATE=0`. Keep commit builds in a
+selected commit, run `fortis auto-update off`. Keep commit builds in a
 separate store or channel while older hosts share an automatic update list.
 
 ## What is checked, and by whom
@@ -321,10 +341,10 @@ given at creation ([image/README.md](../image/README.md#settings-at-creation-whe
 
 | Setting | Meaning | Unless set |
 | --- | --- | --- |
-| `FORTIS_NATIVE_RELEASE_STORE` | The store: `https://host/path`, `flat:https://host/prefix` or `github:OWNER/REPO` | No store: nothing is fetched |
+| `FORTIS_NATIVE_RELEASE_STORE` | The store: `https://host/path`, `flat:https://host/prefix` or `github:OWNER/REPO` | `github:FortisNet/node-os` |
 | `FORTIS_NATIVE_CHANNEL` | The channel to follow: `stable` or `edge` | `stable` |
 | `FORTIS_NATIVE_AUTO_UPDATE` | `1`: install the newest release the host can run by itself. `0`: only what the operator installs | `1` |
-| `FORTIS_NATIVE_UPDATE_CHECK_SECONDS` | How often the store is asked, 30 to 86400 | `3600` |
+| `FORTIS_NATIVE_UPDATE_CHECK_SECONDS` | How often the store is asked, 30 to 86400 | `600` |
 | `FORTIS_NATIVE_UPDATE_DELAY_SECONDS` | The longest random wait before an install, 0 to 3600 | `300` |
 | `FORTIS_NATIVE_READINESS_TOKEN_FILE` | Private file containing the probe device bearer for an authenticated catalog check on interface 2 updates | No credential check |
 | `FORTIS_NATIVE_FETCH_STATE`, `FORTIS_NATIVE_FETCH_USER` | The folder and the user of the unprivileged process | `/var/lib/fortis-fetch` (a host made from an image is given `/var/lib/fortis/fetch`), `10004` |

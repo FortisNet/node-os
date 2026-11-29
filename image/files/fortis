@@ -19,6 +19,7 @@ fortis releases            The releases the store offers, and which this host ca
 fortis fetch VERSION       Download and verify a release, without installing it
 fortis update VERSION      Install a downloaded release (or: fortis update FOLDER)
 fortis update-commit SHA [FOLDER]   Install a signed release by source commit
+fortis auto-update status|on|off   Show or change automatic signed updates
 fortis cache status|on|off         Show or change the HTTPS maintenance cache (default on, 3 seconds)
 fortis cache purge                 Clear the cached public response
 fortis cache stats                 Read current cache counters and bytes
@@ -42,6 +43,6 @@ fortis help                This list
 EOF
     exit 0
     ;;
-  service | env | cache) export FORTIS_NATIVE_WAIT_LOCK=1 ;;
+  service | env | auto-update | cache) export FORTIS_NATIVE_WAIT_LOCK=1 ;;
 esac
 exec /usr/libexec/fortis/manage-native-node.sh /etc/fortis/orchestrator.conf "$@"
