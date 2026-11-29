@@ -384,10 +384,10 @@ What this repository and the node agree on is a contract, not shared code:
 - the layout of the certificate folder;
 - the node's health answers on its loopback port;
 - the signed release format (`manifest`, `manifest.sig`, `fortis-node`);
-- the four page files the orchestrator writes and the node serves at `/`,
-  `/health` and `/health.json` ([operating.md](operating.md#the-first-page-and-health)),
-  and a fifth, `node.json`, written beside them for the node to serve at
-  `/node.json`. Node releases made before that file existed do not serve it;
+- the host report files the orchestrator writes and current node releases
+  serve at `/`, `/health`, `/health.json` and `/node.json`. Older releases
+  may omit `/node.json` while running
+  ([host reports](operating.md#the-first-page-and-health));
 - the host interface number: a release manifest may say `host_interface=N`,
   and this orchestrator runs only releases whose number it offers
   ([releases.md](releases.md#which-releases-a-host-can-run)). The number

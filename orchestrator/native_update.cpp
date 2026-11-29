@@ -924,9 +924,22 @@ HostFacts Controller::Facts(std::string_view state) {
                 "invalid node service entry");
         const auto* details = std::find_if(std::begin(kNodeServices), std::end(kNodeServices),
                                            [&](const auto& service) { return name == service.name; });
+        const auto optional_string = [&](const char* key) {
+          const auto token = report.Field(item, key);
+          return report.Is(token, Type::kString) ? report.String(token) : std::string{};
+        };
+        const auto id = optional_string("id");
+        const auto page = optional_string("page");
+        const auto api = optional_string("api");
+        const bool has_paths = !id.empty() && id.size() <= 40 &&
+            std::all_of(id.begin(), id.end(), [](unsigned char c) {
+              return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+            }) && page == "/" + id && api == "/api/v1/" + id;
+        const auto fallback_link = details == std::end(kNodeServices) ? "" : details->link;
         facts.services.push_back({name, details == std::end(kNodeServices) ? "Enabled" : details->description,
-                                  details == std::end(kNodeServices) ? "" : details->link,
-                                  report.Is(enabled, Type::kTrue)});
+                                  has_paths ? page : fallback_link,
+                                  report.Is(enabled, Type::kTrue),
+                                  has_paths ? id : "", has_paths ? api : ""});
       }
     } catch (const std::exception&) {
       // Older nodes omit this route. A missing or invalid report says nothing about enabled services.

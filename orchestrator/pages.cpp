@@ -160,9 +160,8 @@ std::string NodeServices(const HostFacts& facts) {
   for (const auto& service : facts.services) {
     if (service.enabled) ++on;
     const char* dot = !service.enabled ? "off" : serving ? "ok" : "idle";
-    // While the node serves, the whole entry of a service that is on is one
-    // link to its page; otherwise the entry is plain.
-    const bool linked = serving && service.enabled && !service.link.empty();
+    // Current nodes serve service information pages even when a service is off.
+    const bool linked = serving && !service.link.empty() && (service.enabled || !service.id.empty());
     const std::string open =
         linked ? "<a class=\"service\" href=\"" + Escape(service.link) + "\">" : std::string("<div class=\"service\">");
     items += std::string("<li class=\"") + (service.enabled ? "on" : "off") + "\">" + open + "<span class=\"dot " +
@@ -316,7 +315,11 @@ std::string RenderNodeJson(const HostFacts& facts) {
          JsonIdentity(facts) + ",\"services\":[";
   for (const auto& service : facts.services) {
     if (out.back() != '[') out += ',';
-    out += "{\"name\":" + Quote(service.name) + ",\"enabled\":" + (service.enabled ? "true" : "false") + "}";
+    out += "{\"name\":" + Quote(service.name) + ",\"enabled\":" + (service.enabled ? "true" : "false");
+    if (!service.id.empty())
+      out += ",\"id\":" + Quote(service.id) + ",\"page\":" + Quote(service.link) +
+             ",\"api\":" + Quote(service.api);
+    out += '}';
   }
   out += "],\"update\":{\"state\":" + Quote(update.state) + ",\"candidate\":";
   if (update.candidate_version.empty()) out += "null";

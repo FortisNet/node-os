@@ -193,10 +193,21 @@ why. `/node.json` says the same for tools:
 | `skipped` | Newer releases that were not taken, newest first, each with the reason |
 | `history` | The last few installs (`installed`), rollbacks (`rolled-back`) and refusals (`refused`), newest first |
 
-`/node.json` always answers 200 and is not a health report: a newer release
-or an unreachable store does not make a host unhealthy. While no node runs
-the page server serves it; a node serves it once it knows the file (see
-[development.md](development.md#the-contract-with-the-node)).
+`/node.json` answers 200 when the report is available. It records update
+state separately from health, so an available release or unreachable
+store does not make a host unhealthy. While no node runs
+the page server serves it. Current node releases serve the same file over
+HTTPS while running. See [the contract with the node](development.md#the-contract-with-the-node).
+
+### Rollback and database recovery
+
+Automatic rollback selects the previously verified binary and keeps the
+current database. This preserves writes acknowledged by the candidate.
+Before releasing a storage-format change, verify that the previous
+binary can open and read the candidate's writes during the rollback
+window. Use an explicit [database restore](backup.md) to replace the data
+after an operator decides which recovery point to use.
+[Wallet continuity and recovery plan](wallet-recovery-plan.md)
 
 ## By hand
 

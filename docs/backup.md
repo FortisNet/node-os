@@ -24,7 +24,10 @@ native-controller CONFIG restore FOLDER    # a folder from here or elsewhere
   database is put back.
 
 What a backup does not contain: secrets (the environment file, provider
-keys), the certificate account key, or certificates, which are issued again.
+keys), the certificate account key, certificates, or the key service's
+identity directory. Keep the key service's persistent volume to preserve
+the DID across restarts. Portable identity recovery is separate from
+a database restore. [Wallet continuity and recovery plan](wallet-recovery-plan.md)
 It is not encrypted and not signed. The manifest proves a backup is complete
 and undamaged; it does not prove who made it. Folders are readable by the
 administrator only, and guarding a backup that leaves the host is the

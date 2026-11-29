@@ -52,6 +52,7 @@ struct NodeService {
   std::string name, description;
   std::string link;  // the node's page about it, for while the node serves
   bool enabled = false;
+  std::string id{}, api{};
 };
 /** Display details for known service names. The node reports which exist and are enabled. */
 struct NodeServiceDetails {

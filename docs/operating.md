@@ -102,22 +102,24 @@ writes five finished files, every few seconds and whenever something changes:
   [assets/page-shell.html](../assets/page-shell.html) is the design; the
   build compiles it into the orchestrator.
 - **Nothing private.** No paths, keys, setting values, device identifiers or
-  provider answers. The node's DID and machine ID are shown because they are
-  public by design: every signature the node makes carries them.
-- **200 or 503.** `/health` and `/health.json` answer 200 only when every
-  check is healthy and the node serves, and 503 when the report is more than
-  a minute old. `/node.json` always answers 200: a newer release, or a
-  release store that does not answer, does not make a host unhealthy.
+  provider answers. The DID and machine ID come from the key service's
+  public identity report.
+- **Health status.** `/health` and `/health.json` answer 200 for a fresh,
+  healthy report and 503 for an unhealthy, missing, or stale report.
+  See `kHealthFreshMs` in [pages.h](../orchestrator/pages.h) for the host
+  page server's limit. `/node.json` returns 200 when the report exists.
+  An available update or unreachable release store does not by itself
+  make a host unhealthy.
 - **Who serves them.** While no node runs (nothing installed yet, an update
   or a restart in progress, stopped), the page server does, on the public
   HTTP port, from its own container with no network. It serves exactly `/`,
   `/health`, `/health.json`, `/node.json` and certificate challenges, and
   answers anything else with a short notice.
 
-While the node runs, it serves these same files at `/`, `/health` and
-`/health.json`, over HTTPS. `/node.json` is new: a node release serves it
-once it knows the file, and until then it is answered only while no node
-runs.
+While a current node release runs, it serves the host's reports over
+HTTPS at `/`, `/health`, `/health.json`, and `/node.json`. Legacy
+releases may omit `/node.json` while serving. The host page server
+continues to serve that report while the node is stopped.
 
 ## Node service controls
 
@@ -156,9 +158,13 @@ replacement container, pass your chosen service settings at first boot.
 
 The node serves its own list at `/node-services.json`. Node OS reads it
 and publishes the same `services` list in `/node.json`, on the first page,
-and in console screen **2**. The page shows **Service report unavailable**
-when the running node cannot supply the list. Current releases return 404
-for disabled service routes. Core routes such as `/healthz` stay available.
+and in console screen **2**. When the report includes service IDs and
+paths, the dashboard links to the node's page for each service, such as
+`/ai`. Its API index, such as `/api/v1/ai`, shows whether the service is
+enabled and which operations are registered. For disabled services, the
+page and API index stay available and operations return 404. Core routes
+such as `/healthz` stay available. The dashboard shows **Service report
+unavailable** when the running node cannot supply the list.
 
 ## Updates of the node
 

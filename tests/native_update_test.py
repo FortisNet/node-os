@@ -103,7 +103,8 @@ def answer(path):
  if preflight:return 200,'{"ok":true}'
  if path=='/node-services.json':
   return 200,json.dumps({'services':[{'name':'Network catalog','enabled':env.get('FORTIS_NATIVE_NETWORK_CATALOG')!='0'},
-                                    {'name':'Price discovery','enabled':True}]})
+                                    {'name':'Price discovery','enabled':True,'id':'prices',
+                                     'page':'/prices','api':'/api/v1/prices'}]})
  if path=='/errorsz':
   records=[]
   if selected=='releases/two' and (p/'incident-kind').exists():
@@ -760,7 +761,10 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertNotIn('http-equiv="refresh"', page)
         self.assertIn('href="https://blockchain.fortisnet.io/"', page)
         self.assertEqual(json.loads(self.published('node.json'))['services'], [
-            {'name': 'Network catalog', 'enabled': True}, {'name': 'Price discovery', 'enabled': True}])
+            {'name': 'Network catalog', 'enabled': True},
+            {'name': 'Price discovery', 'enabled': True, 'id': 'prices',
+             'page': '/prices', 'api': '/api/v1/prices'}])
+        self.assertIn('<a class="service" href="/prices">', page)
         self.assertIn('<a class="service" href="/networks"><span class="dot ok" aria-hidden="true"></span>'
                       '<div><strong>Network catalog</strong>', page)
         # /health as a page sends the browser to the first page; the report itself is /health.json.

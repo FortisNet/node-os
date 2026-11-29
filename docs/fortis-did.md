@@ -1,11 +1,10 @@
 # Fortis DID: the node's post-quantum identity, kept by the host
 
-Every FortisNet node has an identity: a name that other nodes can check
-without asking anybody, and secret keys that prove "this message really comes
-from that node". This document describes how Node OS creates that identity,
-keeps its secret keys away from the node program that uses them, lets the node
-sign with them very quickly anyway, and lets an administrator move them to
-another machine safely.
+Node OS creates a persistent DID and displays its public identity. The
+key service implements local signing and a signing log. The node signing
+connection, network proofs and portable encrypted identity recovery are
+planned. This document describes the design and implementation. Consult
+[the status table](#19-status) before relying on a capability in a release.
 
 It is written for a reader who has finished a first programming course. Every
 idea is explained before it is used. The second half goes down to the bytes on

@@ -10,10 +10,10 @@ The operating system for FortisNet nodes: a minimal Alpine-based image with
 an orchestrator that installs, updates and recovers the node. Also available
 as a container image.
 
-Create a server from the image and it becomes a working FortisNet node by
-itself. It finds its address, obtains an HTTPS certificate from Let's
-Encrypt, installs the node and shows a status page. Nobody logs in, and
-nothing is typed.
+On first boot, the image configures the host, obtains a certificate
+when the configured authority can reach it, and verifies and starts the
+bundled node. The status page shows progress. The
+[first-boot guide](docs/first-boot.md) covers public deployment and local testing.
 
 [![Build](https://github.com/FortisNet/node-os/actions/workflows/build.yml/badge.svg)](https://github.com/FortisNet/node-os/actions/workflows/build.yml)
 [![CodeQL](https://github.com/FortisNet/node-os/actions/workflows/codeql.yml/badge.svg)](https://github.com/FortisNet/node-os/actions/workflows/codeql.yml)
@@ -22,9 +22,9 @@ nothing is typed.
 
 ![The health page of a running node: every check is healthy](docs/health-page.jpg)
 
-> **Status: early.** The images work end to end and are tested, but this is
-> a 0.x release and the node inside runs in development mode. Expect
-> changes. See [What is not done yet](#what-is-not-done-yet).
+> **Status: development.** The current focus is a host that an operator
+> can install, update, and recover while serving FortisWallet. See
+> [release and deployment status](#release-and-deployment-status).
 
 ## What you get
 
@@ -63,9 +63,8 @@ can also [build them yourself](#building).
    DigitalOcean: **Images**, **Custom Images**, **Upload**; for the
    distribution choose the generic entry ("Unknown" or "Other").
 2. Create a virtual machine from it, with your SSH key.
-3. Open `http://ADDRESS/`. The page says what the host is waiting for. After
-   a minute or two `https://ADDRESS/` answers with a trusted certificate and
-   the node behind it.
+3. Open `http://ADDRESS/` to see first-boot progress. When the certificate
+   and node are ready, open `https://ADDRESS/`.
 
 ### On a server with Docker
 
@@ -117,32 +116,36 @@ does it.
 
 ## How it is kept safe
 
-- **Only signed releases run.** A host accepts a node release only when it
-  is signed by the key built into its image. The store that releases are
-  downloaded from is not trusted.
-- **An update that fails is undone.** A new release is verified, tried and
-  watched before it replaces the running one. The database is backed up
-  first, and the previous release is started again if the new one does not
-  hold.
-- **The container is not privileged.** A container image asks Docker for
-  three named rights, not for `--privileged`: it cannot reach the server's
-  disks or devices, load kernel modules or set the clock.
+- **Signed releases.** The host verifies release signatures using its
+  configured trust keys before running a release. A downloaded artifact
+  gets the same verification as a local artifact.
+- **Update recovery.** Node OS trials a verified release, backs up the
+  database before activation, and observes the candidate. Automatic
+  rollback selects the previous executable and keeps the database that
+  contains acknowledged writes. An operator can restore a database
+  backup as a separate action. [Release operations](docs/releases.md)
+- **Docker host boundary.** The outer container uses elevated Linux
+  capabilities and an AppArmor override for the nested runtime. Review
+  the exact flags and their purpose in the
+  [container packaging guide](image/README.md#the-container-packaging).
+  A dedicated VM gives the node host its own kernel boundary.
 - **The node has no privileges.** It runs in its own container as an
   ordinary user, with no capabilities, a read-only filesystem, memory and
   process limits and a system call filter. The orchestrator owns the public
   ports and hands them over already open.
-- **Whatever talks to the network has no privileges either.** Certificate
-  requests and downloads run as their own users; the administrator's side
-  checks everything they bring back.
+- **Separate network helpers.** Certificate requests and downloads run
+  under separate users. The orchestrator verifies the results before
+  applying them.
 - **Small enough to read.** The orchestrator runs the container runtime
   `crun` and the local identity service `fortis-keyd`. Updates run without
   a shell, `curl` or a package manager. There is no container daemon or remote
   management agent.
 - **Hardened builds.** Static, position-independent programs; every source
   file's compiler flags are audited before a release is accepted.
-- **Checked before it is published.** Every change is built with two
-  compilers, tested under sanitizers, fuzzed, analysed by four tools and
-  tried end to end on both processor families.
+- **Checked before publication.** The release workflow runs the build,
+  analysis, sanitizer and fuzz gates, and tests the container images over
+  HTTPS. The [workflow](.github/workflows/build.yml) and
+  [verification guide](docs/development.md) list the current checks.
 - **You can check what you download.** Checksums, signed build provenance, a
   cosign signature and a list of the software inside come with every image,
   and the images are scanned for known vulnerabilities every week.
@@ -151,87 +154,31 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Fortis DID
 
-Each node has a **post-quantum identity**: a DID (`did:fortis:pq2:...`) that
-anyone can check without asking a registry, and three kinds of signing key,
-**ML-DSA-87** (FIPS 204), **SQIsign-V** and **secp256k1** for chain accounts
-(EVM and XRPL). The host shows the DID on its first page, and in
-`/health.json` and `/node.json`.
+Node OS starts and supervises `fortis-keyd`. The key service creates the
+host's `did:fortis:pq2:…` identity on first boot and persists it in the key
+state directory. Restarting with the same volume preserves the DID. The
+host reports it on the dashboard, in `/health.json`, and in `/node.json`
+once the key service has published the public identity.
 
-The node program uses these keys, but it never holds them. They belong to
-**`fortis-keyd`**, a small key service that Node OS runs as its own user,
-next to the orchestrator:
+The key service owns the secret keys and implements a local signing
+protocol and log. The current node serves the dashboard that displays the host's identity. Passing
+a signing connection through `FORTIS_KEYS_FD`, binding the DID to a
+network endpoint, and exporting an encrypted identity for recovery are
+planned.
 
-- **Created on the first start.** A new machine makes its complete identity
-  by itself. Nobody types anything. A lost identity file is never silently
-  replaced by a new DID.
-- **The node can sign, but not read a key.** The orchestrator hands the node
-  one end of a Unix socket (`FORTIS_KEYS_FD`). Through it the node asks for
-  public keys and signatures, with one function for each algorithm in a small
-  C++23 client library, and verifies signatures by itself.
-- **It cannot sign just anything.** Every signature carries a label that says
-  what it is for, so a node that has been taken over cannot make an Ethereum
-  transaction, a hello or a DID update out of it.
-- **Misuse leaves evidence.** Every signature carries the key service's own
-  stamp (machine, signature number, time) and is written to a signing log
-  before it is made. Other nodes can check a signature against that log,
-  starting from nothing but the DID, and two signatures with one number prove
-  that a machine's keys are in two places.
-- **Fast.** Asking the key service costs microseconds; the signatures
-  themselves take from a fraction of a millisecond to about 170 ms (SQIsign).
-  Signatures run in parallel on every core.
-- **Copied only on purpose (planned).** An administrator will be able to
-  copy an identity to another machine over SSH, encrypted to a one-time key
-  of that machine and to a passphrase. Several machines may then sign as the
-  same DID at once; each has its own machine key, so the administrator and
-  peers can tell them apart.
-- **Short-lived runtime keys (planned).** The node will sign with runtime
-  keys whose certificates last one day (one constant,
-  `kRuntimeCertificateLifetime`) and are renewed automatically.
-
-### Signing from the node
-
-The node never opens a key. It asks the key service, through the connection
-it was given:
-
-```cpp
-#include "key_client.h"   // from keys/client/, which the node copies
-using namespace fortis::keys;
-
-Client keys = Client::FromEnvironment();          // the connection in FORTIS_KEYS_FD
-const std::string text = "block 1042 received";
-const View message(reinterpret_cast<const uint8_t*>(text.data()), text.size());
-
-StampedSignature s = keys.Sign(Algorithm::SqiSignV, "gossip", message);  // label: what it is for
-Bytes to_send = EncodeStamped(s);                 // the stamp, then the signature
-
-// Any peer, with the node's public key and no key service:
-bool ok = Verify(Algorithm::SqiSignV, keys.PublicKey(Algorithm::SqiSignV), "gossip", message, to_send);
-```
-
-- **One function for every algorithm.** `Algorithm::MlDsa87`,
-  `Algorithm::SqiSignV` or `Algorithm::Secp256k1`, with any label.
-- **One channel per signing thread.** Each thread that signs takes its own
-  with `keys.OpenChannel()`, so signatures run in parallel on every core.
-- **Errors throw.** A refusal or a broken connection throws
-  `std::runtime_error`; nothing is retried.
-- **Public data for peers.** `Manifest()`, `MachineStatement()`,
-  `Checkpoint()` and `LogEntries()` return what peers need to check the
-  node's signatures against its signing log.
-
-The whole list, step by step, is
-[section 12 of the document](docs/fortis-did.md#12-using-it-from-the-node-in-c).
-
-The design, why each method was chosen, the protocol byte by byte, C++
-examples and what is done so far are in
-[docs/fortis-did.md](docs/fortis-did.md). Images built from this checkout
-start and supervise the key service. Passing a signing connection to
-compatible node releases is planned.
+See the [identity implementation status](docs/fortis-did.md#19-status)
+for what ships and what is planned. The
+[signing client design](docs/fortis-did.md#12-using-it-from-the-node-in-c)
+covers the API. [Key policy](keys/key_policy.h) holds the lifetime and
+renewal constants for the planned runtime certificates.
 
 ## Built in public
 
-"Built in public" means two things. Every file you can download was made by
-GitHub's computers from the source in this repository, not on somebody's
-laptop. And you do not have to believe that: you can check it yourself.
+The image pipeline builds Node OS from this repository and publishes
+verifiable provenance. The image includes a prebuilt, separately signed
+node release selected by [image/node-release.conf](image/node-release.conf).
+The signature and pinned digest identify the node that went into the
+image. See [release provenance](docs/releasing.md).
 
 ### Three ideas you need
 
@@ -265,8 +212,8 @@ flowchart TD
    source file was compiled with the hardening options.
 4. **The images are assembled.** The exact version of every Alpine package
    is written down in the repository
-   ([image/packages.x86_64.lock](image/packages.x86_64.lock)), so the same
-   commit always gives the same system. The node release that goes inside
+   (for example, [image/packages.x86_64.lock](image/packages.x86_64.lock)).
+   The node release that goes inside
    is named by its hash in [image/node-release.conf](image/node-release.conf)
    and its signature is checked before it is used.
 5. **The images are tried for real.** Each container image is started on a
@@ -402,7 +349,8 @@ The current node enables all eight services by default. Use
 `fortis service on ai` to turn AI back on, or `fortis help` to see all
 service IDs. The node reports its service state through `/node-services.json`.
 Node OS publishes that state in `/node.json`, on the first page, and on
-console screen **2**. [Service controls](docs/operating.md#node-service-controls)
+console screen **2**. Current nodes also report their service page and API
+paths. The dashboard links to the node's own pages. [Service controls](docs/operating.md#node-service-controls)
 
 Commit updates require a signed build for the selected SHA. The release
 store provides indexed builds, and
@@ -440,10 +388,13 @@ that there are exactly these two is provisional and expected to change.
 | [docs/operating.md](docs/operating.md) | Host access, service controls, logs, identity, and status reports |
 | [docs/releases.md](docs/releases.md) | Publishing node releases, how hosts fetch them, automatic updates and their settings, and which releases a host can run |
 | [docs/backup.md](docs/backup.md) | Backup and restore |
+| [docs/wallet-recovery-plan.md](docs/wallet-recovery-plan.md) | Proposed wallet failover, sync recovery and host restore |
+| [Node and Node OS backlog](https://github.com/FortisNet/node/blob/main/TODO.md) | Deferred network, release and platform work |
 | [docs/fortis-did.md](docs/fortis-did.md) | The node's post-quantum identity and the key service that keeps its keys from the node |
 | [image/README.md](image/README.md) | Exactly what is in the images, and why |
 | [docs/development.md](docs/development.md) | Layout of the code, the gate, release builds and the rules the design keeps |
 | [docs/releasing.md](docs/releasing.md) | What the pipeline builds and publishes, how to check a download, and how a release is made |
+| [docs/release-signing.md](docs/release-signing.md) | How node releases are signed and pinned, and what to do when a release, the key or the secret is lost (for people and AI agents) |
 
 ## Building
 
@@ -502,36 +453,27 @@ The development image carries the node release from its published base.
 To test the service controls with a node built from your checkout, use
 the [manual Docker guide](https://github.com/FortisNet/node/blob/main/docs/manual-docker-test.md).
 
-## What is not done yet
+## Release and deployment status
 
-- **A public store for node updates, switched on in the images.** A host
-  that is given a release store updates its node by itself
-  ([docs/releases.md](docs/releases.md)), but the images name no store yet:
-  out of the box a host runs the signed node release it carries until an
-  operator sets a store or installs another release.
-- **`/node.json` while the node runs.** The orchestrator writes it and the
-  page server serves it while no node runs; the node itself does not serve
-  it yet.
-- **The node program is not compiled in public yet.** Its source is in
-  [FortisNet/node](https://github.com/FortisNet/node) and everything else
-  is built in public ([Built in public](#built-in-public)); compiling the
-  node on GitHub is next.
-- **The disk image on a real cloud.** See
-  [Where it has been tried](#where-it-has-been-tried).
-- **Updating the system itself.** The node is updated by the orchestrator.
-  The orchestrator and the Alpine base are not: today that means a new
-  image.
-- **Production mode for the node.** The image starts the node in development
-  mode.
-- **HTTPS before the node is up.** The status page is served over plain HTTP
-  until the certificate is issued and the node runs.
-- **Containers still get `SYS_ADMIN`.** It is far less than `--privileged`,
-  but it is the broadest single right Linux has. Starting the node without
-  it needs user namespaces, which is not done.
-- **No bootable image for ARM machines.** On an ARM server, use the
-  container image with Docker. The disk image that a cloud can boot
-  directly exists for x86-64 (Intel and AMD) only.
-- **The sandbox manager** in [sandbox/](sandbox) is not part of the images.
+The image carries a signed node. It follows a release store when one is
+configured. See the [update settings](docs/releases.md#settings) and
+use `/node.json` to check the selected release, update policy, and
+services reported by the running node. Current node releases serve that
+report over HTTPS. The host page server serves it while the node is down.
+
+Use the [first-boot guide](docs/first-boot.md) for public certificate
+requirements and local testing. The startup profile and its defaults come
+from [first_boot.cpp](orchestrator/first_boot.cpp). Controller limits and
+settings come from `Configure` in
+[native_update.cpp](orchestrator/native_update.cpp). Check the release's
+source and its deployed configuration for the values in use.
+
+The updater installs node releases. Replacing the Alpine base or the
+orchestrator currently requires a replacement host image. Plan volume
+retention and recovery before replacing an image. See
+[wallet continuity and recovery](docs/wallet-recovery-plan.md) for the
+next milestones and the [shared backlog](https://github.com/FortisNet/node/blob/main/TODO.md)
+for longer-term work.
 
 ## Contributing
 
