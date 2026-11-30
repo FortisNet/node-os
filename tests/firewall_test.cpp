@@ -1,6 +1,8 @@
 #include "firewall.h"
 #include "native_control_support.h"
 #include <cassert>
+#include <cstdio>
+#include <exception>
 #include <sys/socket.h>
 
 using fortis::host::FileDescriptor;
@@ -42,9 +44,7 @@ class AuditFixture {
   FileDescriptor reader_, writer_;
 };
 
-uint64_t Number(const Json& json, const char* key) {
-  return json.Unsigned(json.Field(json.Root(), key));
-}
+uint64_t Number(const Json& json, const char* key) { return json.Unsigned(json.Field(json.Root(), key)); }
 
 std::vector<uint32_t> Items(const Json& json, const char* key) {
   const auto field = json.Field(json.Root(), key);
@@ -148,8 +148,8 @@ void PublicReportSuppressesAndRoundsSources(const fs::path& directory) {
 
   const auto body = Read(directory / "firewall.json", 32768);
   const auto html = Read(directory / "firewall.html", 32768);
-  for (const auto privateValue : {"192.0.2.42", "192.0.2.13", "127.0.0.1", "::1",
-                                  "/api/v1/wallet", "/low-volume", "/loopback"}) {
+  for (const auto privateValue :
+       {"192.0.2.42", "192.0.2.13", "127.0.0.1", "::1", "/api/v1/wallet", "/low-volume", "/loopback"}) {
     assert(body.find(privateValue) == std::string::npos);
     assert(html.find(privateValue) == std::string::npos);
   }
@@ -215,7 +215,8 @@ void SenderCountersSurviveSocketReplacement(const fs::path& directory) {
   fixture.Publish(directory, kNow + 5000);
   const Json awaiting(Read(directory / "firewall.json", 32768));
   assert(awaiting.Is(awaiting.Field(awaiting.Root(), "nodeCountersAvailable"), fortis::codec::BoundedJsonType::kFalse));
-  assert(awaiting.Is(awaiting.Field(awaiting.Root(), "nodeCountersObservedAtMs"), fortis::codec::BoundedJsonType::kNull));
+  assert(
+      awaiting.Is(awaiting.Field(awaiting.Root(), "nodeCountersObservedAtMs"), fortis::codec::BoundedJsonType::kNull));
   fixture.Record(kNow + 6000, "@stats 1 2 3");
   fixture.Publish(directory, kNow + 10000);
   const Json next(Read(directory / "firewall.json", 32768));
@@ -227,7 +228,7 @@ void SenderCountersSurviveSocketReplacement(const fs::path& directory) {
 }
 }  // namespace
 
-int main() {
+int main() try {
   char path[] = "/tmp/fortis-firewall-test-XXXXXX";
   const char* directoryName = mkdtemp(path);
   assert(directoryName);
@@ -240,4 +241,7 @@ int main() {
   SourceCapacityDoesNotDropAggregateCounts(directory);
   SenderCountersSurviveSocketReplacement(directory);
   fs::remove_all(directory);
+} catch (const std::exception& error) {
+  std::fprintf(stderr, "firewall test failed: %s\n", error.what());
+  return 1;
 }

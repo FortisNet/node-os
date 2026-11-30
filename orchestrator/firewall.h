@@ -24,7 +24,7 @@ class FirewallAudit {
   void NewSender();
   void Drain(int descriptor, uint64_t now);
   std::optional<FirewallSnapshot> Snapshot(uint64_t now);
-  std::string PrivateReport(std::string_view address, uint64_t before, uint64_t now);
+  std::string PrivateReport(std::string_view input, uint64_t before, uint64_t now);
 
  private:
   struct Request {
@@ -51,7 +51,7 @@ class FirewallAudit {
 };
 
 void WriteFirewallSnapshot(const std::filesystem::path& directory, uint64_t now, std::string_view json,
-                           std::string_view html);
+                           std::string_view markup);
 
 // Sample only the host-owned counters. The snapshot excludes rule bodies and
 // source addresses and never requires Docker containers to manage host rules.

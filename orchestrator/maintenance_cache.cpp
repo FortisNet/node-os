@@ -48,7 +48,8 @@ bool MaintenanceCache::SamePublicRequest(std::string_view headers, std::string_v
     };
     if (is("host")) {
       if (authority.find(':') == std::string_view::npos && value.ends_with(":443")) value.remove_suffix(4);
-      if (host_seen || value.size() != authority.size() || strncasecmp(value.data(), authority.data(), value.size()))
+      if (host_seen || value.size() != authority.size() ||
+          strncasecmp(value.data(), authority.data(), value.size()) != 0)
         return false;
       host_seen = true;
     } else if (is("accept")) {
@@ -86,7 +87,7 @@ std::optional<MaintenanceCache::Hit> MaintenanceCache::Find(const std::optional<
 }
 
 MaintenanceCache::Outcome MaintenanceCache::Lookup(const Snapshot* snapshot, std::string_view headers,
-                                                    std::string_view authority, Clock::time_point now) {
+                                                   std::string_view authority, Clock::time_point now) {
   if (!SamePublicRequest(headers, authority)) return Outcome::kBypass;
   if (!snapshot || snapshot->authority != authority || now < snapshot->stored || Expired(*snapshot, now))
     return Outcome::kMiss;

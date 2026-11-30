@@ -71,8 +71,7 @@ struct CacheStatus {
   const char* mark;
 };
 CacheStatus MaintenanceStatus(const HostFacts& facts) {
-  if (!facts.maintenance_cache_enabled)
-    return {"OFF", "Maintenance caching is disabled.", "off", "&#8212;"};
+  if (!facts.maintenance_cache_enabled) return {"OFF", "Maintenance caching is disabled.", "off", "&#8212;"};
   if (!facts.cache_https_configured)
     return {"WAITING", "Maintenance caching requires HTTPS.", "wait", Mark(State::kWaiting)};
   if (!facts.cache_tls_ready)
@@ -82,17 +81,17 @@ CacheStatus MaintenanceStatus(const HostFacts& facts) {
   if (!facts.cache_next_capacity.connections && !facts.cache_active_capacity.connections)
     return {"WAITING", "There is too little free memory to start the maintenance responder.", "wait",
             Mark(State::kWaiting)};
-  return {"HEALTHY", "The host reports cache statistics and capacity. The responder starts when needed.",
-          "ok", Mark(State::kHealthy)};
+  return {"HEALTHY", "The host reports cache statistics and capacity. The responder starts when needed.", "ok",
+          Mark(State::kHealthy)};
 }
 std::string CacheActivity(const HostFacts& facts) {
   if (!facts.cache_stats_available)
     return "<dt>Cache requests</dt><dd>Unavailable</dd><dt>Cached response memory</dt><dd>Unavailable</dd>";
   return "<dt>Cache requests</dt><dd>" + std::to_string(facts.cache_hits + facts.cache_misses + facts.cache_bypasses) +
-         " · " + std::to_string(facts.cache_hits) + " hits · " + std::to_string(facts.cache_misses) +
-         " misses · " + std::to_string(facts.cache_bypasses) + " bypasses</dd><dt>Cached response memory</dt><dd>" +
-         std::to_string(facts.cache_body_bytes) + " bytes · " +
-         std::to_string(facts.cache_response_expirations) + " expired responses</dd>";
+         " · " + std::to_string(facts.cache_hits) + " hits · " + std::to_string(facts.cache_misses) + " misses · " +
+         std::to_string(facts.cache_bypasses) + " bypasses</dd><dt>Cached response memory</dt><dd>" +
+         std::to_string(facts.cache_body_bytes) + " bytes · " + std::to_string(facts.cache_response_expirations) +
+         " expired responses</dd>";
 }
 std::string NodeChecks(const HostFacts& facts) {
   std::string out = "<ul class=\"checks\">";
@@ -103,15 +102,15 @@ std::string NodeChecks(const HostFacts& facts) {
     if (check.name == "Running" && i + 1 < facts.node.size() && facts.node[i + 1].name == "Answering") {
       state = facts.node[++i].state;
       detail = state == State::kHealthy ? "The node is running and answers its health check."
-                                       : "The node is running, but its health check is not answering.";
+                                        : "The node is running, but its health check is not answering.";
     }
-    out += std::string("<li class=\"") + Class(state) + "\"><span class=\"check\" aria-hidden=\"true\">" +
-           Mark(state) + "</span><div><strong>" + Escape(check.name) + "</strong><p>" + Escape(detail) +
+    out += std::string("<li class=\"") + Class(state) + "\"><span class=\"check\" aria-hidden=\"true\">" + Mark(state) +
+           "</span><div><strong>" + Escape(check.name) + "</strong><p>" + Escape(detail) +
            "</p></div><span class=\"state\">" + Word(state) + "</span></li>";
   }
   const auto status = MaintenanceStatus(facts);
-  out += std::string("<li class=\"caching ") + status.style +
-         "\"><span class=\"check\" aria-hidden=\"true\">" + status.mark +
+  out += std::string("<li class=\"caching ") + status.style + "\"><span class=\"check\" aria-hidden=\"true\">" +
+         status.mark +
          "</span><div><strong><a href=\"/cache\">Caching</a></strong>"
          "<dl class=\"facts\"><dt>Maintenance cache</dt><dd>";
   out += facts.maintenance_cache_enabled ? "On" : "Off";
@@ -137,16 +136,16 @@ std::string FootFacts(const HostFacts& facts) {
   (void)sentence;
   const char* kind = Serving(facts) ? "ok" : facts.node_state == "stopped" ? "bad" : "wait";
   // The machine in three tags, then the attributes.
-  std::string out = "<ul class=\"tags\" aria-label=\"This machine\"><li>" + std::to_string(facts.processors) +
-                    (facts.processors == 1 ? " processor" : " processors") + "</li><li>" + Size(facts.memory_bytes) +
-                    " memory</li><li>" + Size(facts.disk_bytes) + " disk, " + Size(facts.disk_free_bytes) +
-                    " free</li><li>Max HTTPS connections (maintenance) " + std::to_string(facts.cache_connections_limit) +
-                    "</li></ul><dl class=\"foot-facts\"><dt>Status</dt><dd role=\"status\"><span class=\"dot " +
-                    kind + "\" aria-hidden=\"true\"></span>" + headline +
-                    (facts.waiting_for.empty() ? std::string() : "<small>" + Escape(facts.waiting_for) + "</small>") +
-                    "</dd><dt>Node OS</dt><dd>" + Escape(facts.orchestrator_version) +
-                    "</dd><dt>Node release</dt><dd>" +
-                    (facts.node_version.empty() ? std::string("None installed") : Escape(facts.node_version)) + "</dd>";
+  std::string out =
+      "<ul class=\"tags\" aria-label=\"This machine\"><li>" + std::to_string(facts.processors) +
+      (facts.processors == 1 ? " processor" : " processors") + "</li><li>" + Size(facts.memory_bytes) +
+      " memory</li><li>" + Size(facts.disk_bytes) + " disk, " + Size(facts.disk_free_bytes) +
+      " free</li><li>Max HTTPS connections (maintenance) " + std::to_string(facts.cache_connections_limit) +
+      "</li></ul><dl class=\"foot-facts\"><dt>Status</dt><dd role=\"status\"><span class=\"dot " + kind +
+      "\" aria-hidden=\"true\"></span>" + headline +
+      (facts.waiting_for.empty() ? std::string() : "<small>" + Escape(facts.waiting_for) + "</small>") +
+      "</dd><dt>Node OS</dt><dd>" + Escape(facts.orchestrator_version) + "</dd><dt>Node release</dt><dd>" +
+      (facts.node_version.empty() ? std::string("None installed") : Escape(facts.node_version)) + "</dd>";
   if (!facts.domain.empty()) out += "<dt>Name</dt><dd>" + Escape(facts.domain) + "</dd>";
   if (!facts.address.empty()) out += "<dt>Address</dt><dd>" + Escape(facts.address) + "</dd>";
   out += "<dt>Maintenance HTTPS budget</dt><dd>";
@@ -159,9 +158,10 @@ std::string FootFacts(const HostFacts& facts) {
   if (facts.cache_active_capacity.connections)
     out += " · active limit " + Size(facts.cache_active_capacity.budget_bytes());
   out += "</dd><dt>Memory in use</dt><dd>";
-  out += facts.memory_used_bytes ? Size(*facts.memory_used_bytes) +
-                                      (facts.memory_scope == "node-os-container" ? " · Node OS container" : " · machine")
-                                 : "Unavailable";
+  out += facts.memory_used_bytes
+             ? Size(*facts.memory_used_bytes) +
+                   (facts.memory_scope == "node-os-container" ? " · Node OS container" : " · machine")
+             : "Unavailable";
   out += "</dd>";
   out += "<dt>Running since</dt><dd>" +
          (facts.node_since_ms ? Escape(Date(facts.node_since_ms)) : std::string("Not running")) + "</dd></dl>";
@@ -392,8 +392,7 @@ std::string RenderNodeJson(const HostFacts& facts) {
          ",\"address\":" + (facts.address.empty() ? "null" : Quote(facts.address)) +
          ",\"name\":" + (facts.domain.empty() ? "null" : Quote(facts.domain)) +
          "},\"machine\":{\"processors\":" + std::to_string(facts.processors) +
-         ",\"memoryBytes\":" + std::to_string(facts.memory_bytes) +
-         ",\"memoryUsedBytes\":" +
+         ",\"memoryBytes\":" + std::to_string(facts.memory_bytes) + ",\"memoryUsedBytes\":" +
          (facts.memory_used_bytes ? std::to_string(*facts.memory_used_bytes) : std::string("null")) +
          ",\"memoryUsedScope\":" + (facts.memory_scope.empty() ? "null" : Quote(facts.memory_scope)) +
          ",\"diskBytes\":" + std::to_string(facts.disk_bytes) +
@@ -404,8 +403,7 @@ std::string RenderNodeJson(const HostFacts& facts) {
     if (out.back() != '[') out += ',';
     out += "{\"name\":" + Quote(service.name) + ",\"enabled\":" + (service.enabled ? "true" : "false");
     if (!service.id.empty())
-      out += ",\"id\":" + Quote(service.id) + ",\"page\":" + Quote(service.link) +
-             ",\"api\":" + Quote(service.api);
+      out += ",\"id\":" + Quote(service.id) + ",\"page\":" + Quote(service.link) + ",\"api\":" + Quote(service.api);
     out += '}';
   }
   out += "],\"update\":{\"state\":" + Quote(update.state) + ",\"candidate\":";
@@ -483,15 +481,19 @@ static std::string RenderCachePage(const HostFacts& facts) {
                         : std::string("Unavailable")) +
       "</dd><dt>Active responder</dt><dd>" +
       (active.connections ? std::to_string(active.connections) + " connection limit · " + Size(active.budget_bytes())
-                          : facts.cache_stats_available ? std::string("Idle") : std::string("Unavailable")) +
+       : facts.cache_stats_available ? std::string("Idle")
+                                     : std::string("Unavailable")) +
       "</dd></dl><p class=\"note\">The responder can use up to half of available memory. Its connection limit may "
       "be lower than the configured ceiling.</p>";
-  const std::string activity = "<dl class=\"facts\">" + CacheActivity(facts) + "</dl><p class=\"note\">"
+  const std::string activity =
+      "<dl class=\"facts\">" + CacheActivity(facts) +
+      "</dl><p class=\"note\">"
       "Counters cover requests handled during maintenance. A hit serves a fresh copy. A miss means an eligible "
       "request had no fresh copy. A bypass is an ineligible request. Cached response memory counts the response "
-      "body copies.</p><p class=\"note\">Reported " + Date(facts.generated_ms) +
-      " · <a href=\"/cache\">Refresh</a> · <a href=\"/node.json\">View JSON report</a></p>";
-  const std::string summary = std::string("<p class=\"note\">") + status.detail +
+      "body copies.</p><p class=\"note\">Reported " +
+      Date(facts.generated_ms) + " · <a href=\"/cache\">Refresh</a> · <a href=\"/node.json\">View JSON report</a></p>";
+  const std::string summary =
+      std::string("<p class=\"note\">") + status.detail +
       "</p><p class=\"note\">During an update or rollback, Node OS can briefly reply with a fresh copy of "
       "<code>GET /node-features.json</code>. Signed-in requests and writes need the running node. "
       "Once a copy expires it cannot be served.</p><p class=\"note\"><a href=\"/\">Back to the node</a></p>";

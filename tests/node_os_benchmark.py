@@ -13,7 +13,6 @@ import ssl
 import statistics
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from urllib.request import build_opener, HTTPSHandler, ProxyHandler

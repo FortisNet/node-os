@@ -1542,7 +1542,9 @@ FORTIS_NATIVE_RELEASE_STORE=
             finally:
                 self.config.write_text(original)
 
-        for store in ('github:FortisNet/node-os', 'github:a/b.c_d-e', 'flat:https://example.org/downloads',
+        self.assertEqual(configured('github:FortisNet/node-os').returncode, 0)
+        self.assertEqual(self.node_report()['host']['store'], 'github:FortisNet/node')
+        for store in ('github:FortisNet/node', 'github:a/b.c_d-e', 'flat:https://example.org/downloads',
                       'https://example.org/store'):
             with self.subTest(accepted=store):
                 self.assertEqual(configured(store).returncode, 0)
@@ -1675,9 +1677,9 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.run_action('tick')
         self.assertEqual(self.selected(), 'releases/two')
 
-    def test_flat_store_layout_and_versions_with_a_node_prefix(self):
+    def test_flat_store_uses_exact_version_as_release_tag(self):
         self.release_store(automatic=True, layout='flat')
-        self.assertEqual(sorted(path.name for path in self.store_folder.iterdir()), ['node-channel-stable', 'node-one'])
+        self.assertEqual(sorted(path.name for path in self.store_folder.iterdir()), ['node-channel-stable', 'one'])
         self.run_action('update', self.release)
         self.publish(self.package('node-9ed7c09016ee'))
         self.assertTrue((self.store_folder / f'node-9ed7c09016ee/fortis-node-{ARCHITECTURE}.manifest.sig').is_file())
@@ -1697,7 +1699,7 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertIn('1.2.3', listing)
         self.assertNotIn('edge-only', listing)
         self.run_action('fetch', '1.2.3')
-        self.assertIn((f'/node-1.2.3/fortis-node-{ARCHITECTURE}', 'bytes=0-255'), self.store.requests)
+        self.assertIn((f'/1.2.3/fortis-node-{ARCHITECTURE}', 'bytes=0-255'), self.store.requests)
         self.run_action('update', '1.2.3')
         self.assertEqual(self.selected(), 'releases/1.2.3')
 

@@ -23,11 +23,11 @@ With `--layout flat`, for GitHub releases, where each folder is one release
 
     STORE/node-channel-CHANNEL/index-ARCH
     STORE/node-channel-CHANNEL/index-ARCH.sig
-    STORE/node-V/fortis-node-ARCH
-    STORE/node-V/fortis-node-ARCH.manifest
-    STORE/node-V/fortis-node-ARCH.manifest.sig
+    STORE/VERSION/fortis-node-ARCH
+    STORE/VERSION/fortis-node-ARCH.manifest
+    STORE/VERSION/fortis-node-ARCH.manifest.sig
 
-V is the version without a leading `node-`. ARCH is the processor
+VERSION is the exact version in the signed manifest. ARCH is the processor
 architecture the release was built for, taken from its manifest: `x86_64` or
 `aarch64`. Each has its own list, and a host reads only its own, so publish
 a version once per architecture.
@@ -71,11 +71,6 @@ def read_index(path: Path):
     return int(lines[1].split('=', 1)[1]), [entry + ['1'] if len(entry) == 4 else entry for entry in entries]
 
 
-def flat_name(version: str) -> str:
-    """The folder of a version in the flat layout: `node-` and the version without that prefix."""
-    return 'node-' + version.removeprefix('node-')
-
-
 def publish(store: Path, release: Path, key: Path, now_ms=None, *, channel='stable', expires_days=30,
             layout='tree', index_format=2) -> int:
     """Publish `release` into `store`; returns the new list sequence."""
@@ -108,7 +103,7 @@ def publish(store: Path, release: Path, key: Path, now_ms=None, *, channel='stab
         names = {name: name for name in FILES}
     else:
         folder = store / f'node-channel-{channel}'
-        target, index = store / flat_name(version), folder / f'index-{architecture}'
+        target, index = store / version, folder / f'index-{architecture}'
         names = {'fortis-node': f'fortis-node-{architecture}', 'manifest': f'fortis-node-{architecture}.manifest',
                  'manifest.sig': f'fortis-node-{architecture}.manifest.sig'}
     folder.mkdir(parents=True, exist_ok=True)

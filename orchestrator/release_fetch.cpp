@@ -123,10 +123,7 @@ std::string IndexAddress(const StoreSettings& store) {
  * "manifest.sig" or "fortis-node". */
 std::string ReleaseFileAddress(const StoreSettings& store, const std::string& version, std::string_view name) {
   if (store.layout == StoreLayout::kTree) return store.base_url + "/releases/" + version + "/" + std::string(name);
-  constexpr std::string_view prefix = "node-";
-  const auto bare = std::string_view(version).substr(version.starts_with(prefix) ? prefix.size() : 0);
-  Require(!bare.empty(), "invalid release request");
-  auto address = store.base_url + "/node-" + std::string(bare) + "/fortis-node-" + std::string(kArchitecture);
+  auto address = store.base_url + "/" + version + "/fortis-node-" + std::string(kArchitecture);
   if (name != "fortis-node") address += "." + std::string(name);
   return address;
 }

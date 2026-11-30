@@ -28,8 +28,7 @@ std::string Address(std::string_view input) {
   unsigned char bytes[16]{};
   char result[INET6_ADDRSTRLEN]{};
   for (const int family : {AF_INET, AF_INET6})
-    if (inet_pton(family, source, bytes) == 1 && inet_ntop(family, bytes, result, sizeof(result)))
-      return result;
+    if (inet_pton(family, source, bytes) == 1 && inet_ntop(family, bytes, result, sizeof(result))) return result;
   return {};
 }
 
@@ -45,8 +44,9 @@ bool Route(std::string_view input) {
 std::string Tag(const unsigned char* key, std::string_view address) {
   unsigned char digest[32]{};
   const auto* sha = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  Require(sha && mbedtls_md_hmac(sha, key, 32, reinterpret_cast<const unsigned char*>(address.data()),
-                                 address.size(), digest) == 0, "firewall source hashing unavailable");
+  Require(sha && mbedtls_md_hmac(sha, key, 32, reinterpret_cast<const unsigned char*>(address.data()), address.size(),
+                                 digest) == 0,
+          "firewall source hashing unavailable");
   constexpr char digits[] = "0123456789abcdef";
   std::string result;
   for (size_t i = 0; i < 12; ++i) {
@@ -131,12 +131,16 @@ KernelCounts ReadKernel(const fs::path& path) {
   codec::BoundedJsonError error{};
   codec::BoundedJsonToken tokens[48];
   if (!document.Parse(reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), tokens, std::size(tokens),
-                      &error)) return {};
+                      &error))
+    return {};
   const auto root = document.root();
   const auto* available = document.token(document.FindObjectValue(root, "available"));
-  return {Number(document, root, "observedAtMs"), Number(document, root, "newConnectionAttempts"),
-          Number(document, root, "sourceOverThreshold"), Number(document, root, "globalOverThreshold"),
-          Number(document, root, "droppedConnections"), available && available->type == codec::BoundedJsonType::kTrue,
+  return {Number(document, root, "observedAtMs"),
+          Number(document, root, "newConnectionAttempts"),
+          Number(document, root, "sourceOverThreshold"),
+          Number(document, root, "globalOverThreshold"),
+          Number(document, root, "droppedConnections"),
+          available && available->type == codec::BoundedJsonType::kTrue,
           document.StringEquals(document.FindObjectValue(root, "mode"), "enforce")};
 }
 
@@ -171,8 +175,10 @@ void PublishKernelFirewall(const fs::path& directory, bool host_firewall, uint64
   const auto previous = ReadKernel(path);
   if (previous.observed_ms && now >= previous.observed_ms && now - previous.observed_ms < 15000) return;
   const auto unavailable = [&](const char* reason) {
-    AtomicFile(path, "{\"schemaVersion\":1,\"observedAtMs\":" + std::to_string(now) +
-                     ",\"available\":false,\"reason\":" + Quote(reason) + "}\n", 0644, false);
+    AtomicFile(path,
+               "{\"schemaVersion\":1,\"observedAtMs\":" + std::to_string(now) +
+                   ",\"available\":false,\"reason\":" + Quote(reason) + "}\n",
+               0644, false);
   };
   if (!host_firewall) return unavailable("docker_host_managed");
   const auto result = Command({"/usr/sbin/nft", "-j", "list", "counters", "table", "inet", "fortis"}, 2, 128 * 1024);
@@ -192,19 +198,20 @@ void PublishKernelFirewall(const fs::path& directory, bool host_firewall, uint64
     size_t length = 0;
     if (!document.DecodeString(name, value, sizeof(value), &length)) continue;
     const std::string_view key(value, length);
-    if (key == "web_new" || key == "web_source_over" || key == "web_global_over" ||
-        key == "web_dropped" || key == "web_mode_enforce")
+    if (key == "web_new" || key == "web_source_over" || key == "web_global_over" || key == "web_dropped" ||
+        key == "web_mode_enforce")
       counts[std::string(key)] = Number(document, counter, "packets");
   }
   if (!counts.contains("web_new") || !counts.contains("web_source_over") || !counts.contains("web_global_over"))
     return unavailable("firewall_policy_unavailable");
   const auto mode = counts.contains("web_mode_enforce") ? "enforce" : "observe";
-  AtomicFile(path, "{\"schemaVersion\":1,\"observedAtMs\":" + std::to_string(now) +
-                   ",\"available\":true,\"mode\":" + Quote(mode) +
-                   ",\"newConnectionAttempts\":" + std::to_string(counts["web_new"]) +
-                   ",\"sourceOverThreshold\":" + std::to_string(counts["web_source_over"]) +
-                   ",\"globalOverThreshold\":" + std::to_string(counts["web_global_over"]) +
-                   ",\"droppedConnections\":" + std::to_string(counts["web_dropped"]) + "}\n", 0644, false);
+  AtomicFile(path,
+             "{\"schemaVersion\":1,\"observedAtMs\":" + std::to_string(now) + ",\"available\":true,\"mode\":" +
+                 Quote(mode) + ",\"newConnectionAttempts\":" + std::to_string(counts["web_new"]) +
+                 ",\"sourceOverThreshold\":" + std::to_string(counts["web_source_over"]) +
+                 ",\"globalOverThreshold\":" + std::to_string(counts["web_global_over"]) +
+                 ",\"droppedConnections\":" + std::to_string(counts["web_dropped"]) + "}\n",
+             0644, false);
 }
 
 void FirewallAudit::AdvanceWindow(uint64_t now) {
@@ -244,7 +251,7 @@ void FirewallAudit::Drain(int descriptor, uint64_t now) {
   Prune(now);
   AdvanceWindow(now);
   constexpr size_t kBatch = 16;
-  char buffers[kBatch][256];
+  char buffers[kBatch][256]{};
   iovec vectors[kBatch]{};
   mmsghdr messages[kBatch]{};
   for (size_t i = 0; i < kBatch; ++i) {
@@ -279,10 +286,10 @@ void FirewallAudit::Record(std::string_view message, uint64_t now) {
   }
   auto address = Address(peer);
   unsigned code = 0;
-  if (!fields.Next().empty() || address.empty() || !Route(route) || !Decimal(status, code) ||
-      code < 100 || code > 599 ||
-      (method != "GET" && method != "HEAD" && method != "POST" && method != "PUT" &&
-       method != "PATCH" && method != "DELETE" && method != "OPTIONS" && method != "UNKNOWN")) {
+  if (!fields.Next().empty() || address.empty() || !Route(route) || !Decimal(status, code) || code < 100 ||
+      code > 599 ||
+      (method != "GET" && method != "HEAD" && method != "POST" && method != "PUT" && method != "PATCH" &&
+       method != "DELETE" && method != "OPTIONS" && method != "UNKNOWN")) {
     ++rejected_;
     return;
   }
@@ -312,21 +319,20 @@ std::optional<FirewallSnapshot> FirewallAudit::Snapshot(uint64_t now) {
     key_epoch_ = epoch;
   }
   const auto observed = std::to_string(now), window = std::to_string(epoch * kWindowMs);
-  std::string json = "{\"schemaVersion\":1,\"observedAtMs\":" + observed + ",\"windowStartMs\":" + window +
-                     ",\"requestsObserved\":" + std::to_string(observed_) + ",\"http429Or503\":" +
-                     std::to_string(refused_) + ",\"historyEvictionsSinceKeeperStart\":" +
-                     std::to_string(evicted_) +
-                     ",\"sourceEventsUnattributed\":" + std::to_string(untracked_) +
-                     ",\"nodeCountersAvailable\":" + (sender_reported_ ? "true" : "false") +
-                     ",\"nodeCountersObservedAtMs\":" +
-                     (sender_reported_ ? std::to_string(sender_observed_ms_) : "null") +
-                     ",\"auditDropsSinceKeeperStart\":" + std::to_string(sender_totals_.drops) +
-                     ",\"early429SinceKeeperStart\":" + std::to_string(sender_totals_.early429) +
-                     ",\"early503SinceKeeperStart\":" + std::to_string(sender_totals_.early503) + ",\"sources\":[";
+  std::string json =
+      "{\"schemaVersion\":1,\"observedAtMs\":" + observed + ",\"windowStartMs\":" + window +
+      ",\"requestsObserved\":" + std::to_string(observed_) + ",\"http429Or503\":" + std::to_string(refused_) +
+      ",\"historyEvictionsSinceKeeperStart\":" + std::to_string(evicted_) +
+      ",\"sourceEventsUnattributed\":" + std::to_string(untracked_) +
+      ",\"nodeCountersAvailable\":" + (sender_reported_ ? "true" : "false") +
+      ",\"nodeCountersObservedAtMs\":" + (sender_reported_ ? std::to_string(sender_observed_ms_) : "null") +
+      ",\"auditDropsSinceKeeperStart\":" + std::to_string(sender_totals_.drops) +
+      ",\"early429SinceKeeperStart\":" + std::to_string(sender_totals_.early429) +
+      ",\"early503SinceKeeperStart\":" + std::to_string(sender_totals_.early503) + ",\"sources\":[";
   std::string html(kPageHead);
   html += "<p>Requests observed this window <strong>" + std::to_string(observed_) +
-          "</strong> · HTTP 429 or 503 <strong>" + std::to_string(refused_) +
-          "</strong></p><p><small>Snapshot " + SnapshotTime(now) +
+          "</strong> · HTTP 429 or 503 <strong>" + std::to_string(refused_) + "</strong></p><p><small>Snapshot " +
+          SnapshotTime(now) +
           "</small></p></section><section><h2>Active sources</h2><p>Source hashes change every 15 minutes. "
           "Only sources with at least 20 observed requests appear. Counts are rounded down to multiples of five.</p>"
           "<table><thead><tr><th scope=\"col\">Source hash</th><th scope=\"col\">Requests</th></tr></thead><tbody>";
@@ -335,8 +341,8 @@ std::optional<FirewallSnapshot> FirewallAudit::Snapshot(uint64_t now) {
     const auto hash = Tag(key_, address), rounded = std::to_string(count - count % 5);
     if (any) json += ',';
     any = true;
-    json += "{\"sourceHash\":\"" + hash + "\",\"requestsRoundedDown\":" + rounded + "}";
-    html += "<tr><td><code>" + hash + "</code></td><td>" + rounded + "</td></tr>";
+    json.append("{\"sourceHash\":\"").append(hash).append("\",\"requestsRoundedDown\":").append(rounded).append("}");
+    html.append("<tr><td><code>").append(hash).append("</code></td><td>").append(rounded).append("</td></tr>");
   }
   if (!any) html += "<tr><td colspan=\"2\">No source has reached the publication threshold.</td></tr>";
   html += "</tbody></table></section><section><h2>Audit completeness</h2><p>";
@@ -347,8 +353,8 @@ std::optional<FirewallSnapshot> FirewallAudit::Snapshot(uint64_t now) {
   } else {
     html += "The current node has not reported audit loss or early refusals.";
   }
-  html += "</p><p>Unattributed source events this window <strong>" + std::to_string(untracked_) +
-          "</strong></p></section>";
+  html +=
+      "</p><p>Unattributed source events this window <strong>" + std::to_string(untracked_) + "</strong></p></section>";
   json += "]}\n";
   return FirewallSnapshot{std::move(json), std::move(html)};
 }
@@ -367,8 +373,9 @@ void WriteFirewallSnapshot(const fs::path& directory, uint64_t now, std::string_
   } else {
     html += "<p>Current kernel counters are unavailable. On Docker the publishing host owns its firewall.</p>";
   }
-  html += "</section><p><small>Collection is best effort and history is bounded."
-          " Older node releases may have no request observations.</small></p></main></html>";
+  html +=
+      "</section><p><small>Collection is best effort and history is bounded."
+      " Older node releases may have no request observations.</small></p></main></html>";
   AtomicFile(directory / "firewall.json", json, 0644, false);
   AtomicFile(directory / "firewall.html", html, 0644, false);
 }

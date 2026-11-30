@@ -4,10 +4,9 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 version=${1:?usage: pin-node-release.sh VERSION}
 case "$version" in ''|*[!a-zA-Z0-9._-]*|.|..) echo 'Invalid node version.' >&2; exit 2 ;; esac
-tag=node-${version#node-}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
-source=https://github.com/FortisNet/node/releases/download/$tag
+source=https://github.com/FortisNet/node/releases/download/$version
 for arch in x86_64 aarch64; do
   curl --fail --silent --show-error --location --proto '=https' \
     --output "$work/$arch.manifest" "$source/fortis-node-$arch.manifest"

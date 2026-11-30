@@ -108,7 +108,7 @@ ReleaseLedger::ReleaseLedger(fs::path root) : root_(std::move(root)) {
     bool intact = false;
     try {
       intact = Read(projection, 4096) == bytes;
-    } catch (const std::runtime_error&) {}
+    } catch (const std::runtime_error&) { intact = false; }
     if (!intact) AtomicFile(projection, bytes);
   }
   for (unsigned tail = 0; tail < 4096; ++tail) {

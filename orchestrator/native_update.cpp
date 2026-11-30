@@ -230,12 +230,12 @@ bool OperatorEnvName(std::string_view name) {
     return false;
   // The keeper supplies listener, identity and storage settings. Service
   // switches have their own command and its readiness check.
-  for (const auto prefix :
-       {"FORTIS_NATIVE_", "FORTIS_HTTPS_", "FORTIS_ACME_", "FORTIS_KEYS_", "FORTIS_SANDBOX_", "FORTIS_FIREWALL_", "LD_"})
+  for (const auto prefix : {"FORTIS_NATIVE_", "FORTIS_HTTPS_", "FORTIS_ACME_", "FORTIS_KEYS_", "FORTIS_SANDBOX_",
+                            "FORTIS_FIREWALL_", "LD_"})
     if (name.starts_with(prefix)) return false;
-  return name != "FORTIS_ACTIVATION_FD" && name != "FORTIS_KV_DIR" && name != "FORTIS_KV_LOCK_MODE" && name != "FORTIS_RELEASE_STATUS_DIR" &&
-         name != "FORTIS_LISTEN_FDS" && name != "FORTIS_HEALTH_PORT" && name != "FORTIS_HTTP_REDIRECT_PORT" &&
-         name != "GLIBC_TUNABLES";
+  return name != "FORTIS_ACTIVATION_FD" && name != "FORTIS_KV_DIR" && name != "FORTIS_KV_LOCK_MODE" &&
+         name != "FORTIS_RELEASE_STATUS_DIR" && name != "FORTIS_LISTEN_FDS" && name != "FORTIS_HEALTH_PORT" &&
+         name != "FORTIS_HTTP_REDIRECT_PORT" && name != "GLIBC_TUNABLES";
 }
 bool OperatorEnvValue(std::string_view value) {
   return value.size() <= kNodeEnvValueBytes &&
@@ -586,8 +586,7 @@ NodeContainer PlannedNode(const fs::path& config) {
 NodeContainer PlannedPage(const fs::path& config) { return PageRuntime(Configure(config, true)); }
 unsigned CacheConnectionLimit(const Settings& c) {
   const auto preference = c.root / "cache-connections";
-  if (fs::symlink_status(preference).type() == fs::file_type::not_found)
-    return MaintenanceCache::kDefaultConnections;
+  if (fs::symlink_status(preference).type() == fs::file_type::not_found) return MaintenanceCache::kDefaultConnections;
   PrivateFile(preference);
   auto value = Read(preference, 16);
   Require(!value.empty() && value.back() == '\n', "invalid saved HTTPS maintenance connection limit");
@@ -661,12 +660,12 @@ CacheHttpsPlan PlannedCacheHttps(const fs::path& config) {
   Require(generation.parent_path() == fs::canonical(c.certificates), "invalid maintenance certificate generation");
   auto& runtime = launch.runtime;
   runtime.args = {"/cache/fortis", "/tls", "cache-https", CacheAuthority(c)};
-  runtime.env = {"FORTIS_CACHE_IP=" + c.address,
-                 "FORTIS_CACHE_DOMAIN=" + (DomainServed(c) ? c.domain : ""),
+  runtime.env = {"FORTIS_CACHE_IP=" + c.address, "FORTIS_CACHE_DOMAIN=" + (DomainServed(c) ? c.domain : ""),
                  "FORTIS_CACHE_CONNECTIONS=" + std::to_string(launch.capacity.connections)};
   runtime.mounts = {{"/proc", "proc", "proc", {"nosuid", "noexec", "nodev"}},
                     {"/dev", "tmpfs", "tmpfs", {"nosuid", "noexec", "strictatime", "mode=755", "size=64k"}},
-                    Bound("/cache/fortis", self_path, false, true), Bound("/tls", generation, false)};
+                    Bound("/cache/fortis", self_path, false, true),
+                    Bound("/tls", generation, false)};
   runtime.memory_bytes = launch.capacity.budget_bytes();
   runtime.tasks = 8;
   runtime.host_network = false;
@@ -743,8 +742,8 @@ class ElfReader {
       length_ = 0;
       const size_t wanted = static_cast<size_t>(std::min<uint64_t>(buffer_.size(), size_ - at));
       while (length_ < wanted) {
-        const auto read = pread(descriptor_, buffer_.data() + length_, wanted - length_,
-                                static_cast<off_t>(start_ + length_));
+        const auto read =
+            pread(descriptor_, buffer_.data() + length_, wanted - length_, static_cast<off_t>(start_ + length_));
         if (read < 0 && errno == EINTR) continue;
         Require(read > 0, "cannot read executable ELF metadata");
         length_ += static_cast<size_t>(read);
@@ -757,13 +756,15 @@ class ElfReader {
   int descriptor_;
   uint64_t size_, start_ = 0;
   size_t length_ = 0;
-  std::array<char, 8192> buffer_;
+  std::array<char, 8192> buffer_{};
 };
 
 void VerifyElf(int descriptor, uint64_t bytes) {
   ElfReader reader(descriptor, bytes);
   const auto header = reader.Window(0, 64);
-  Require(header.substr(0, 7) == std::string_view("\x7f" "ELF\x02\x01\x01", 7) &&
+  Require(header.substr(0, 7) == std::string_view("\x7f"
+                                                  "ELF\x02\x01\x01",
+                                                  7) &&
               Little(header, 18, 2) == kElfMachine && (Little(header, 16, 2) == 2 || Little(header, 16, 2) == 3),
           "invalid executable ELF");
   const auto offset = Little(header, 32, 8), size = Little(header, 54, 2), count = Little(header, 56, 2);
@@ -785,7 +786,10 @@ void VerifyElf(int descriptor, uint64_t bytes) {
       for (uint64_t position = start; position < start + length; position += 16) {
         const auto tag = Little(reader.Window(position, 8), 0, 8);
         Require(tag != 1 && tag != 15 && tag != 29, "shared library or search path refused");
-        if (!tag) { terminated = true; break; }
+        if (!tag) {
+          terminated = true;
+          break;
+        }
       }
       Require(terminated, "unterminated ELF dynamic table");
     }
@@ -839,9 +843,11 @@ Release Verify(const Settings& c, const fs::path& directory) {
         (release.source.empty() || Hex(release.source, 40) || Hex(release.source)) && Hex(get("build_inputs_sha256")),
         "invalid source provenance");
   }
-  FileDescriptor binary(Check(::open((directory / "fortis-node").c_str(),
-                                    O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC), "open release executable"));
-  struct stat before {}, after {};
+  FileDescriptor binary(
+      Check(::open((directory / "fortis-node").c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC),
+            "open release executable"));
+  struct stat before {
+  }, after{};
   Check(fstat(binary.get(), &before), "stat release executable");
   Require(S_ISREG(before.st_mode) && before.st_size == static_cast<off_t>(release.bytes), "executable hash mismatch");
   Require(Digest(binary.get(), release.bytes) == release.digest, "executable hash mismatch");
@@ -1125,12 +1131,13 @@ bool Controller::Healthy(std::string_view expected_digest, unsigned attempts, bo
   for (unsigned attempt = 0; attempt < attempts && SteadyClock::now() < deadline; ++attempt) {
     try {
       const auto fetch = [&](const char* path) {
-        const auto reply = Fetch(c_.https ? ServedName(c_) : "127.0.0.1", preview ? preview : c_.port,
-                                 path, c_.https ? c_.ca.c_str() : nullptr, 3000);
+        const auto reply = Fetch(c_.https ? ServedName(c_) : "127.0.0.1", preview ? preview : c_.port, path,
+                                 c_.https ? c_.ca.c_str() : nullptr, 3000);
         Require(reply.has_value(), "node readiness request did not answer");
         return *reply;
       };
-      if (Running() && (preview && c_.health == c_.port ? fetch("/healthz").status == 200 : Answers(c_.health, "/healthz"))) {
+      if (Running() &&
+          (preview && c_.health == c_.port ? fetch("/healthz").status == 200 : Answers(c_.health, "/healthz"))) {
         const auto errors = fetch("/errorsz");
         Require(errors.status == 200, "node error summary is unavailable");
         const Json doc(errors.body);
@@ -1255,14 +1262,15 @@ std::vector<NodeService> Controller::CollectServices() {
       const auto id = optional_string("id");
       const auto page = optional_string("page");
       const auto api = optional_string("api");
-      const bool has_paths = !id.empty() && id.size() <= 40 &&
-          std::all_of(id.begin(), id.end(), [](unsigned char c) {
-            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
-          }) && page == "/" + id && api == "/api/v1/" + id;
+      const bool has_paths =
+          !id.empty() && id.size() <= 40 &&
+          std::all_of(id.begin(), id.end(),
+                      [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }) &&
+          page == "/" + id && api == "/api/v1/" + id;
       const auto fallback_link = service_details == std::end(kNodeServices) ? "" : service_details->link;
       services.push_back({name, service_details == std::end(kNodeServices) ? "Enabled" : service_details->description,
-                          has_paths ? page : fallback_link, report.Is(enabled, Type::kTrue),
-                          has_paths ? id : "", has_paths ? api : ""});
+                          has_paths ? page : fallback_link, report.Is(enabled, Type::kTrue), has_paths ? id : "",
+                          has_paths ? api : ""});
     }
   } catch (const std::exception&) {
     // Older nodes omit this route. A missing or invalid report says nothing about enabled services.
@@ -1276,15 +1284,15 @@ DashboardDetails Controller::CollectDashboardDetails(std::string_view selected) 
   if (c_.https) {
     try {
       details.certificate = acme::ReadValidity(Read(c_.certificates / "current/ip.pem", 64 * 1024));
-    } catch (const std::exception&) {}
+    } catch (const std::exception&) { details.certificate.reset(); }
   }
   try {
     details.history = History();
-  } catch (const std::exception&) {}
+  } catch (const std::exception&) { details.history.clear(); }
   if (!c_.store.empty()) {
     try {
       details.releases_checked = Integer(std::string_view(Read(c_.root / "releases.checked", 32)).substr(0, 13));
-    } catch (const std::exception&) {}
+    } catch (const std::exception&) { details.releases_checked = 0; }
     try {
       const auto index = ParseReleaseIndex(Read(AcceptedIndex(), 256 * 1024));
       if (details.releases_checked && !index.releases.empty()) details.newest_release = index.releases.back().version;
@@ -1296,7 +1304,7 @@ DashboardDetails Controller::CollectDashboardDetails(std::string_view selected) 
           details.skipped.push_back(
               {choice.newest->version, "did not install on this host and is not tried again automatically", false});
       }
-    } catch (const std::exception&) {}
+    } catch (const std::exception&) { details.skipped.clear(); }
   }
   if (fs::is_directory(c_.root / "staged"))
     for (const auto& entry : fs::directory_iterator(c_.root / "staged")) {
@@ -1318,8 +1326,8 @@ void Controller::RefreshDashboard(DashboardCache& cache, const std::string& sele
                                   bool running) {
   const auto now = SteadyClock::now();
   constexpr auto kRefreshInterval = std::chrono::seconds(30);
-  const auto endpoint = c_.root.string() + "\n" + c_.address + "\n" + c_.domain + "\n" +
-                        std::to_string(c_.port) + "\n" + std::to_string(c_.https);
+  const auto endpoint = c_.root.string() + "\n" + c_.address + "\n" + c_.domain + "\n" + std::to_string(c_.port) +
+                        "\n" + std::to_string(c_.https);
   if (running) {
     const auto worker = endpoint + "\n" + selected + "\n" + std::string(process);
     if (worker != cache.worker || now >= cache.refresh_services_at) {
@@ -1331,17 +1339,16 @@ void Controller::RefreshDashboard(DashboardCache& cache, const std::string& sele
     cache.worker.clear();
     cache.services.clear();
   }
-  const auto identity = endpoint + "\n" + selected + "\n" +
-                        std::to_string(ledger_->Head().sequence) + "\n" + c_.backups.string() + "\n" +
-                        c_.certificates.string() + "\n" + c_.store + "\n" + c_.channel + "\n" +
-                        std::to_string(AutomaticUpdates());
+  const auto identity = endpoint + "\n" + selected + "\n" + std::to_string(ledger_->Head().sequence) + "\n" +
+                        c_.backups.string() + "\n" + c_.certificates.string() + "\n" + c_.store + "\n" + c_.channel +
+                        "\n" + std::to_string(AutomaticUpdates());
   const auto modified = [](const fs::path& path) {
     std::error_code error;
     return fs::last_write_time(path, error);
   };
-  const std::array changed{modified(c_.root / "staged"), modified(c_.backups),
-                           modified(c_.certificates / "current/ip.pem"), modified(c_.root / "releases.checked"),
-                           modified(AcceptedIndex()), modified(c_.root / "update-failed")};
+  const std::array changed{
+      modified(c_.root / "staged"),           modified(c_.backups),      modified(c_.certificates / "current/ip.pem"),
+      modified(c_.root / "releases.checked"), modified(AcceptedIndex()), modified(c_.root / "update-failed")};
   if (cache.details && cache.identity == identity && cache.changed == changed && now < cache.refresh_at) return;
   cache.details = CollectDashboardDetails(selected);
   cache.identity = identity;
@@ -1373,6 +1380,7 @@ HostFacts Controller::Facts(std::string_view state) {
     facts.cache_stats_available = true;
   } catch (const std::exception&) {
     // Before the keeper starts, there is no cache activity to report.
+    facts.cache_stats_available = false;
   }
   facts.generated_ms = NowMs();
   facts.orchestrator_version = FORTIS_ORCHESTRATOR_VERSION;
@@ -1443,7 +1451,7 @@ HostFacts Controller::Facts(std::string_view state) {
       const auto serving = ledger_->Load(ledger_->Head().active);
       facts.node_since_ms = serving.started ? serving.started : serving.ready;
     }
-  } catch (const std::exception&) {}
+  } catch (const std::exception&) { facts.node_since_ms = 0; }
   if (facts.store_configured) {
     // A host that updates itself keeps asking the store by itself, so a
     // store that does not answer is said here but is no fault of this host.
@@ -1489,7 +1497,10 @@ HostFacts Controller::Facts(std::string_view state) {
         facts.memory_scope = "machine";
       }
     }
-  } catch (const std::exception&) {}
+  } catch (const std::exception&) {
+    facts.memory_used_bytes.reset();
+    facts.memory_scope.clear();
+  }
   if (installed) {
     if (facts.node_state == "serving") {
       const bool answers = Answers(c_.health, "/healthz");
@@ -1515,8 +1526,8 @@ void Controller::PublishHealth(std::string_view state) {
   } catch (const std::exception& error) { std::cerr << "Pages not updated: " << error.what() << '\n'; }
   try {
     PublishKernelFirewall(ledger_->PublicDirectory(), HostKind() == "machine", NowMs());
-  } catch (const std::exception&) {
-    // Firewall counters are optional and do not affect readiness.
+  } catch (const std::exception& error) {
+    std::cerr << "Kernel firewall counters not updated: " << error.what() << '\n';
   }
 }
 /** While no node serves, the page server shows the pages on the public HTTP
@@ -1540,8 +1551,7 @@ void Controller::InstallBakedRelease() {
       auto release = Verify(c_, c_.baked_release);
       if (fs::exists(c_.root / "quarantine" / release.digest))
         waiting_for_ = "Installing the node release failed. An operator needs to look at this host.";
-      else
-        baked = std::move(release);
+      else baked = std::move(release);
     } catch (const std::exception& error) {
       waiting_for_ = std::string("The node release in the image cannot be used: ") + error.what() + ".";
     }
@@ -1716,9 +1726,7 @@ int FetchWorker(const Settings& c, const std::string& what) {
   if (what == "index") {
     try {
       DownloadIndex(store, staging);
-    } catch (const ReleaseIndexUnavailable&) {
-      return kReleaseIndexUnavailableExit;
-    }
+    } catch (const ReleaseIndexUnavailable&) { return kReleaseIndexUnavailableExit; }
     return 0;
   }
   const auto colon = what.find(':');
@@ -2063,10 +2071,11 @@ bool Controller::InstallNewestFromStore(std::string_view baked_version) {
     if (interrupted) throw;
     std::cerr << "Release store not checked at first start: " << error.what() << '\n';
     plan.next_check_ms = NowMs() + interval_ms;
-    Announce(plan, "failed",
-             "The release store could not be checked (" + PublicReason(error.what()) + "). " +
-                 (baked_version.empty() ? "This host will ask again."
-                                        : "Installing the release that came with the image; this host will ask again."));
+    Announce(
+        plan, "failed",
+        "The release store could not be checked (" + PublicReason(error.what()) + "). " +
+            (baked_version.empty() ? "This host will ask again."
+                                   : "Installing the release that came with the image; this host will ask again."));
     return false;
   }
   plan.last_check_ms = NowMs();
@@ -2377,24 +2386,24 @@ void Controller::WarmMaintenanceCache() {
     std::array<unsigned char, MaintenanceCache::kMaxBodyBytes> body;
     const auto started = SteadyClock::now();
     const auto reply = http::OutboundHttpsRequest(request, body.data(), body.size());
-    const auto snapshot = reply.error == http::OutboundError::kNone && !reply.cache_unsafe
-                              ? MaintenanceCache::Capture(
-                                    {static_cast<unsigned>(reply.status), reply.content_type, reply.cache_control,
-                                     {reinterpret_cast<const char*>(body.data()), reply.body_length}},
-                                    CacheAuthority(c_), started)
-                              : std::nullopt;
+    const auto snapshot =
+        reply.error == http::OutboundError::kNone && !reply.cache_unsafe
+            ? MaintenanceCache::Capture({static_cast<unsigned>(reply.status),
+                                         reply.content_type,
+                                         reply.cache_control,
+                                         {reinterpret_cast<const char*>(body.data()), reply.body_length}},
+                                        CacheAuthority(c_), started)
+            : std::nullopt;
     (void)KeeperRequest(c_.root, snapshot ? "cache-seed " + EncodeCacheSeed(*snapshot) : "cache-clear", 2);
-  } catch (const std::exception&) {
-    // Cache availability must never determine whether an update can run.
-  }
+  } catch (const std::exception& error) { std::cerr << "Maintenance cache not seeded: " << error.what() << '\n'; }
 }
 
 void Controller::SetObservationCacheWatch(bool enabled) {
   if (!c_.https || !c_.maintenance_cache) return;
   try {
     (void)KeeperRequest(c_.root, enabled ? "cache-watch" : "cache-unwatch", 2);
-  } catch (const std::exception&) {
-    // Rollback still works if the optional HTTPS responder is unavailable.
+  } catch (const std::exception& error) {
+    std::cerr << "Maintenance cache watch not updated: " << error.what() << '\n';
   }
 }
 
@@ -3111,7 +3120,12 @@ void Controller::Action(const std::string& action, const fs::path& package, cons
       c_.maintenance_cache = mode == "on";
       AtomicFile(preference, c_.maintenance_cache ? "1\n" : "0\n");
       if (mode == "off" && State()) {
-        try { (void)KeeperRequest(c_.root, "cache-off", 6); } catch (const std::exception&) {}
+        try {
+          (void)KeeperRequest(c_.root, "cache-off", 6);
+        } catch (const std::exception& error) {
+          std::cerr << "Maintenance cache disabled in settings, but the keeper could not be notified: " << error.what()
+                    << '\n';
+        }
       }
       PublishHealth();
     }
@@ -3122,8 +3136,8 @@ void Controller::Action(const std::string& action, const fs::path& package, cons
               << "Maintenance HTTPS connections: " << CacheConnectionLimit(c_) << " (default "
               << MaintenanceCache::kDefaultConnections << ")\n";
     const auto capacity = MaintenanceCache::CapacityFor(CacheConnectionLimit(c_), CacheMemoryAvailable());
-    std::cout << "Next maintenance HTTPS budget: " << capacity.budget_bytes() << " bytes ("
-              << capacity.connections << " connections; " << capacity.available_bytes << " bytes available)\n";
+    std::cout << "Next maintenance HTTPS budget: " << capacity.budget_bytes() << " bytes (" << capacity.connections
+              << " connections; " << capacity.available_bytes << " bytes available)\n";
     return;
   }
   if (action == "tick" || action == "start" || action == "recover" || action == "update" || action == "update-commit" ||
@@ -3266,15 +3280,15 @@ int main(int argc, char** argv) {
   (void)signal(SIGINT, OnSignal);
   (void)signal(SIGHUP, OnSignal);
   try {
-    Require(argc >= 3 && (argc <= 4 || (argc == 5 && (std::string_view(argv[2]) == "update-commit" ||
-                                                      std::string_view(argv[2]) == "service" ||
-                                                      std::string_view(argv[2]) == "env" ||
-                                                      std::string_view(argv[2]) == "firewall" ||
-                                                      std::string_view(argv[2]) == "cache"))),
-            "usage: native-controller CONFIG "
-            "start|stop|update|update-commit|auto-update|cache|service|env|firewall|recover|status|adopt|"
-            "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
-            "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]]");
+    Require(
+        argc >= 3 && (argc <= 4 ||
+                      (argc == 5 && (std::string_view(argv[2]) == "update-commit" ||
+                                     std::string_view(argv[2]) == "service" || std::string_view(argv[2]) == "env" ||
+                                     std::string_view(argv[2]) == "firewall" || std::string_view(argv[2]) == "cache"))),
+        "usage: native-controller CONFIG "
+        "start|stop|update|update-commit|auto-update|cache|service|env|firewall|recover|status|adopt|"
+        "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
+        "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]]");
     const fs::path config = argv[1];
     const std::string action = argv[2];
     std::error_code unresolved;

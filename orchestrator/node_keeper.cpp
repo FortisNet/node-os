@@ -40,9 +40,7 @@ void RunFirewallPublisher(int descriptor, const fs::path& directory) {
     if (separator == std::string_view::npos) continue;
     try {
       WriteFirewallSnapshot(directory, observed, content.substr(0, separator), content.substr(separator + 1));
-    } catch (const std::exception&) {
-      // A failed diagnostic write leaves the last published report in place.
-    }
+    } catch (const std::exception& error) { std::cerr << "Firewall snapshot not written: " << error.what() << '\n'; }
   }
 }
 
@@ -182,7 +180,9 @@ std::string ReadLine(int descriptor, size_t limit = 1024) {
 class Keeper final {
  public:
   explicit Keeper(const KeeperPlan& plan) : plan_(plan) {}
-  ~Keeper() { if (cache_metrics_) (void)munmap(cache_metrics_, sizeof(CacheTelemetry)); }
+  ~Keeper() {
+    if (cache_metrics_) (void)munmap(cache_metrics_, sizeof(CacheTelemetry));
+  }
   int Run();
 
  private:
@@ -340,27 +340,24 @@ void Keeper::PublishFirewall(uint64_t now) {
       return;
     }
     char separator = '\0';
-    iovec vectors[] = {{&now, sizeof(now)}, {snapshot->json.data(), snapshot->json.size()},
-                       {&separator, 1}, {snapshot->html.data(), snapshot->html.size()}};
+    iovec vectors[] = {{&now, sizeof(now)},
+                       {snapshot->json.data(), snapshot->json.size()},
+                       {&separator, 1},
+                       {snapshot->html.data(), snapshot->html.size()}};
     msghdr message{};
     message.msg_iov = vectors;
     message.msg_iovlen = std::size(vectors);
     // Slow storage can only age the public snapshot. The audit ring stays live.
     (void)sendmsg(publisher_.get(), &message, MSG_DONTWAIT | MSG_NOSIGNAL);
-  } catch (const std::exception&) {
-    // Publication is observational and cannot impede node lifecycle work.
-  }
+  } catch (const std::exception& error) { std::cerr << "Firewall snapshot not prepared: " << error.what() << '\n'; }
 }
 
 // Waits up to `timeout_ms` for output, an exit or a control connection.
 // Returns true when a control connection is waiting.
 bool Keeper::Step(int timeout_ms) {
-  pollfd descriptors[6] = {{control_.get(), POLLIN, 0},
-                           {node_.pipe.get(), POLLIN, 0},
-                           {preflight_.pipe.get(), POLLIN, 0},
-                           {page_.pipe.get(), POLLIN, 0},
-                           {audit_.get(), POLLIN, 0},
-                           {cache_.pipe.get(), POLLIN, 0}};
+  pollfd descriptors[6] = {{control_.get(), POLLIN, 0},        {node_.pipe.get(), POLLIN, 0},
+                           {preflight_.pipe.get(), POLLIN, 0}, {page_.pipe.get(), POLLIN, 0},
+                           {audit_.get(), POLLIN, 0},          {cache_.pipe.get(), POLLIN, 0}};
   (void)poll(descriptors, 6, timeout_ms);
   const uint64_t now = NowMs();
   if (descriptors[4].revents & POLLIN) firewall_.Drain(audit_.get(), now);

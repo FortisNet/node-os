@@ -1,11 +1,13 @@
 #include "maintenance_cache.h"
 
 #include <cassert>
+#include <cstdio>
+#include <exception>
 
 using fortis::host::MaintenanceCache;
 using namespace std::chrono_literals;
 
-int main() {
+int main() try {
   const MaintenanceCache::Clock::time_point now{};
   constexpr std::string_view host = "node.example";
   constexpr std::string_view request = "GET /node-features.json HTTP/1.1\r\nHost: node.example\r\n\r\n";
@@ -91,4 +93,7 @@ int main() {
   assert(snapshot);
   MaintenanceCache::Expire(snapshot, now + 1s);
   assert(!snapshot);
+} catch (const std::exception& error) {
+  std::fprintf(stderr, "maintenance cache test failed: %s\n", error.what());
+  return 1;
 }
