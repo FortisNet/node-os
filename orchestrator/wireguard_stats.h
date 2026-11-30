@@ -46,4 +46,8 @@ std::string RenderWireGuardPage();
 // configured rate, and at least 64 packets.
 unsigned UdpBurst(unsigned packets_per_second);
 
+// Why `ip link add ... type wireguard` failed, read from what the tool printed.
+enum class LinkFailure { kUnsupported, kPermission, kOther };
+LinkFailure ClassifyLinkFailure(std::string_view output);
+
 }  // namespace fortis::host::wireguard

@@ -35,4 +35,12 @@ int main() {
   assert(UdpBurst(2000) == 1000);
   assert(UdpBurst(120) == 64);
   assert(UdpBurst(1) == 64);
+
+  // BusyBox on musl, iproute2, and glibc word a missing link type differently.
+  assert(ClassifyLinkFailure("ip: RTNETLINK answers: Not supported") == LinkFailure::kUnsupported);
+  assert(ClassifyLinkFailure("Error: Unknown device type.") == LinkFailure::kUnsupported);
+  assert(ClassifyLinkFailure("RTNETLINK answers: Operation not supported") == LinkFailure::kUnsupported);
+  assert(ClassifyLinkFailure("ip: RTNETLINK answers: Operation not permitted") == LinkFailure::kPermission);
+  assert(ClassifyLinkFailure("ip: RTNETLINK answers: File exists") == LinkFailure::kOther);
+  assert(ClassifyLinkFailure("") == LinkFailure::kOther);
 }

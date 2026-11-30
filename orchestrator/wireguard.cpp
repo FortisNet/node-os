@@ -216,11 +216,13 @@ class Kernel {
         Require(!OverlappingRoute(fields[0], ntohl(subnet.s_addr)), "WireGuard subnet overlaps an existing route");
     }
     const auto link = Command({"/sbin/ip", "link", "add", kInterface, "type", "wireguard"}, 3, 1024, {}, true);
-    if (link.exit && (link.output.find("not supported") != std::string::npos ||
-                      link.output.find("Unknown device type") != std::string::npos ||
-                      link.output.find("Protocol not supported") != std::string::npos))
-      throw UnsupportedKernel();
-    Require(link.exit == 0, "could not create WireGuard interface; check CAP_NET_ADMIN and network settings");
+    if (link.exit) {
+      const auto failure = ClassifyLinkFailure(link.output);
+      if (failure == LinkFailure::kUnsupported) throw UnsupportedKernel();
+      Require(failure != LinkFailure::kPermission,
+              "Linux refused to create the WireGuard interface; the host needs CAP_NET_ADMIN");
+    }
+    Require(link.exit == 0, "could not create WireGuard interface; check the network settings");
     owns_interface_ = true;
     Tool({"/sbin/ip", "-4", "addr", "add", options_.prefix + "1/24", "dev", kInterface});
     Tool({"/usr/bin/wg", "set", kInterface, "listen-port", std::to_string(options_.port), "fwmark",
