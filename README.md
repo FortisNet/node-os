@@ -422,11 +422,38 @@ release bundled in its image when available. The first page and
 `/node.json` report later checks and updates.
 [docs/releases.md](docs/releases.md) explains all of it.
 
-To start numbering node releases at `0.0.1`, build with
-`make native-release VERSION=0.0.1` in the node repository. Publish the
-signed `node-0.0.1` release in `FortisNet/node` and add it to the signed
-`node-channel-stable` indexes so hosts can discover it.
-[Step-by-step node release guide](https://github.com/FortisNet/node/blob/main/docs/releasing-node.md)
+## Building and releasing Node OS
+
+`main` is protected. Open a pull request for every change, including
+documentation, dependency updates and changes to the bundled node.
+**Node OS CI** requires the full Docker verification gate, both
+orchestrator builds, and a container smoke test on x86-64 and ARM64.
+A maintainer reviews the pull request before merge.
+[Pull request checks and local reproduction](docs/releasing.md#before-merging-a-pull-request)
+
+A merge to `main` builds the rolling `edge` release. An OS tag such as
+`v1.2.3` builds a numbered Node OS release from the tagged commit.
+Successful builds publish the images, orchestrator archives, checksums,
+SBOMs and build attestations. Use a new version for corrections.
+[Tagging a release and verifying downloads](docs/releasing.md#making-a-release)
+
+**Release ownership.** [FortisNet/node-os Releases](https://github.com/FortisNet/node-os/releases)
+hosts OS images, orchestrator archives and their verification files.
+[FortisNet/node Releases](https://github.com/FortisNet/node/releases)
+hosts standalone node executables and signed channel indexes. A node
+version uses a bare tag such as `0.0.1` and has its own signing and
+promotion process.
+[Standalone node release guide](https://github.com/FortisNet/node/blob/main/docs/releasing-node.md)
+
+Node OS images bundle the signed node named by
+[`image/node-release.conf`](image/node-release.conf). To select a newer
+published node, run `./tools/pin-node-release.sh VERSION` and review
+the pin in a Node OS pull request. The tool checks both architectures
+with [`image/release-public.pem`](image/release-public.pem), which
+matches `release/release-public.pem` in the node repository. Running
+hosts discover node updates through the signed channel, independently
+of the image pin.
+[Image pinning and release ownership](docs/releasing.md#the-node-release-inside-the-images)
 
 ## Documentation
 

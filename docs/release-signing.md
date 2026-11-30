@@ -24,6 +24,12 @@ between is the explanation those two rely on.
 These hold in every situation below. If a fix seems to need you to break
 one, stop and ask the maintainer.
 
+**Verify the repository before publishing.** All standalone node releases,
+drafts, commit builds and signed channel indexes go to `FortisNet/node`.
+`FortisNet/node-os` publishes Node OS artifacts. Use an explicit
+`--repo` argument and confirm the destination before you create a draft
+or upload assets. [Release ownership and audit](releasing.md#release-ownership)
+
 1. **Never weaken a signature check.** Don't skip, stub out, or make
    optional the checks in `fetch-node-release.sh`, `build-image.sh`,
    `sign-node-release.yml` or the orchestrator's `Signed()`/`Verify()`. A
@@ -43,7 +49,7 @@ one, stop and ask the maintainer.
    for its whole life, so never publish one.
 4. **A published node release is never replaced.** If one is wrong, build
    the next version. The workflow refuses to sign anything that is not a
-   draft, and `submit-node-release.sh` refuses a tag that already exists.
+   draft, and `submit-node-release.sh` refuses to replace an existing release.
 5. **Don't delete the pinned node release.** Delete an old node release
    only after a newer one is pinned on `main` and every open pull request
    has been updated ([section 7](#7-deleting-old-node-releases-safely)).
@@ -118,7 +124,7 @@ they can't be lost. Only the release key can.
 
 ```mermaid
 flowchart TD
-    B["1. Build in FortisNet/node<br/>make native-release VERSION=V"] --> S["2. scripts/submit-node-release.sh<br/>draft release node-V + starts workflow"]
+    B["1. Build in FortisNet/node<br/>make native-release VERSION=V"] --> S["2. scripts/submit-node-release.sh<br/>draft release VERSION + starts workflow"]
     S --> C["3. check job (no secrets)<br/>draft? hashes, sizes, ELF, runtime"]
     C --> A{"4. Reviewer approves<br/>environment release-signing"}
     A --> G["5. sign job<br/>key matches release-public.pem?<br/>sign 2 manifests, publish"]
@@ -128,23 +134,21 @@ flowchart TD
 
 | Step | Who | What is checked | Typical failure message |
 | --- | --- | --- | --- |
-| 1. Build | Maintainer, in the node repo | `make lean-verify` should pass first. The build writes `dist/native-releases/V/{x86_64,aarch64}/{fortis-node,manifest}` | (build errors) |
-| 2. Submit | Maintainer, `gh` logged in with write access | Both architectures present, same version, program hash equals manifest. Tag `node-${V#node-}` must not exist | `node-V already exists. A node release is never replaced; build the next version.` |
-| 3. check | GitHub Actions, no secrets | Still a draft. No `.sig` already in it. Manifest ≤ 1024 bytes. `version architecture runtime` equals `V ARCH linux-musl-static-v1`. SHA-256 and size match. ELF machine is correct. No `INTERP` (fully static). For `commit-SHA` versions: a 40-character SHA that is an ancestor of FortisNet/node `main` and the same as `source_commit` | `... is not a draft`, `The draft already holds a signature.`, `The ... manifest describes something else: ...` |
+| 1. Build | GitHub Actions on a numbered tag push, or a maintainer for a manual build | `make lean-verify` must pass first. The build writes `dist/native-releases/V/{x86_64,aarch64}/{fortis-node,manifest}` | (build errors) |
+| 2. Submit | GitHub Actions, or a maintainer using `gh` | Both architectures present, same source and version, program hash equals manifest. No GitHub release exists for the tag | `VERSION already exists. A node release is never replaced; build the next version.` |
+| 3. check | GitHub Actions, no secrets | Still a draft. No `.sig` already in it. Manifest ≤ 1024 bytes. `version architecture runtime` equals `V ARCH linux-musl-static-v1`. SHA-256 and size match. ELF machine is correct. No `INTERP` (fully static). The numbered tag or full SHA resolves to a commit on FortisNet/node `main` and both manifests name it | `... is not a draft`, `The draft already holds a signature.`, `The ... manifest describes something else: ...` |
 | 4. Approve | A required reviewer of `release-signing` | A person reads the run summary (program hashes, source commit, manifest hashes) | The run waits forever if nobody can approve |
 | 5. sign | GitHub Actions, holds the secret | The secret is set. Its public half equals node's `release/release-public.pem`. The manifests are the ones `check` hashed. Each signature verifies right after it is made | `The environment has no RELEASE_SIGNING_KEY.`, `The signing key is not the one of release/release-public.pem.` |
 | 6. pin | Node OS maintainer | Runs `./tools/pin-node-release.sh VERSION` to verify the release and prepare `image/node-release.conf` for a pull request | `Verified and pinned` |
 | 7. Images | `build.yml` on the PR and on `main` | `fetch-node-release.sh`, then `build-image.sh`, then container tests | `Fetch the pinned, signed node release` fails with 404 if the pinned release is gone |
 
-**Naming.** The GitHub tag is `node-` + the version without a leading
-`node-`. Version `1.2.3` becomes tag `node-1.2.3`, and version
-`node-73b0f9f54588` becomes tag `node-73b0f9f54588`. Releases made before
-this rule existed, such as the deleted `node-node-9ed7c09016ee`, have the
-prefix twice.
+**Naming.** The tag equals the version in the manifest. Push a tag such
+as `0.0.2` in FortisNet/node to start the draft build for that version.
+[Node release guide](https://github.com/FortisNet/node/blob/main/docs/releasing-node.md)
 
 **commit-SHA versions** (`commit-<40 hex>`) are signed and published, but
-the pin tool skips them. They are for installing one specific build on a
-host with `fortis update-commit SHA`
+the signed channel workflow accepts numbered releases. Use
+`fortis update-commit SHA` to install a commit build on a host
 ([releases.md](releases.md#install-a-build-by-git-commit)), not for images.
 
 ---
@@ -174,7 +178,7 @@ the node.
 | `The environment has no RELEASE_SIGNING_KEY.` | Secret deleted, or set as a repository secret instead of an environment secret, or the workflow ran from a branch the environment does not allow | [6.3](#63-the-secret-is-missing-or-does-not-match) |
 | `The signing key is not the one of release/release-public.pem.` | The secret was replaced by another key, or someone changed `release-public.pem` | [6.3](#63-the-secret-is-missing-or-does-not-match) |
 | `... is not a draft: a published node release is never signed again.` | That version was already published | Build and submit the next version |
-| `node-V already exists` from `submit-node-release.sh` | Same version used twice, or a failed earlier draft still exists | Delete the **draft** (never a published one) or use the next version |
+| `VERSION already exists` from `submit-node-release.sh` | Same version used twice, or a failed earlier draft still exists | Delete the **draft** (never a published one) or use the next version |
 | The private key is gone, with no offline copy | Lost key | [6.4](#64-the-release-key-is-lost-or-exposed) |
 | The private key may have leaked | Exposed key | [6.4](#64-the-release-key-is-lost-or-exposed) |
 | The images build, but the node does not start in the container test | A problem in the node or host interface, not in signing | [6.5](#65-the-release-is-signed-but-the-node-does-not-start) |
@@ -204,13 +208,15 @@ Then choose one of the following options. **A** is the normal fix.
    git clone https://github.com/FortisNet/node.git node-release-build
    cd node-release-build && git checkout <commit>
    make lean-verify
-   make native-release VERSION=<version>     # e.g. node-<12-hex commit> or 1.2.3
+   make native-release VERSION=<version>     # e.g. commit-<full SHA> or 1.2.3
    ```
 2. Before submitting, emulate locally with a throwaway key
    ([section 9](#9-emulating-the-whole-flow-locally-with-a-throwaway-key)).
    Above all, run `test-container.sh`: a signed release that does not start
    is a wasted version number.
-3. From node: `./scripts/submit-node-release.sh dist/native-releases/<version>`
+3. For a numbered release, push its bare Git tag on that exact commit.
+   The tag workflow stages the draft automatically. For a manual submission
+   when there is no draft, run from node: `./scripts/submit-node-release.sh dist/native-releases/<version>`
 4. Approve the **Sign node release** run, then review and merge the pull
    request for the pin. CI turns green once `node-release.conf` points at the
    new release.
@@ -367,7 +373,9 @@ them **in this order**:
    fetch the old one and fail).
 4. Nobody plans to rebuild an old tag that pins the old release. Building
    `v0.1.0` again would fetch the release it pinned.
-5. Now delete the old one: `gh release delete <tag> --repo FortisNet/node --cleanup-tag`.
+5. Delete the GitHub release with `gh release delete TAG --repo FortisNet/node`.
+   This preserves the Git source tag. Check signed channels for remaining
+   references before removing the release assets.
 
 Hosts and published images are not affected by the deletion (section 4).
 If unsure, keep the release. It costs only storage.
@@ -381,10 +389,12 @@ If unsure, keep the release. It costs only storage.
 make lean-verify
 make native-release VERSION=1.2.3            # writes dist/native-releases/1.2.3/
 
-# In node-os, after the local emulation in section 9 passed
-./scripts/submit-node-release.sh ../node-release-build/dist/native-releases/1.2.3
+# Still in FortisNet/node, after the local emulation in section 9 passed
+./scripts/submit-node-release.sh dist/native-releases/1.2.3
 # open the printed Actions link, read the summary, Approve
-# review and merge the "Build the images with node release 1.2.3" PR
+
+# In a separate FortisNet/node-os checkout, prepare and review the image pin
+./tools/pin-node-release.sh 1.2.3
 ```
 
 Check the manifests before submitting. Each should contain `format=2`,
@@ -526,6 +536,10 @@ While you work:
 
 When you finish:
 
+- [ ] Verify the published program and signatures in `FortisNet/node`.
+      Run the [release audit](releasing.md#release-ownership) against
+      `FortisNet/node-os`. It should find no standalone node release,
+      draft, or channel index.
 - [ ] Delete the test key, test-signed copies, scratch images, loaded test
       Docker images and test containers.
 - [ ] Check that nothing secret or personal is in `git diff`.

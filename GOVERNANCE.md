@@ -11,8 +11,9 @@ security reports.
 
 ## How a change gets in
 
-- Every change arrives as a pull request and must pass the whole pipeline:
-  the gate, the release builds, the images and their end-to-end tests.
+- `main` is protected. Every change reaches it through a pull request with
+  a passing **Node OS CI** check. The check covers verification, release
+  builds and both container smoke tests.
 - A maintainer other than the author reviews it. Changes to what a host
   trusts (the release key, the pinned node release, the update path, the
   workflows that sign or publish) need particular care and are never merged
@@ -25,8 +26,9 @@ security reports.
 - A numbered release is a tag made by a maintainer on a green `main`
   ([docs/releasing.md](docs/releasing.md)).
 - A node release is signed only after a maintainer has looked at what is
-  about to be signed and approved it. The signing key is held by GitHub's
-  environment `release-signing` and by nobody's computer.
+  about to be signed and approved it. The signing key is held in the
+  `release-signing` environment in `FortisNet/node` and in an offline
+  recovery copy.
 
 ## Becoming a maintainer
 

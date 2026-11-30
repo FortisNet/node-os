@@ -38,17 +38,20 @@ release and cannot hold another folder. Set
 ```
 PREFIX/node-channel-CHANNEL/index-ARCH
 PREFIX/node-channel-CHANNEL/index-ARCH.sig
-PREFIX/node-V/fortis-node-ARCH
-PREFIX/node-V/fortis-node-ARCH.manifest
-PREFIX/node-V/fortis-node-ARCH.manifest.sig
+PREFIX/VERSION/fortis-node-ARCH
+PREFIX/VERSION/fortis-node-ARCH.manifest
+PREFIX/VERSION/fortis-node-ARCH.manifest.sig
 ```
 
-`V` is the version without a leading `node-`, so the versions
-`node-9ed7c09016ee` and `1.2.3` live under `node-9ed7c09016ee` and
-`node-1.2.3`. `FORTIS_NATIVE_RELEASE_STORE=github:OWNER/REPO` is short for
-`flat:https://github.com/OWNER/REPO/releases/download`: on GitHub, the list
-is then the files of a release tagged `node-channel-stable`, and each node
-release is a release tagged `node-V`.
+`VERSION` is the exact version in the signed index and manifest. For
+example, version `0.0.2` uses GitHub release tag `0.0.2`.
+`FORTIS_NATIVE_RELEASE_STORE=github:OWNER/REPO` is short for
+`flat:https://github.com/OWNER/REPO/releases/download`. The channel index
+and its signature are assets on a release such as `node-channel-stable`.
+Deploy a Node OS build with these exact-version URLs before adding new
+bare-tag releases to the channel. Old releases with a tag different from
+their manifest version can still be installed from a verified local
+release folder or bundled by an explicit image pin.
 
 `ARCH` is the processor architecture, `x86_64` or `aarch64`. A release is
 built and signed once for each, under the same version, and each
@@ -316,9 +319,16 @@ separate store or channel while older hosts share an automatic update list.
 
 ## Publishing
 
+The official signed node releases and channel indexes are published in
+`FortisNet/node`. Use its **Publish signed node channel** workflow to
+publish or renew an official index. Use the Node OS repository for OS
+artifacts and image pins.
+[Official release steps](https://github.com/FortisNet/node/blob/main/docs/releasing-node.md#3-promote-the-release-to-the-stable-channel)
+
 On the signing machine, [tools/publish_release.py](../tools/publish_release.py)
-adds a signed release to a local copy of the store and re-signs the list
-with the next sequence number; the folder is then uploaded as it is.
+can prepare a local or custom release store. It adds a signed release to
+a local copy and signs a list with the next sequence number. Upload the
+result to the configured custom store.
 
 ```sh
 tools/publish_release.py STORE_FOLDER RELEASE_FOLDER PRIVATE_KEY
