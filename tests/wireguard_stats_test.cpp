@@ -68,6 +68,33 @@ void Run() {
   assert(!LeasePolicyIntact(table, "10.0.0.3", 3));
   assert(!LeasePolicyIntact("", "10.0.0.22", 22));
 
+  // Read once, looked up per lease.
+  const auto index = IndexPolicy(table);
+  assert(index.entries.size() == 2 && index.chains.size() == 2);  // lease_in_3 has no deadline rule
+  assert(LeaseIndexed(index, "10.0.0.22", 22, true) && !LeaseIndexed(index, "10.0.0.2", 2, false));
+  // Several elements on one line, as nft prints a larger map.
+  const auto many = IndexPolicy(
+      "elements = { 10.0.0.2 : jump lease_in_2, 10.0.0.3 : jump lease_in_3,\n"
+      "\t10.0.0.2 : jump lease_out_2, 10.0.0.3 : jump lease_out_3 }");
+  assert(LeaseIndexed(many, "10.0.0.2", 2, false) && LeaseIndexed(many, "10.0.0.3", 3, false));
+  assert(!LeaseIndexed(many, "10.0.0.3", 3, true) && !LeaseIndexed(many, "10.0.0.4", 4, false));
+
+  // Host counters as Linux prints them.
+  HostReading host;
+  ParseProcStat("cpu  100 5 40 800 3 2 50 0 0 0\ncpu0 1 1 1 1 1 1 1 1 0 0\n", &host);
+  assert(host.cpu_total == 1000 && host.cpu_system == 40 && host.cpu_softirq == 50);
+  ParseSnmpUdp(
+      "Tcp: RtoAlgorithm RtoMin\nTcp: 1 200\n"
+      "Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors\nUdp: 900 4 7 800 6 0\n",
+      &host);
+  assert(host.udp_in_errors == 7 && host.udp_rcvbuf_errors == 6);
+  ParseSoftnet("0000ff00 00000002 0000000a 00000000\n00000100 00000001 00000001 00000000\n", &host);
+  assert(host.softnet_dropped == 3 && host.softnet_squeezed == 11);
+  ParseProcStat("garbage", &host);  // An unreadable file leaves the last reading.
+  assert(host.cpu_total == 1000);
+  assert(HostJson(host).find("\"cpuSoftirqTicks\":50,\"udpInErrors\":7,\"udpReceiveBufferErrors\":6") !=
+         std::string::npos);
+
   const std::string chain =
       "table inet fortis_wireguard {\n\tchain vpn_in {\n\t\ttype filter hook input priority filter - 10; policy "
       "accept;\n"
