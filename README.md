@@ -359,6 +359,7 @@ After `ssh alpine@ADDRESS`, as `doas fortis COMMAND` (in a container:
 | `fortis releases` | The releases the store offers, and which this host can run |
 | `fortis fetch VERSION` | Download and verify a release, without installing it |
 | `fortis update VERSION` | Install a downloaded release; `fortis update FOLDER` installs a release folder |
+| `fortis update --unsigned /absolute/FOLDER` | Install a local debug build with explicit host opt-in. [Setup](docs/releases.md#install-an-unsigned-local-debug-build) |
 | `fortis update-commit SHA [FOLDER]` | Install a signed build for a full source commit. In the console, enter `commit:SHA` when updating |
 | `fortis auto-update status\|on\|off` | Read or change automatic signed updates |
 | `fortis cache status\|on\|off` | Show or change the HTTPS maintenance cache. The Node OS homepage and CLI show the default of ON for three seconds, with a 100 MB ceiling and one 64 KiB slot. [Maintenance cache](docs/maintenance-cache.md) |

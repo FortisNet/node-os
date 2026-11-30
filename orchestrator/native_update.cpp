@@ -111,11 +111,15 @@ struct IncidentCount {
   uint64_t count = 0, first_ms = 0;
 };
 using IncidentCounts = std::map<std::string, IncidentCount>;
+enum class ReleaseTrust { Signed, LocalDebugInput, Installed };
+
 struct Release {
   std::string version, digest, source;
   uint64_t bytes = 0;
   bool metadata = false;
   unsigned host_interface = 1;  // what the release needs from its host
+  std::string manifest_digest;
+  bool unsigned_debug = false;
 };
 struct Settings {
   std::map<std::string, std::string> values, environment, operator_environment;
@@ -134,6 +138,7 @@ struct Settings {
   // The release list this host follows, and whether and how it installs
   // from it by itself.
   std::string channel = "stable";
+  bool allow_unsigned_local = false;
   bool auto_update = true, maintenance_cache = MaintenanceCache::kDefaultEnabled;
   unsigned update_check_seconds = 600, update_delay_seconds = 300;
   fs::path readiness_token;
@@ -323,6 +328,8 @@ Settings Configure(const fs::path& path, bool stopping) {
   // The name, with "-preflight-<number>" added, becomes a container's host
   // name, which the kernel limits to 64 characters.
   Require(Token(c.name, 44), "invalid runtime identity");
+  c.allow_unsigned_local = Integer(c.Value("FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES", "0"), 1) != 0;
+  if (c.allow_unsigned_local) PrivateFile(c.config);
   // A second key that may sign releases and the release index, kept offline,
   // so a lost release key can be replaced without reinstalling the host.
   c.recovery_key = c.Value("FORTIS_NATIVE_RECOVERY_KEY");
@@ -801,12 +808,28 @@ bool Signed(const Settings& c, std::string_view message, std::string_view signat
   return SignatureValid(c.key, message, signature) ||
          (!c.recovery_key.empty() && SignatureValid(c.recovery_key, message, signature));
 }
-Release Verify(const Settings& c, const fs::path& directory) {
+constexpr char kUnsignedDebugMarker[] = "unsigned-debug";
+
+Release Verify(const Settings& c, const fs::path& directory, ReleaseTrust trust = ReleaseTrust::Signed) {
   SafePath(directory);
   Require(fs::is_directory(directory) && !fs::is_symlink(fs::symlink_status(directory)),
           "release directory absent or symlinked");
   const auto manifest = Read(directory / "manifest", 1024);
-  Require(Signed(c, manifest, Read(directory / "manifest.sig", 16384)), "release signature verification failed");
+  const auto manifest_digest = DigestBytes(manifest);
+  // Only the installer creates this marker, inside an installed release.
+  const auto marker = directory / kUnsignedDebugMarker;
+  const bool installed_debug =
+      trust == ReleaseTrust::Installed && fs::symlink_status(marker).type() != fs::file_type::not_found;
+  const bool unsigned_debug = trust == ReleaseTrust::LocalDebugInput || installed_debug;
+  if (unsigned_debug) {
+    Require(c.allow_unsigned_local, "unsigned local releases require FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1");
+    if (installed_debug) {
+      PrivateFile(marker);
+      Require(Read(marker, 65) == manifest_digest + "\n", "unsigned debug manifest changed since installation");
+    }
+  } else {
+    Require(Signed(c, manifest, Read(directory / "manifest.sig", 16384)), "release signature verification failed");
+  }
   const auto fields = KeyValues(manifest);
   // `host_interface` is the one optional field: a manifest without it was
   // built against interface 1.
@@ -820,7 +843,12 @@ Release Verify(const Settings& c, const fs::path& directory) {
   };
   const auto format = get("format");
   Require((format == "1" && fixed_fields == 7) || (format == "2" && fixed_fields == 9), "unsupported release manifest");
-  Release release{get("version"), get("sha256"), "", Integer(get("bytes"), 134217728)};
+  Release release{.version = get("version"),
+                  .digest = get("sha256"),
+                  .source = "",
+                  .bytes = Integer(get("bytes"), 134217728),
+                  .manifest_digest = manifest_digest,
+                  .unsigned_debug = unsigned_debug};
   if (names_interface) {
     release.host_interface = static_cast<unsigned>(Integer(get("host_interface"), kHostInterfaceLimit));
     Require(release.host_interface >= 1, "invalid host interface in release manifest");
@@ -981,6 +1009,11 @@ class Controller final {
   FileDescriptor lock_;
   std::optional<ReleaseLedger> ledger_;
   DashboardCache* dashboard_;
+  Deployment NewDeployment(const Release& release) {
+    auto record = ledger_->New(release.version, release.digest, release.source);
+    record.verified = !release.unsigned_debug;
+    return record;
+  }
   bool recovering_ = false;
   IncidentCounts baseline_nodes_, baseline_providers_;
   double baseline_p95_ = 0;
@@ -1061,7 +1094,7 @@ class Controller final {
   void SetObservationCacheWatch(bool enabled);
   void Recover();
   bool CheckPromotionWatch(std::string_view state);
-  void Update(const fs::path& package, std::string_view source = {});
+  void Update(const fs::path& package, std::string_view source = {}, ReleaseTrust trust = ReleaseTrust::Signed);
   void Adopt();
   void Identity(const Release& release);
   void Boot(Deployment& record, const Release& release, bool check_auth = false);
@@ -2331,10 +2364,10 @@ void Controller::Adopt() {
   if (ledger_->Head().active || !Running()) return;
   const auto selected = Target(c_.root / "app/current");
   Require(selected != "NONE", "running node has no selected release");
-  const auto release = Verify(c_, c_.root / "app" / selected);
+  const auto release = Verify(c_, c_.root / "app" / selected, ReleaseTrust::Installed);
   Identity(release);
   Require(Healthy(release.metadata ? release.digest : ""), "existing worker is not ready for adoption");
-  auto record = ledger_->New(release.version, release.digest, release.source);
+  auto record = NewDeployment(release);
   Require(ledger_->Head().instances < kMaxPublicInteger, "instance IDs exhausted");
   record.instance = ++ledger_->Head().instances;
   record.phase = "stable";
@@ -2452,7 +2485,7 @@ void Controller::Stop(std::string reason) {
 void Controller::Start(std::string reason, uint64_t previous, bool check_auth) {
   const auto target = Target(c_.root / "app/current");
   Require(target != "NONE", "current release absent");
-  const auto release = Verify(c_, c_.root / "app" / target);
+  const auto release = Verify(c_, c_.root / "app" / target, ReleaseTrust::Installed);
   Require(Read(c_.root / "storage-epoch", 16) == "1\n", "unsupported storage epoch");
   if (Running()) {
     Identity(release);
@@ -2462,7 +2495,7 @@ void Controller::Start(std::string reason, uint64_t previous, bool check_auth) {
     return;
   }
   if (reason == "supervised-restart") restarted_release_ = release.digest;
-  auto record = ledger_->New(release.version, release.digest, release.source);
+  auto record = NewDeployment(release);
   record.reason = std::move(reason);
   record.previous = previous;
   ledger_->Save(record);
@@ -2601,7 +2634,7 @@ fs::path Controller::CopyDatabase(const std::string& label) {
     const auto selected = Target(c_.root / "app/current");
     if (selected == "NONE") (void)WriteBackupManifest(backup, "none", "none");
     else {
-      const auto release = Verify(c_, c_.root / "app" / selected);
+      const auto release = Verify(c_, c_.root / "app" / selected, ReleaseTrust::Installed);
       (void)WriteBackupManifest(backup, release.version, release.digest);
     }
     SyncDirectory(backup);
@@ -2670,7 +2703,7 @@ void Controller::Restore(const fs::path& folder) {
   move_all(c_.data, aside);
   bool restored = false;
   try {
-    const auto selected = Verify(c_, c_.root / "app" / Target(c_.root / "app/current"));
+    const auto selected = Verify(c_, c_.root / "app" / Target(c_.root / "app/current"), ReleaseTrust::Installed);
     (void)WriteBackupManifest(aside, selected.version, selected.digest);
     CopyTree(folder, c_.data, SteadyClock::now() + std::chrono::seconds(600), {lock_name, kBackupManifest});
     if (geteuid() == 0) {
@@ -2751,7 +2784,7 @@ void Controller::Recover() {
     Require(watch && old == "releases/" + watch->fallback, "post-promotion recovery watch is missing or mismatched");
     const auto current = Target(c_.root / "app/current");
     Require(current == old || current == "releases/" + watch->candidate, "post-promotion selection changed");
-    const auto fallback = Verify(c_, c_.root / "app" / old);
+    const auto fallback = Verify(c_, c_.root / "app" / old, ReleaseTrust::Installed);
     Require(fallback.digest == watch->fallback_digest && !fs::exists(c_.root / "quarantine" / fallback.digest),
             "post-promotion recovery release is no longer eligible");
     const auto failed = ledger_->Load(watch->deployment);
@@ -2784,7 +2817,7 @@ void Controller::Recover() {
     fs::remove(c_.root / "app/current");
     SyncDirectory(c_.root / "app");
   } else {
-    if (!watch) (void)Verify(c_, c_.root / "app" / old);
+    if (!watch) (void)Verify(c_, c_.root / "app" / old, ReleaseTrust::Installed);
     Select(c_, old);
     Start("rollback", failed_id, watch.has_value());
   }
@@ -2794,23 +2827,23 @@ void Controller::Recover() {
   std::cout << "Recovered previous binary; database retained without restoring "
                "stale data\n";
 }
-void Controller::Update(const fs::path& package, std::string_view source) {
+void Controller::Update(const fs::path& package, std::string_view source, ReleaseTrust trust) {
   Require(!fs::exists(c_.root / "pending"), "interrupted update: recover first");
   Adopt();
   Release release;
   try {
-    release = Verify(c_, package);
+    release = Verify(c_, package, trust);
     Require(source.empty() || release.source == source, "signed release does not match the requested source commit");
   } catch (...) {
     auto rejected = ledger_->New("unverified", "");
     rejected.verified = false;
     rejected.phase = "rejected";
     rejected.outcome = "not-promoted";
-    rejected.reason = "invalid-signed-package";
+    rejected.reason = trust == ReleaseTrust::LocalDebugInput ? "invalid-local-debug-package" : "invalid-signed-package";
     ledger_->Save(rejected);
     throw;
   }
-  auto record = ledger_->New(release.version, release.digest, release.source);
+  auto record = NewDeployment(release);
   record.previous = ledger_->Head().active;
   ledger_->Head().candidate = record.id;
   ledger_->Save(record);
@@ -2823,22 +2856,23 @@ void Controller::Update(const fs::path& package, std::string_view source) {
     const auto installed = c_.root / "app" / target;
     Phase(record, "staging");
     if (fs::exists(installed)) {
-      Require(Read(package / "manifest", 1024) == Read(installed / "manifest", 1024),
-              "version already exists with different content");
-      Require(Verify(c_, installed).source == release.source, "installed release identity does not match");
+      const auto existing = Verify(c_, installed, ReleaseTrust::Installed);
+      Require(existing.manifest_digest == release.manifest_digest && existing.unsigned_debug == release.unsigned_debug,
+              "version already exists with different content or signing mode");
     } else {
       const auto staging =
           c_.root / "app/releases" / (".upload-" + std::to_string(getpid()) + "-" + std::to_string(record.id));
       Directory(staging, 0700);
       try {
-        for (const char* name : {"fortis-node", "manifest", "manifest.sig"})
-          CopyFile(package / name, staging / name, false);
-        const auto copied = Verify(c_, staging);
-        Require(copied.version == release.version && copied.digest == release.digest && copied.source == release.source,
-                "staged release identity changed during upload");
+        CopyFile(package / "fortis-node", staging / "fortis-node", false);
+        CopyFile(package / "manifest", staging / "manifest", false);
+        if (!release.unsigned_debug) CopyFile(package / "manifest.sig", staging / "manifest.sig", false);
+        const auto copied = Verify(c_, staging, trust);
+        Require(copied.manifest_digest == release.manifest_digest, "staged release identity changed during upload");
+        if (release.unsigned_debug) AtomicFile(staging / kUnsignedDebugMarker, release.manifest_digest + "\n");
         Check(chmod((staging / "fortis-node").c_str(), 0555), "executable permissions");
-        for (const char* name : {"manifest", "manifest.sig"})
-          Check(chmod((staging / name).c_str(), 0444), "manifest permissions");
+        Check(chmod((staging / "manifest").c_str(), 0444), "manifest permissions");
+        if (!release.unsigned_debug) Check(chmod((staging / "manifest.sig").c_str(), 0444), "signature permissions");
         Check(chmod(staging.c_str(), 0555), "immutable release permissions");
         SyncDirectory(staging);
         fs::rename(staging, installed);
@@ -2864,8 +2898,9 @@ void Controller::Update(const fs::path& package, std::string_view source) {
     }
     Phase(record, "preflight");
     Preflight(installed, record.id);
-    const auto fallback =
-        old != "NONE" && old != target && Running() ? std::optional(Verify(c_, c_.root / "app" / old)) : std::nullopt;
+    const auto fallback = old != "NONE" && old != target && Running()
+                              ? std::optional(Verify(c_, c_.root / "app" / old, ReleaseTrust::Installed))
+                              : std::nullopt;
     if (old != "NONE" && release.host_interface >= 2 && !c_.readiness_token.empty()) {
       Require(Running(), "authenticated readiness requires a running release before update");
       CheckAuthenticatedCatalog(c_.port);
@@ -2908,7 +2943,8 @@ void Controller::Update(const fs::path& package, std::string_view source) {
     fs::remove(c_.root / "pending");
     SyncDirectory(c_.root);
     journal = false;
-    std::cout << "Verified and accepted release " << release.version << " " << release.digest << '\n';
+    std::cout << (release.unsigned_debug ? "Accepted unsigned debug release " : "Verified and accepted release ")
+              << release.version << " " << release.digest << '\n';
   } catch (...) {
     const auto error = std::current_exception();
     record.duration_ms = static_cast<uint64_t>(
@@ -3185,8 +3221,14 @@ void Controller::Action(const std::string& action, const fs::path& package, cons
   if (action == "update") {
     // A bare version names a release staged by `fetch`; a path names a folder.
     const auto selection = package.string();
-    if (selection.starts_with("commit:")) UpdateFromCommit(std::string_view(selection).substr(7));
-    else Update(package.is_absolute() ? package : c_.root / "staged" / package);
+    if (selection == "--unsigned") {
+      Require(local.is_absolute(), "usage: fortis update --unsigned /absolute/path/to/release");
+      Update(local, {}, ReleaseTrust::LocalDebugInput);
+    } else if (selection.starts_with("commit:")) {
+      UpdateFromCommit(std::string_view(selection).substr(7));
+    } else {
+      Update(package.is_absolute() ? package : c_.root / "staged" / package);
+    }
     PublishHealth();
     return;
   }
@@ -3280,15 +3322,16 @@ int main(int argc, char** argv) {
   (void)signal(SIGINT, OnSignal);
   (void)signal(SIGHUP, OnSignal);
   try {
-    Require(
-        argc >= 3 && (argc <= 4 ||
-                      (argc == 5 && (std::string_view(argv[2]) == "update-commit" ||
-                                     std::string_view(argv[2]) == "service" || std::string_view(argv[2]) == "env" ||
-                                     std::string_view(argv[2]) == "firewall" || std::string_view(argv[2]) == "cache"))),
-        "usage: native-controller CONFIG "
-        "start|stop|update|update-commit|auto-update|cache|service|env|firewall|recover|status|adopt|"
-        "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
-        "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]]");
+    Require(argc >= 3 &&
+                (argc <= 4 ||
+                 (argc == 5 && (std::string_view(argv[2]) == "update-commit" ||
+                                std::string_view(argv[2]) == "service" || std::string_view(argv[2]) == "env" ||
+                                std::string_view(argv[2]) == "firewall" || std::string_view(argv[2]) == "cache" ||
+                                (std::string_view(argv[2]) == "update" && std::string_view(argv[3]) == "--unsigned")))),
+            "usage: native-controller CONFIG "
+            "start|stop|update|update-commit|auto-update|cache|service|env|firewall|recover|status|adopt|"
+            "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
+            "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]|--unsigned /absolute/FOLDER]");
     const fs::path config = argv[1];
     const std::string action = argv[2];
     std::error_code unresolved;
