@@ -327,6 +327,37 @@ version `dev`.
 The README's [Trying your changes on your own computer](../README.md#trying-your-changes-on-your-own-computer)
 lists what to do with it once it runs.
 
+To test changes from the `node` checkout, follow the [manual node debug test](manual-node-debug-test.md).
+It covers building a Linux release, installing it in Docker with `fortis update --unsigned`,
+and transferring the same build to a test server over SSH.
+
+### Checking the two repositories together
+
+Node OS CI boots each newly built container twice in separate labs. The
+bundled-release smoke test checks the image as packaged. The stable-channel
+test suppresses the bundled release and lets Node OS download a signed build
+from `FortisNet/node`. It checks HTTPS, the signed deployment record, and DID
+persistence after a restart. Run that check against a loaded image built for
+your Docker engine's architecture.
+
+```sh
+FORTIS_TEST_MODE=stable ./image/test-container.sh fortis-node-os:dev
+```
+
+The node repository's compatibility workflow uses the same harness in
+`candidate` mode. It boots the published Node OS image, adds a disposable
+test public key as a recovery key, and upgrades from the bundled release to
+the candidate signed by that key. The workflow reports the candidate source
+commit, Node OS harness commit, published image digest, serving release hash
+and DID check. Merge changes to the shared harness into Node OS `main`
+before enabling a node workflow that uses them. For distinct node binaries,
+the workflow also replays the [crash-loop rollback test](automatic-rollback.md)
+on the same published image. It checks the previous release comes back,
+acknowledged writes survive, and the next signed update check skips the failed
+artifact.
+
+### Image smoke test metadata
+
 Use `docker image inspect fortis-node-os:dev` to see the
 `org.opencontainers.image.revision` label. Inside the container,
 `cat /etc/fortis-image` shows the build tag, base Git commit, and
@@ -352,9 +383,10 @@ a very good reason.
 - **Whatever talks to the network has no privileges.** Certificate requests,
   downloads and the address lookup run as their own unprivileged users. The
   administrator's side verifies everything they bring back before using it.
-- **Nothing is trusted but signatures.** The release store, the certificate
-  authority's answers and the address lookup are all checked. A host accepts
-  only node releases signed by the key that was built into its image.
+- **Release signatures are checked by default.** Node OS verifies release store downloads and
+  ordinary installs against its trusted key. An administrator can explicitly allow a local
+  unsigned install on a [debug test host](manual-node-debug-test.md). The certificate
+  authority's answers and the address lookup are also checked.
 - **Not tied to one cloud.** Nothing in `orchestrator/` or `image/` may
   depend on one cloud. Cloud differences are handled by `tiny-cloud` in the
   image; no package or kernel driver is removed because one cloud does not

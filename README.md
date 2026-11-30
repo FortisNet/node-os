@@ -59,12 +59,15 @@ can also [build them yourself](#building).
 
 ### On a cloud, from the disk image
 
-1. Upload `fortis-node-os-x86_64-COMMIT.qcow2` as a custom image. On
-   DigitalOcean: **Images**, **Custom Images**, **Upload**; for the
-   distribution choose the generic entry ("Unknown" or "Other").
+1. Upload `fortis-node-os-x86_64-COMMIT.qcow2` as a custom image to a
+   provider that supports its first-boot provisioning.
 2. Create a virtual machine from it, with your SSH key.
 3. Open `http://ADDRESS/` to see first-boot progress. When the certificate
    and node are ready, open `https://ADDRESS/`.
+
+For DigitalOcean, use the Docker instructions below. Before treating the
+custom disk image as supported there, verify the exact release on a test
+Droplet. [Cloud boot check](docs/first-boot.md#checking-a-disk-image-on-a-test-vm)
 
 ### On a server with Docker
 
@@ -472,6 +475,7 @@ of the image pin.
 | [docs/fortis-did.md](docs/fortis-did.md) | The node's post-quantum identity and the key service that keeps its keys from the node |
 | [image/README.md](image/README.md) | Exactly what is in the images, and why |
 | [docs/development.md](docs/development.md) | Layout of the code, the gate, release builds and the rules the design keeps |
+| [docs/manual-node-debug-test.md](docs/manual-node-debug-test.md) | Build a node from your checkout, copy it into Docker or over SSH, and test it with `fortis update --unsigned` |
 | [docs/releasing.md](docs/releasing.md) | What the pipeline builds and publishes, how to check a download, and how a release is made |
 | [docs/release-signing.md](docs/release-signing.md) | How node releases are signed and pinned, and what to do when a release, the key or the secret is lost (for people and AI agents) |
 
@@ -529,8 +533,14 @@ name, for example `https://127.0.0.1:50858/` and
 | Remove it | Run the cleanup command printed by the smoke test |
 
 The development image carries the node release from its published base.
-To test the service controls with a node built from your checkout, use
-the [manual Docker guide](https://github.com/FortisNet/node/blob/main/docs/manual-docker-test.md).
+To try your code in that host, follow the [manual node debug test](docs/manual-node-debug-test.md).
+To test signing and service controls, follow the [signed manual Docker test](https://github.com/FortisNet/node/blob/main/docs/manual-docker-test.md).
+
+For a repeatable lab with the sibling `node` checkout, use
+`python3 tools/dev-lab.py up`, followed by `python3 tools/dev-lab.py update`.
+The [quick Docker lab](docs/manual-node-debug-test.md#quick-docker-lab) lists
+the options for reusing an image, installing a prebuilt release, choosing
+another port, and cleaning up.
 
 ## Release and deployment status
 

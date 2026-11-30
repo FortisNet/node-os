@@ -282,6 +282,9 @@ roll back on failure.
 
 Use this on a development host to try a locally built node before it has a
 release signature. The option is off by default.
+The [manual node debug test](manual-node-debug-test.md) walks through building
+the executable, uploading it in Docker or over SSH, and checking the running
+version.
 
 1. On an existing test host, set
    `FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1` in the administrator-owned

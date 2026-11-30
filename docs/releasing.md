@@ -40,8 +40,14 @@ flowchart LR
    in SPDX format) and a report of known vulnerabilities in it.
 4. **Test.** Each container image is started on a runner of its own
    processor family, beside a stand-in certificate authority, and must reach
-   "node serving over HTTPS under its system call filter".
+   "node serving over HTTPS under its system call filter". A second boot for
+   each image disables the bundled release and checks that the current signed
+   stable node can be downloaded from GitHub. Both retain the same DID after
+   restart.
 5. **Publish.** Only for pushes, and only when everything above passed.
+   For a disk image intended for a cloud provider, run the
+   [cloud boot check](first-boot.md#checking-a-disk-image-on-a-test-vm) on a
+   test VM provisioned from that exact image.
 
 ## Before merging a pull request
 
