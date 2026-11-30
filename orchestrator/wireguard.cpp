@@ -317,7 +317,10 @@ class Kernel {
   void Discard(const std::string& key) noexcept {
     try {
       (void)Command({"/usr/bin/wg", "set", kInterface, "peer", key, "remove"}, 3, kMaxResponse);
-    } catch (const std::exception&) {}
+    } catch (const std::exception& error) {
+      // Without a firewall entry the leftover peer can pass no traffic.
+      std::cerr << "WireGuard peer entry was not removed: " << error.what() << '\n';
+    }
   }
 
   const std::string& Key() const { return public_key_; }
@@ -648,7 +651,11 @@ class Leases {
           Checkpoint();
           next_checkpoint_ = clock + std::chrono::minutes(1);
         }
-      } catch (const std::exception&) {}
+        unpublished_ = false;
+      } catch (const std::exception& error) {
+        if (!unpublished_) std::cerr << "WireGuard report was not written: " << error.what() << '\n';
+        unpublished_ = true;  // Say it once, not every five seconds.
+      }
     } catch (const std::exception&) {
       sampled_ = false;
       if (updates::interrupted) return false;
@@ -827,8 +834,7 @@ class Leases {
            ",\"peerLimit\":" + std::to_string(options_.peer_limit) +
            ",\"udpPacketsPerSecond\":" + std::to_string(options_.udp_packets) +
            ",\"peerKbytesPerSecond\":" + std::to_string(options_.peer_kbytes) +
-           ",\"totalKbytesPerSecond\":" + std::to_string(options_.total_kbytes) +
-           ",\"lastFailure\":" + last_failure_ +
+           ",\"totalKbytesPerSecond\":" + std::to_string(options_.total_kbytes) + ",\"lastFailure\":" + last_failure_ +
            ",\"nodeManaged\":" + (options_.delegated ? "true}" : "false}");
   }
 
@@ -886,6 +892,7 @@ class Leases {
   SteadyClock::time_point next_sample_{};
   SteadyClock::time_point next_checkpoint_{};
   bool sampled_ = false;
+  bool unpublished_ = false;
   unsigned failed_samples_ = 0;
   uint64_t observed_ = 0;
   std::string last_failure_ = "null";
@@ -916,7 +923,10 @@ void DropPrivileges() {
 void RecordFailure(const fs::path& state, std::string_view reason) noexcept {
   try {
     AtomicFile(state / "last-failure", std::to_string(NowMs()) + ' ' + std::string(reason.substr(0, 512)) + '\n');
-  } catch (const std::exception&) {}
+  } catch (const std::exception& error) {
+    // The caller rethrows the failure itself, which reaches the log.
+    std::cerr << "WireGuard failure was not recorded: " << error.what() << '\n';
+  }
 }
 
 void Reply(int client, std::string_view message) { (void)send(client, message.data(), message.size(), MSG_NOSIGNAL); }
