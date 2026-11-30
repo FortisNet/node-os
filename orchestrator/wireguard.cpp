@@ -323,7 +323,9 @@ class Kernel {
     const auto https = std::to_string(options_.https_port);
     const auto address = options_.prefix + "1";
     std::string rules =
-        "destroy table inet fortis_wireguard\n"
+        // Start from an empty table whether or not one exists. `destroy table`
+        // would say the same in one line but needs Linux 6.3.
+        "add table inet fortis_wireguard\ndelete table inet fortis_wireguard\n"
         "table inet fortis_wireguard {\n"
         "  map peer_in { type ipv4_addr : verdict; size 128; }\n"
         "  map peer_out { type ipv4_addr : verdict; size 128; }\n"
