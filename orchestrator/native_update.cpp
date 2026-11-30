@@ -514,7 +514,11 @@ NodeContainer NodeRuntime(const Settings& c) {
   environment.erase("FORTIS_FIREWALL_AUDIT_FD");
   environment.erase("FORTIS_FIREWALL_AUDIT_STATS");
   environment.erase("FORTIS_WIREGUARD_SOCKET");
-  if (c.https) environment["FORTIS_WIREGUARD_SOCKET"] = wireguard::kSocketPath;
+  // The helper behind the socket needs root, and so does its directory under
+  // /run. A controller without root (a development run, the tests) has no
+  // helper to offer, and the node then leaves its WireGuard routes out.
+  const bool wireguard_socket = c.https && geteuid() == 0;
+  if (wireguard_socket) environment["FORTIS_WIREGUARD_SOCKET"] = wireguard::kSocketPath;
   environment["FORTIS_KV_DIR"] = "/data";
   environment["FORTIS_KV_LOCK_MODE"] = "native";
   environment.try_emplace("FORTIS_CA_BUNDLE_PATH", "/etc/ssl/certs/ca-certificates.crt");
@@ -535,7 +539,7 @@ NodeContainer NodeRuntime(const Settings& c) {
   node.mounts.push_back(Bound("/data", c.data, true));
   node.mounts.push_back(Bound("/deployment", c.root / "deployment/public", false));
   if (!c.sandbox_control.empty()) node.mounts.push_back(Bound("/run/fortis-sandbox", c.sandbox_control, false));
-  if (c.https) {
+  if (wireguard_socket) {
     wireguard::PrepareSocketDirectory();
     node.mounts.push_back(Bound(wireguard::kSocketDirectory, wireguard::kSocketDirectory, false));
   }

@@ -1,5 +1,6 @@
 #include "pages.h"
 #include "maintenance_cache.h"
+#include <algorithm>
 #include <ctime>
 
 namespace fortis::host::updates {
@@ -236,6 +237,11 @@ std::string NodeServices(const HostFacts& facts) {
              (linked ? "</a>" : "</div>") + "</li>";
   }
   std::string body = "<ul class=\"services\">" + items + "</ul>";
+  // WireGuard is the host's own row and is always listed. The other rows come
+  // from the node's report, so say when that report is missing.
+  if (std::none_of(facts.services.begin(), facts.services.end(),
+                   [](const auto& service) { return service.id != "wireguard"; }))
+    body = "<p class=\"note\">Service report unavailable.</p>" + body;
   return Section("services", "Node services",
                  std::to_string(on) + " OF " + std::to_string(facts.services.size()) + " ENABLED", body);
 }

@@ -159,6 +159,11 @@ while True:
 '''
 
 
+# The host's own service row. It is always listed, so the first page can link
+# to its dashboard, and it is off unless the operator enables it.
+WIREGUARD_ROW = {'name': 'WireGuard Protocol', 'enabled': False, 'id': 'wireguard', 'page': '/wireguard', 'api': ''}
+
+
 @unittest.skipUnless(os.uname().sysname == 'Linux', 'Linux host controller; runs in make verify')
 class NativeUpdateTest(unittest.TestCase):
     @classmethod
@@ -879,7 +884,7 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertEqual(json.loads(self.published('node.json'))['services'], [
             {'name': 'Network catalog', 'enabled': True},
             {'name': 'Price discovery', 'enabled': True, 'id': 'prices',
-             'page': '/prices', 'api': '/api/v1/prices'}])
+             'page': '/prices', 'api': '/api/v1/prices'}, WIREGUARD_ROW])
         self.assertIn('<a class="service" href="/prices">', page)
         self.assertIn('<a class="service" href="/networks"><span class="dot ok" aria-hidden="true"></span>'
                       '<div><strong>Network catalog</strong>', page)
@@ -904,7 +909,7 @@ FORTIS_NATIVE_RELEASE_STORE=
         page = self.published('index.html')
         self.assertIn('The node is stopped', page)
         self.assertIn('Service report unavailable.', page)
-        self.assertEqual(json.loads(self.published('node.json'))['services'], [])
+        self.assertEqual(json.loads(self.published('node.json'))['services'], [WIREGUARD_ROW])
 
     def test_pages_show_the_public_identity(self):
         # The key service publishes the public part of the identity; the pages show it.
@@ -953,12 +958,12 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.env_file.write_text('NODE_ENV=development\nFORTIS_NATIVE_NEWS_CANARY=1\nFORTIS_NATIVE_AI_CANARY=0\n'
                                  'FORTIS_NATIVE_PRICE_ROUTE_CANARY=0\nPROVIDER_API_KEY=secret-provider-key-123\n')
         self.run_action('tick')
-        self.assertEqual(json.loads(self.published('node.json'))['services'], [])
+        self.assertEqual(json.loads(self.published('node.json'))['services'], [WIREGUARD_ROW])
         self.assertIn('Service report unavailable.', self.published('index.html'))
         self.run_action('update', self.release)
         services = {s['name']: s['enabled'] for s in json.loads(self.published('node.json'))['services']}
-        self.assertEqual(services, {'Price discovery': True, 'Network catalog': True})
-        self.assertIn('2 OF 2 ENABLED', self.published('index.html'))
+        self.assertEqual(services, {'Price discovery': True, 'Network catalog': True, 'WireGuard Protocol': False})
+        self.assertIn('2 OF 3 ENABLED', self.published('index.html'))
         for name in ('index.html', 'health.html', 'health.json', 'node.json'):
             self.assertNotIn('secret-provider-key-123', self.published(name))
             self.assertNotIn('FORTIS_NATIVE_NEWS_CANARY', self.published(name))
@@ -1191,7 +1196,10 @@ FORTIS_NATIVE_RELEASE_STORE=
             expect(b'> [off] Network catalog')
             os.write(master, b' ')
             expect(b'> [on ] Network catalog')
+            # Left from the first tab wraps to the last one, WireGuard.
             os.write(master, b'\x1b[D\x1b[D')
+            expect(b'[9 WireGuard]')
+            os.write(master, b'\x1b[D')
             expect(b'[8 Firewall]')
             if os.geteuid() == 0:
                 expect(b'192.0.2.123')
