@@ -67,7 +67,7 @@ A thousand users need more than a thousand leases. Size these together.
 | Leases | `fortis wireguard set ADDRESS 10.247.160.1`, then `SUBNET_BITS 20`, then `PEERS 1100` | A /24 holds 253 leases. |
 | Traffic limits | `UDP_PACKETS`, `UDP_SOURCE_PACKETS`, `PEER_KBYTES`, `TOTAL_KBYTES` | The defaults are for a pilot: 2000 packets and 1024 kbytes a second for everyone together. Users behind one address share `UDP_SOURCE_PACKETS`. |
 | HTTPS connections | `fortis env set FORTIS_HTTPS_MAX_CONNECTIONS` | The node accepts 256 connections by default, tunnel and public together. Each connection in use costs about 60 KiB of memory, so 2048 need about 120 MiB. Every tunnel user has an own address, so the per-address limit of 224 does not need raising for them. |
-| HTTP workers | `fortis env set FORTIS_HTTP_MAX_WORKERS` | Four workers always run. With a higher value, for example `16`, the node starts more while requests wait and retires them when idle. |
+| HTTP workers | Nothing to set | Four workers always run. The node starts more while requests wait and retires them when idle, up to four per processor (at least 8, at most 32). `fortis env set FORTIS_HTTP_MAX_WORKERS` overrides that maximum, and `4` keeps the pool fixed. |
 
 `fortis env set NAME` reads the value from standard input and restarts the node. See the node's [HTTPS limits](https://github.com/FortisNet/node/blob/main/docs/native-https.md) for the ranges. Watch `host` in `fortis wireguard status` while users connect: rising `udpReceiveBufferErrors` or `softnetDropped` mean the host cannot keep up with the packets, and `cpuSoftirqTicks` shows the processor time spent on them.
 
