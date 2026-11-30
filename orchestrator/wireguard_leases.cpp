@@ -18,7 +18,7 @@ using updates::Read;
 using updates::Require;
 
 constexpr size_t kMaxBlocked = 1024;
-constexpr size_t kLeaseFileBytes = 64 * 1024;  // 128 leases with an IPv6 endpoint each need about 21 KB.
+constexpr size_t kLeaseFileBytes = 1024 * 1024;  // 4096 leases with an IPv6 endpoint each need about 670 KB.
 
 std::optional<unsigned> Number(std::string_view value, unsigned max) {
   unsigned result = 0;
@@ -68,6 +68,34 @@ std::string BlockedJson(const std::set<std::string>& blocked) {
   return text + ']';
 }
 }  // namespace
+
+std::string Options::Address(unsigned number) const {
+  const uint32_t ip = gateway - 1 + number;
+  return std::to_string(ip >> 24) + '.' + std::to_string((ip >> 16) & 255) + '.' + std::to_string((ip >> 8) & 255) +
+         '.' + std::to_string(ip & 255);
+}
+
+// The subnet's first address is the network, its last the broadcast address.
+unsigned Options::LastAddress() const {
+  return static_cast<unsigned>(std::min<uint64_t>(kMaxPeers + 1, (uint64_t{1} << (32 - subnet_bits)) - 2));
+}
+
+bool ApplySoftOptions(const Options& wanted, Options* current) {
+  Options merged = *current;
+  merged.endpoint = wanted.endpoint;
+  merged.peer_limit = wanted.peer_limit;
+  merged.lease_seconds = wanted.lease_seconds;
+  merged.enroll_cooldown_seconds = wanted.enroll_cooldown_seconds;
+  merged.public_min_peers = wanted.public_min_peers;
+  merged.delegated = wanted.delegated;
+  const bool same = merged.gateway == wanted.gateway && merged.subnet_bits == wanted.subnet_bits &&
+                    merged.port == wanted.port && merged.udp_packets == wanted.udp_packets &&
+                    merged.udp_source_packets == wanted.udp_source_packets &&
+                    merged.peer_kbytes == wanted.peer_kbytes && merged.total_kbytes == wanted.total_kbytes &&
+                    merged.https_port == wanted.https_port && merged.fwmark == wanted.fwmark;
+  if (same) *current = merged;
+  return same;
+}
 
 std::vector<std::string> Words(const std::string& text) {
   std::istringstream stream(text);
@@ -150,7 +178,7 @@ void Leases::Restore() {
     if (fields.empty()) continue;
     // One record that cannot be used must not keep every other peer offline.
     Lease lease;
-    if (!ParseLeaseLine(fields, &lease)) {
+    if (!ParseLeaseLine(fields, &lease) || lease.address > options_.LastAddress()) {
       rejected.append(line).append("\n");
       continue;
     }
@@ -166,8 +194,24 @@ void Leases::Restore() {
       continue;
     }
     lease.steady_deadline = Steady() + std::chrono::milliseconds(lease.expiry - now);
-    const auto peer = peers_.emplace(fields[0], std::move(lease)).first;
-    if (peer->second.address && Install(peer->first, peer->second) == Installed::kExpired) peers_.erase(peer);
+    peers_.emplace(fields[0], std::move(lease));
+  }
+  // All claimed leases go in together: one WireGuard call and one firewall
+  // transaction, however many there are. If the kernel refuses the batch,
+  // each lease is tried alone so that only the one at fault stays out.
+  std::vector<BatchPeer> batch;
+  batch.reserve(peers_.size());
+  for (const auto& [id, lease] : peers_) {
+    if (!lease.address) continue;
+    const auto secret = Secret(id);
+    batch.push_back({lease.key, lease.address, lease.expiry, lease.keepalive, lease.endpoint,
+                     fs::is_regular_file(secret) ? secret : fs::path()});
+  }
+  if (!batch.empty() && !kernel_.AddAll(batch)) {
+    for (auto peer = peers_.begin(); peer != peers_.end();) {
+      if (peer->second.address && Install(peer->first, peer->second) == Installed::kExpired) peer = peers_.erase(peer);
+      else ++peer;
+    }
   }
   if (!rejected.empty()) {
     AtomicFile(fs::path(file_.string() + ".rejected"), rejected);
@@ -224,7 +268,12 @@ std::string Leases::Handle(uid_t uid, const std::vector<std::string>& words) {
   }
   if (uid != 0) return "DENIED";
   if (words.size() == 1 && op == "status") return Status();
-  if (words.size() == 1 && (op == "peers" || op == "peers-cached")) return List(op == "peers");
+  if ((words.size() == 1 || words.size() == 2) && (op == "peers" || op == "peers-cached")) {
+    const auto page =
+        Number(words.size() == 2 ? std::string_view(words[1]) : std::string_view("0"), kMaxPeers / kPeersPerPage);
+    if (!page) return "INVALID";
+    return List(op == "peers", *page);
+  }
   if (words.size() == 1 && op == "reload") {
     updates::interrupted = 1;
     return "OK";
@@ -279,17 +328,22 @@ bool Leases::Sample(bool force) {
   const auto now = Now();
   bool lost = false;
   try {
-    const auto policy = kernel_.PolicyText();
-    const auto counters = ParseCounters(policy);
+    // Every sample reads the counters and the two lease maps, which stay
+    // small. The whole table, with every lease chain, is read once a minute.
+    const bool audit = clock >= next_audit_;
+    const auto counters = ParseCounters(kernel_.CountersText());
+    const auto index = IndexPolicy(audit ? kernel_.PolicyText() : kernel_.MapsText());
+    if (audit) next_audit_ = clock + std::chrono::minutes(1);
     std::map<std::string, PeerReading> readings;
     if (!peers_.empty()) readings = kernel_.ReadPeers();
+    host_ = kernel_.ReadHost();
     Traffic global{
         .udp = counters.at("udp_dropped"), .peer = counters.at("peer_dropped"), .total = counters.at("total_dropped")};
     Traffic delta = Delta(firewall_, global);
     unsigned configured = 0, recent = 0;
     for (auto& [device, lease] : peers_) {
       if (!lease.address) continue;
-      if (!LeasePolicyIntact(policy, options_.prefix + std::to_string(lease.address), lease.address)) {
+      if (!LeaseIndexed(index, options_.Address(lease.address), lease.address, audit)) {
         lost = true;
         break;
       }
@@ -346,7 +400,7 @@ void Leases::Publish(uint64_t now, unsigned configured, unsigned recent, const T
   // The current, still changing bucket is here. Closed buckets are in the
   // history file, which is written once per bucket and not every sample.
   report += ",\"udpDrops\":" + std::to_string(global.udp) + ",\"peerDrops\":" + std::to_string(global.peer) +
-            ",\"aggregateDrops\":" + std::to_string(global.total) +
+            ",\"aggregateDrops\":" + std::to_string(global.total) + ",\"host\":" + HostJson(host_) +
             ",\"historyPath\":\"/wireguard-history.json\",\"buckets\":" +
             history_.Json(now, 0, 1, options_.public_min_peers) + "}";
   // A full disk must not look like lost kernel state. The last report
@@ -491,12 +545,18 @@ std::string Leases::Enroll(const std::string& id, const std::string& key) {
   }
   auto& lease = found->second;
   if (!lease.address) {
-    for (unsigned address = 2; address <= kMaxPeers + 1; ++address) {
-      if (!AddressFree(address)) continue;
+    // The lowest free number. One pass over the leases, not one per candidate.
+    std::set<unsigned> used;
+    for (const auto& [other, held] : peers_) used.insert(held.address);
+    for (unsigned address = 2; address <= options_.LastAddress(); ++address) {
+      if (used.contains(address)) continue;
       lease.address = address;
       break;
     }
-    Require(lease.address != 0, "WireGuard address pool exhausted");
+    if (!lease.address) {
+      history_.Record(now, Traffic{.refused = 1});
+      return "FULL";
+    }
     Save();
     const auto installed = Install(id, lease);
     if (installed == Installed::kExpired) {
@@ -510,8 +570,8 @@ std::string Leases::Enroll(const std::string& id, const std::string& key) {
     }
   }
   return "{\"serverPublicKey\":" + Quote(kernel_.Key()) + ",\"endpoint\":" + Quote(options_.endpoint) +
-         ",\"address\":" + Quote(options_.prefix + std::to_string(lease.address) + "/32") + ",\"allowedIps\":[" +
-         Quote(options_.prefix + "1/32") + "],\"expiresAtMs\":" + std::to_string(lease.expiry) + "}";
+         ",\"address\":" + Quote(options_.Address(lease.address) + "/32") + ",\"allowedIps\":[" +
+         Quote(options_.Address(1) + "/32") + "],\"expiresAtMs\":" + std::to_string(lease.expiry) + "}";
 }
 
 std::string Leases::Revoke(const std::string& id) {
@@ -544,7 +604,8 @@ std::string Leases::Status() const {
       std::count_if(peers_.begin(), peers_.end(), [](const auto& row) { return row.second.address; });
   return "{\"enabled\":true,\"kernelAvailable\":true,\"interface\":\"fortis-wg0\",\"publicKey\":" +
          Quote(kernel_.Key()) + ",\"endpoint\":" + Quote(options_.endpoint) +
-         ",\"listenPort\":" + std::to_string(options_.port) + ",\"address\":" + Quote(options_.prefix + "1/24") +
+         ",\"listenPort\":" + std::to_string(options_.port) +
+         ",\"address\":" + Quote(options_.Address(1) + "/" + std::to_string(options_.subnet_bits)) +
          ",\"fwmark\":" + std::to_string(options_.fwmark) + ",\"httpsPort\":" + std::to_string(options_.https_port) +
          ",\"leaseSeconds\":" + std::to_string(options_.lease_seconds) +
          ",\"configuredPeers\":" + std::to_string(configured) + ",\"reservedSlots\":" + std::to_string(peers_.size()) +
@@ -554,23 +615,27 @@ std::string Leases::Status() const {
          ",\"peerKbytesPerSecond\":" + std::to_string(options_.peer_kbytes) +
          ",\"totalKbytesPerSecond\":" + std::to_string(options_.total_kbytes) +
          ",\"enrollCooldownSeconds\":" + std::to_string(options_.enroll_cooldown_seconds) +
-         ",\"publicMinPeers\":" + std::to_string(options_.public_min_peers) + ",\"lastFailure\":" + last_failure_ +
-         ",\"nodeManaged\":" + (options_.delegated ? "true}" : "false}");
+         ",\"publicMinPeers\":" + std::to_string(options_.public_min_peers) + ",\"host\":" + HostJson(host_) +
+         ",\"lastFailure\":" + last_failure_ + ",\"nodeManaged\":" + (options_.delegated ? "true}" : "false}");
 }
 
 std::string Leases::PeerFields(std::string_view id, const Lease& lease) const {
   return "\"deviceId\":" + Quote(id) + ",\"publicKey\":" + Quote(lease.key) +
-         ",\"address\":" + (lease.address ? Quote(options_.prefix + std::to_string(lease.address)) : "null") +
+         ",\"address\":" + (lease.address ? Quote(options_.Address(lease.address)) : "null") +
          ",\"expiresAtMs\":" + std::to_string(lease.expiry) + ",\"lastHandshake\":" + std::to_string(lease.handshake) +
          ",\"rxBytes\":" + std::to_string(lease.totals.rx) + ",\"txBytes\":" + std::to_string(lease.totals.tx) +
          ",\"peerDrops\":" + std::to_string(lease.totals.peer) +
          ",\"keepaliveSeconds\":" + std::to_string(lease.keepalive);
 }
 
-std::string Leases::List(bool force) {
+std::string Leases::List(bool force, unsigned page) {
   Sample(force);
   std::string result = "[";
+  unsigned index = 0;
   for (const auto& [id, lease] : peers_) {
+    const auto at = index++;
+    if (at < page * kPeersPerPage) continue;
+    if (at >= (page + 1) * kPeersPerPage) break;
     if (result.size() > 1) result += ',';
     result.append("{").append(PeerFields(id, lease)).append("}");
   }
@@ -591,7 +656,7 @@ std::string Leases::Detail(const std::string& id, std::string_view page_value, b
     report += ",\"configuredEndpoint\":" + Quote(lease.endpoint);
   }
   return report + ",\"allowedIps\":[" +
-         (lease.address ? Quote(options_.prefix + std::to_string(self ? 1 : lease.address) + "/32") : "") +
+         (lease.address ? Quote(options_.Address(self ? 1 : lease.address) + "/32") : "") +
          "],\"observedAtMs\":" + std::to_string(observed_) + ",\"bucketMs\":" + std::to_string(kBucketMs) +
          ",\"historyBuckets\":" + std::to_string(kHistoryBuckets) + ",\"page\":" + std::to_string(*page) +
          ",\"pageSize\":" + std::to_string(kPeerPageSize) +

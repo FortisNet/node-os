@@ -33,9 +33,20 @@ constexpr char kInterface[] = "fortis-wg0";
 constexpr char kTable[] = "fortis_wireguard";
 constexpr size_t kMaxRequest = 256;
 constexpr std::string_view kSettingsPrefix = "FORTIS_NATIVE_WIREGUARD_";
-constexpr std::array<std::string_view, 13> kSettings = {
-    "UDP_SOURCE_PACKETS", "ENROLL_COOLDOWN", "PUBLIC_MIN_PEERS", "ENDPOINT",     "ADDRESS",      "PORT",  "PEERS",
-    "LEASE_SECONDS",      "UDP_PACKETS",     "PEER_KBYTES",      "TOTAL_KBYTES", "NODE_MANAGED", "FWMARK"};
+constexpr std::array<std::string_view, 14> kSettings = {"SUBNET_BITS",
+                                                        "UDP_SOURCE_PACKETS",
+                                                        "ENROLL_COOLDOWN",
+                                                        "PUBLIC_MIN_PEERS",
+                                                        "ENDPOINT",
+                                                        "ADDRESS",
+                                                        "PORT",
+                                                        "PEERS",
+                                                        "LEASE_SECONDS",
+                                                        "UDP_PACKETS",
+                                                        "PEER_KBYTES",
+                                                        "TOTAL_KBYTES",
+                                                        "NODE_MANAGED",
+                                                        "FWMARK"};
 class UnsupportedKernel : public std::runtime_error {
  public:
   UnsupportedKernel() : std::runtime_error("Linux WireGuard is unavailable in this kernel") {}
@@ -55,8 +66,12 @@ Options Configure(const std::map<std::string, std::string>& settings, unsigned h
   in_addr parsed{};
   Require(inet_pton(AF_INET, address.c_str(), &parsed) == 1, "WireGuard address must be IPv4");
   const uint32_t ip = ntohl(parsed.s_addr);
-  Require((ip & 255) == 1 && ((ip >> 24) == 10 || (ip >> 20) == 0xac1 || (ip >> 16) == 0xc0a8),
-          "WireGuard address must be the first address in a private /24");
+  // A /24 holds 253 leases. A host with more needs a wider subnet, down to /16.
+  const auto subnet_bits = static_cast<unsigned>(Integer(value("SUBNET_BITS", "24"), 24));
+  Require(subnet_bits >= 16, "WireGuard subnet must be between /16 and /24");
+  const uint32_t host_mask = (uint32_t{1} << (32 - subnet_bits)) - 1;
+  Require((ip & host_mask) == 1 && ((ip >> 24) == 10 || (ip >> 20) == 0xac1 || (ip >> 16) == 0xc0a8),
+          "WireGuard address must be the first address in a private subnet of the configured size");
   auto endpoint = value("ENDPOINT", "");
   const auto colon = endpoint.rfind(':');
   Require(colon != std::string::npos && colon > 0 && colon <= 253 &&
@@ -65,7 +80,8 @@ Options Configure(const std::map<std::string, std::string>& settings, unsigned h
               Integer(std::string_view(endpoint).substr(colon + 1), 65535) != 0,
           "WireGuard requires an advertised hostname or IPv4 address and UDP port");
   Options options{.endpoint = std::move(endpoint),
-                  .prefix = address.substr(0, address.rfind('.') + 1),
+                  .gateway = ip,
+                  .subnet_bits = subnet_bits,
                   .port = number("PORT", "51820", 65535),
                   .peer_limit = number("PEERS", "32", kMaxPeers),
                   .lease_seconds = number("LEASE_SECONDS", "3600", 86400),
@@ -78,29 +94,50 @@ Options Configure(const std::map<std::string, std::string>& settings, unsigned h
                   .public_min_peers = number("PUBLIC_MIN_PEERS", "3", kMaxPeers),
                   .fwmark = static_cast<uint32_t>(Integer(value("FWMARK", "0"), UINT32_MAX)),
                   .delegated = Integer(value("NODE_MANAGED", "0"), 1) != 0};
+  Require(options.peer_limit + 1 <= options.LastAddress(),
+          "WireGuard subnet is too small for the peer limit; widen it with SUBNET_BITS or lower PEERS");
   return options;
 }
 
-void Tool(std::vector<std::string> command) {
+// Removing an interface takes the kernel a few milliseconds per peer, so
+// several seconds with a thousand of them. Cutting that short would leave
+// the helper's start and stop racing a removal that is still going on.
+constexpr unsigned kLinkDeleteSeconds = 120;
+
+void Tool(std::vector<std::string> command, unsigned seconds = 3) {
   const std::string program = fs::path(command.front()).filename().string();
-  if (Command(std::move(command), 3, kMaxResponse).exit != 0)
+  if (Command(std::move(command), seconds, kMaxResponse).exit != 0)
     throw std::runtime_error(program + " could not configure the WireGuard kernel interface or firewall");
 }
 
-std::string ReadTool(std::vector<std::string> command) {
-  auto result = Command(std::move(command), 3, kMaxResponse);
+std::string ReadTool(std::vector<std::string> command, size_t limit = kMaxResponse, unsigned seconds = 3) {
+  auto result = Command(std::move(command), seconds, limit);
   Require(result.exit == 0, "could not read WireGuard kernel state");
   return result.output;
 }
 
-bool OverlappingRoute(std::string_view route, uint32_t subnet) {
+// The first line of a small kernel file, or all of it up to `limit` bytes.
+// Files under /proc report no size, so they are read as a stream.
+std::string Slurp(const char* path, size_t limit, bool first_line = false) {
+  std::ifstream in(path, std::ios::binary);
+  std::string text;
+  if (first_line) std::getline(in, text);
+  else {
+    text.resize(limit);
+    in.read(text.data(), static_cast<std::streamsize>(limit));
+    text.resize(static_cast<size_t>(in.gcount()));
+  }
+  return text;
+}
+
+bool OverlappingRoute(std::string_view route, uint32_t subnet, unsigned subnet_bits) {
   const auto slash = route.find('/');
   const std::string address(route.substr(0, slash));
   in_addr parsed{};
   if (inet_pton(AF_INET, address.c_str(), &parsed) != 1) return false;
   const auto bits = slash == std::string_view::npos ? 32 : Integer(route.substr(slash + 1), 32);
   if (!bits) return false;  // The default route always covers the subnet.
-  const auto shift = 32 - std::min<uint64_t>(bits, 24);
+  const auto shift = 32 - std::min<uint64_t>(bits, subnet_bits);
   return (ntohl(parsed.s_addr) >> shift) == (subnet >> shift);
 }
 
@@ -134,7 +171,7 @@ std::pair<uint64_t, std::string> ReadFailure(const fs::path& state) {
 
 template <typename Callback>
 void EachPeerField(const char* field, Callback callback) {
-  std::istringstream rows(ReadTool({"/usr/bin/wg", "show", kInterface, field}));
+  std::istringstream rows(ReadTool({"/usr/bin/wg", "show", kInterface, field}, 4 * 1024 * 1024));
   for (std::string line; std::getline(rows, line);) {
     const auto words = Words(line);
     if (words.size() >= 2 && PublicKey(words.front())) callback(words);
@@ -159,9 +196,9 @@ class Kernel final : public KernelPort {
     // On a successful shutdown disable the link before taking away filtering.
     updates::interrupted = 0;
     try {
-      Tool({"/sbin/ip", "link", "delete", kInterface});
+      Tool({"/sbin/ip", "link", "delete", kInterface}, kLinkDeleteSeconds);
       if (machine_) Nft("flush chain inet fortis wireguard_input\nflush chain inet fortis wireguard_output\n");
-      (void)Command({"/usr/sbin/nft", "delete", "table", "inet", kTable}, 3);
+      (void)Command({"/usr/sbin/nft", "delete", "table", "inet", kTable}, 30);
     } catch (const std::exception&) { std::cerr << "WireGuard shutdown could not remove kernel state\n"; }
   }
 
@@ -175,15 +212,16 @@ class Kernel final : public KernelPort {
     // Recover the fixed, exclusively owned interface after an interrupted
     // controller. Keep old filtering until after the link is down.
     if (Command({"/sbin/ip", "link", "show", "dev", kInterface}, 3).exit == 0)
-      Tool({"/sbin/ip", "link", "delete", kInterface});
+      Tool({"/sbin/ip", "link", "delete", kInterface}, kLinkDeleteSeconds);
     in_addr subnet{};
-    const std::string network = options_.prefix + "0";
+    const std::string network = options_.Address(0);
     Require(inet_pton(AF_INET, network.c_str(), &subnet) == 1, "invalid WireGuard subnet");
     std::istringstream routes(ReadTool({"/sbin/ip", "-4", "route", "show"}));
     for (std::string line; std::getline(routes, line);) {
       const auto fields = Words(line);
       if (!fields.empty())
-        Require(!OverlappingRoute(fields[0], ntohl(subnet.s_addr)), "WireGuard subnet overlaps an existing route");
+        Require(!OverlappingRoute(fields[0], ntohl(subnet.s_addr), options_.subnet_bits),
+                "WireGuard subnet overlaps an existing route");
     }
     const auto link = Command({"/sbin/ip", "link", "add", kInterface, "type", "wireguard"}, 3, 1024, {}, true);
     if (link.exit) {
@@ -194,7 +232,8 @@ class Kernel final : public KernelPort {
     }
     Require(link.exit == 0, "could not create WireGuard interface; check the network settings");
     owns_interface_ = true;
-    Tool({"/sbin/ip", "-4", "addr", "add", options_.prefix + "1/24", "dev", kInterface});
+    Tool({"/sbin/ip", "-4", "addr", "add", options_.Address(1) + "/" + std::to_string(options_.subnet_bits), "dev",
+          kInterface});
     Tool({"/usr/bin/wg", "set", kInterface, "listen-port", std::to_string(options_.port), "fwmark",
           std::to_string(options_.fwmark), "private-key", key.string()});
     public_key_ = ReadTool({"/usr/bin/wg", "show", kInterface, "public-key"});
@@ -206,7 +245,7 @@ class Kernel final : public KernelPort {
 
   bool Add(const std::string& key, unsigned address, uint64_t expiry) override {
     if (expiry <= NowMs()) return false;
-    const auto ip = options_.prefix + std::to_string(address);
+    const auto ip = options_.Address(address);
     // The peer entry comes first and the firewall entries second. The
     // firewall part is one transaction, so after a failure at either step
     // only the peer entry can be left, and it is removed before the caller
@@ -229,7 +268,7 @@ class Kernel final : public KernelPort {
   }
 
   void Remove(const std::string& key, unsigned address) override {
-    const auto ip = options_.prefix + std::to_string(address);
+    const auto ip = options_.Address(address);
     std::string rules;
     for (const std::string_view direction : {"in", "out"}) {
       const auto chain = PeerChain(direction, address);
@@ -254,11 +293,70 @@ class Kernel final : public KernelPort {
     Tool({"/usr/bin/wg", "set", kInterface, "peer", key, "endpoint", endpoint});
   }
 
+  bool AddAll(const std::vector<BatchPeer>& peers) override {
+    const auto file = state_ / "wg-batch";
+    try {
+      std::string config, rules;
+      for (const auto& peer : peers) {
+        const auto ip = options_.Address(peer.address);
+        config.append("[Peer]\nPublicKey = ").append(peer.key).append("\nAllowedIPs = ").append(ip).append("/32\n");
+        if (peer.keepalive) config.append("PersistentKeepalive = ").append(std::to_string(peer.keepalive)).append("\n");
+        if (!peer.endpoint.empty()) config.append("Endpoint = ").append(peer.endpoint).append("\n");
+        if (!peer.preshared_key.empty()) config.append("PresharedKey = ").append(Read(peer.preshared_key, 64));
+        if (config.back() != '\n') config += '\n';
+        rules += LeaseRules(ip, peer.address, peer.expiry);
+      }
+      // The file can hold preshared keys. It exists only for this one call.
+      AtomicFile(file, config, 0600, false);
+      const auto added = Command({"/usr/bin/wg", "addconf", kInterface, file.string()}, 30, kMaxResponse).exit;
+      fs::remove(file);
+      Require(added == 0, "wg refused the saved peers");
+      Nft(rules, 30);
+      return true;
+    } catch (const std::exception& error) {
+      fs::remove(file);
+      if (updates::interrupted) throw;
+      std::cerr << "WireGuard peers were not installed together: " << error.what() << '\n';
+      // Start over with an empty interface and table, so nothing of the batch is left.
+      Tool({"/sbin/ip", "link", "delete", kInterface}, kLinkDeleteSeconds);
+      owns_interface_ = false;
+      Start();
+      return false;
+    }
+  }
+
   std::string PolicyText() override {
-    // 128 leases print about 140 KB of chains.
-    auto result = Command({"/usr/sbin/nft", "list", "table", "inet", kTable}, 3, 1024 * 1024);
-    Require(result.exit == 0, "could not read the WireGuard firewall table");
-    return result.output;
+    // A thousand leases print about a megabyte of chains.
+    return ReadTool({"/usr/sbin/nft", "list", "table", "inet", kTable}, 16 * 1024 * 1024, 10);
+  }
+  std::string CountersText() override {
+    return ReadTool({"/usr/sbin/nft", "list", "counters", "table", "inet", kTable}, 4 * 1024 * 1024);
+  }
+  std::string MapsText() override {
+    return ReadTool({"/usr/sbin/nft", "list", "maps", "table", "inet", kTable}, 4 * 1024 * 1024);
+  }
+  HostReading ReadHost() override {
+    HostReading reading;
+    try {
+      ParseProcStat(Slurp("/proc/stat", 512, true), &reading);
+      ParseSnmpUdp(Slurp("/proc/net/snmp", 16 * 1024), &reading);
+      ParseSoftnet(Slurp("/proc/net/softnet_stat", 64 * 1024), &reading);
+      const auto counter = [](const char* name) {
+        const auto text = Slurp((std::string("/sys/class/net/fortis-wg0/statistics/") + name).c_str(), 32);
+        uint64_t value = 0;
+        (void)std::from_chars(text.data(), text.data() + text.size(), value);
+        return value;
+      };
+      reading.rx_packets = counter("rx_packets");
+      reading.tx_packets = counter("tx_packets");
+      reading.rx_dropped = counter("rx_dropped");
+      reading.tx_dropped = counter("tx_dropped");
+      reading.rx_errors = counter("rx_errors");
+      reading.tx_errors = counter("tx_errors");
+    } catch (const std::exception& error) {
+      std::cerr << "WireGuard host counters were not read: " << error.what() << '\n';
+    }
+    return reading;
   }
   std::string InputChainText() override {
     auto result = Command({"/usr/sbin/nft", "list", "chain", "inet", kTable, "vpn_in"}, 3, kMaxResponse);
@@ -361,17 +459,18 @@ class Kernel final : public KernelPort {
     return rules;
   }
 
-  void Nft(std::string_view rules) {
+  void Nft(std::string_view rules, unsigned seconds = 3) {
     const auto file = state_ / "nft-transaction";
     AtomicFile(file, rules, 0600, false);
-    Tool({"/usr/sbin/nft", "-f", file.string()});
+    Require(Command({"/usr/sbin/nft", "-f", file.string()}, seconds, kMaxResponse).exit == 0,
+            "nft could not configure the WireGuard firewall");
   }
 
   void SetupFirewall() {
     const auto total = std::to_string(options_.total_kbytes);
     const auto packets = std::to_string(options_.udp_packets);
     const auto https = std::to_string(options_.https_port);
-    const auto address = options_.prefix + "1";
+    const auto address = options_.Address(1);
     const auto port = std::to_string(options_.port);
     const auto source = std::to_string(options_.udp_source_packets);
     const auto source_burst = std::to_string(UdpBurst(options_.udp_source_packets));
@@ -380,8 +479,8 @@ class Kernel final : public KernelPort {
         // would say the same in one line but needs Linux 6.3.
         "add table inet fortis_wireguard\ndelete table inet fortis_wireguard\n"
         "table inet fortis_wireguard {\n"
-        "  map peer_in { type ipv4_addr : verdict; size 128; }\n"
-        "  map peer_out { type ipv4_addr : verdict; size 128; }\n"
+        "  map peer_in { type ipv4_addr : verdict; size 4096; }\n"
+        "  map peer_out { type ipv4_addr : verdict; size 4096; }\n"
         // One entry per sending address, so a single sender cannot use up
         // the budget of the listener. The entries never expire by themselves:
         // the helper empties the sets once a minute. A full set stops
@@ -500,16 +599,32 @@ Service::~Service() { Stop(); }
 
 void Service::Tick(bool enabled, const std::string& executable, const fs::path& config, std::string profile) {
   if (profile_ != profile) {
-    Stop();
-    retry_ = {};
+    // A running helper is asked to take the new settings in place. It
+    // agrees when none of them needs a new interface or new firewall rules,
+    // and then every peer keeps its session.
+    bool applied = false;
+    if (enabled && pid_ > 0) {
+      try {
+        applied = Request("reconfigure") == "OK";
+      } catch (const std::exception&) { applied = false; }
+    }
+    if (!applied) {
+      Stop();
+      retry_ = {};
+    }
     profile_ = std::move(profile);
   }
   if (!enabled) return Stop();
   if (pid_ > 0) {
-    const auto exited = waitpid(pid_, nullptr, WNOHANG);
+    int status = 0;
+    const auto exited = waitpid(pid_, &status, WNOHANG);
     if (!exited || (exited < 0 && errno == EINTR)) return;
     pid_ = 0;
-    retry_ = SteadyClock::now() + std::chrono::seconds(5);
+    // A helper that stopped on request (`fortis wireguard reload`) starts
+    // again at once. One that failed waits, so a fault that repeats does not
+    // spin.
+    const bool clean = exited > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    retry_ = SteadyClock::now() + std::chrono::seconds(clean ? 0 : 5);
   }
   if (SteadyClock::now() < retry_) return;
   const auto parent = getpid();
@@ -532,8 +647,7 @@ void Service::Tick(bool enabled, const std::string& executable, const fs::path& 
   }
 }
 
-int Serve(const fs::path& state, const fs::path& published, const std::map<std::string, std::string>& settings,
-          unsigned https_port, bool machine) {
+int Serve(const fs::path& state, const fs::path& published, const fs::path& config, unsigned https_port, bool machine) {
   Require(geteuid() == 0, "WireGuard service requires a host administrator");
   // nft translates the formatted lease deadlines to real-time timestamps.
   Check(setenv("TZ", "UTC0", 1), "set UTC for WireGuard lease rules");
@@ -544,7 +658,8 @@ int Serve(const fs::path& state, const fs::path& published, const std::map<std::
             "open WireGuard control lock"));
   Check(flock(lock.get(), LOCK_EX | LOCK_NB), "WireGuard service already running");
   try {
-    const auto options = Configure(settings, https_port);
+    const auto read_options = [&] { return Configure(updates::KeyValues(Read(config, 16384), true), https_port); };
+    auto options = read_options();
     Kernel kernel(state, options, machine);
     kernel.Start();
     Leases leases(state, published, options, kernel);
@@ -592,7 +707,20 @@ int Serve(const fs::path& state, const fs::path& published, const std::map<std::
       if (n <= 0 || static_cast<size_t>(n) > buffer.size()) continue;
       try {
         leases.Expire();
-        Reply(client.get(), leases.Handle(credential.uid, Words(std::string(buffer.data(), static_cast<size_t>(n)))));
+        const auto words = Words(std::string(buffer.data(), static_cast<size_t>(n)));
+        if (credential.uid == 0 && words == std::vector<std::string>{"reconfigure"}) {
+          // The supervisor saw new settings. Those that need no new interface
+          // or firewall rules take effect here, and the peers stay connected.
+          bool applied = false;
+          try {
+            applied = ApplySoftOptions(read_options(), &options);
+          } catch (const std::exception& error) {
+            std::cerr << "WireGuard settings were not read: " << error.what() << '\n';
+          }
+          Reply(client.get(), applied ? "OK" : "RESTART");
+          continue;
+        }
+        Reply(client.get(), leases.Handle(credential.uid, words));
       } catch (...) {
         Reply(client.get(), "UNAVAILABLE");
         throw;  // Tear down the interface and reconcile from the durable lease file.
@@ -662,6 +790,7 @@ int Operator(int argc, char** argv) {
   Require(geteuid() == 0, "WireGuard operator commands require a host administrator");
   const std::string_view action = argc > 0 ? argv[0] : "";
   Require(((action == "status" || action == "peers" || action == "reload" || action == "blocked") && argc == 1) ||
+              (action == "peers" && argc == 2 && Number(argv[1], kMaxPeers / kPeersPerPage)) ||
               (action == "show" && argc == 2 &&
                std::find(kShow.begin(), kShow.end(), std::string_view(argv[1])) != kShow.end()) ||
               (action == "approve" && argc == 3 && Device(argv[1]) && PublicKey(argv[2])) ||

@@ -3416,8 +3416,8 @@ int main(int argc, char** argv) {
       Require(argc == 3 && geteuid() == 0, "WireGuard service requires root");
       const auto settings = Configure(config, true);
       Require(settings.https && settings.wireguard_enabled, "WireGuard requires enabled HTTPS");
-      return wireguard::Serve(settings.root / "wireguard", settings.root / "deployment/public", settings.values,
-                              settings.port, HostKind() == "machine");
+      return wireguard::Serve(settings.root / "wireguard", settings.root / "deployment/public", config, settings.port,
+                              HostKind() == "machine");
     }
     if (action == "page-server") return RunPageServer(config, argc == 4 ? fs::path(argv[3]) : fs::path{});
     if (action == "cache-https") {

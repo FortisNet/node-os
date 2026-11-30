@@ -23,7 +23,11 @@
 namespace fortis::host::wireguard {
 
 inline constexpr uid_t kNodeUser = 10001;
-inline constexpr unsigned kMaxPeers = 128;
+// The most leases one host holds. The tunnel subnet must be large enough: a
+// /24 has room for 253, a /20 for 4093.
+inline constexpr unsigned kMaxPeers = 4096;
+// Peers in one answer to `peers`. A larger list is read page by page.
+inline constexpr unsigned kPeersPerPage = 200;
 inline constexpr size_t kMaxResponse = 96 * 1024;
 // Consecutive failed readings of the kernel state, five seconds apart, before the helper rebuilds it.
 inline constexpr unsigned kFailedSamples = 3;
@@ -40,7 +44,8 @@ bool NumericEndpoint(std::string_view endpoint);
 
 struct Options {
   std::string endpoint;
-  std::string prefix;
+  uint32_t gateway = 0;  // The node's tunnel address, the first of the subnet, in host byte order.
+  unsigned subnet_bits = 24;
   unsigned port = 0;
   unsigned peer_limit = 0;
   unsigned lease_seconds = 0;
@@ -53,6 +58,10 @@ struct Options {
   unsigned public_min_peers = 1;
   uint32_t fwmark = 0;
   bool delegated = false;
+
+  // Address 1 is the node. A lease holds a number from 2 up to LastAddress().
+  std::string Address(unsigned number) const;
+  unsigned LastAddress() const;
 };
 
 // The kernel or the firewall may hold state that the helper could not
@@ -61,6 +70,15 @@ struct Options {
 class UncertainKernelState : public std::runtime_error {
  public:
   using std::runtime_error::runtime_error;
+};
+
+struct BatchPeer {
+  std::string key;
+  unsigned address = 0;
+  uint64_t expiry = 0;
+  unsigned keepalive = 0;
+  std::string endpoint;
+  std::filesystem::path preshared_key;  // Empty when the peer has none.
 };
 
 struct PeerReading {
@@ -75,13 +93,23 @@ class KernelPort {
   // has expired. On a refusal nothing of the peer is left and an ordinary
   // exception is thrown. If that could not be confirmed, UncertainKernelState.
   virtual bool Add(const std::string& key, unsigned address, uint64_t expiry) = 0;
+  // Install many peers with one WireGuard call and one firewall transaction,
+  // as a helper does at start. False when the kernel refused: nothing of the
+  // batch is left then, and the caller installs the peers one by one to find
+  // the one that cannot be installed.
+  virtual bool AddAll(const std::vector<BatchPeer>& peers) = 0;
   // Remove the firewall entries and then the peer. Throws when either fails.
   virtual void Remove(const std::string& key, unsigned address) = 0;
   virtual void Keepalive(const std::string& key, unsigned seconds) = 0;
   virtual void PresharedKey(const std::string& key, const std::filesystem::path& file) = 0;
   virtual void Endpoint(const std::string& key, const std::string& endpoint) = 0;
-  // `nft list table` of the helper's table: counters, maps and chains.
+  // `nft list table` of the helper's table: counters, maps and chains. Large
+  // with many leases, so it is read about once a minute.
   virtual std::string PolicyText() = 0;
+  // The counters alone, and the two lease maps alone. Read every sample.
+  virtual std::string CountersText() = 0;
+  virtual std::string MapsText() = 0;
+  virtual HostReading ReadHost() = 0;
   // `nft list chain` of the input chain alone. Cheap enough for every second.
   virtual std::string InputChainText() = 0;
   virtual std::map<std::string, PeerReading> ReadPeers() = 0;
@@ -148,12 +176,12 @@ class Leases {
   std::string SetKeepalive(const std::string& id, std::string_view value);
   std::string Status() const;
   std::string PeerFields(std::string_view id, const Lease& lease) const;
-  std::string List(bool force);
+  std::string List(bool force, unsigned page);
   std::string Detail(const std::string& id, std::string_view page_value, bool self);
   void Publish(uint64_t now, unsigned configured, unsigned recent, const Traffic& global, SteadyTime clock);
 
   std::filesystem::path file_, published_, published_history_, history_file_, blocked_file_;
-  const Options& options_;
+  const Options& options_;  // The helper changes some of these while it runs. See SoftOptions.
   KernelPort& kernel_;
   Clock clock_;
   std::map<std::string, Lease> peers_;
@@ -164,6 +192,8 @@ class Leases {
   Traffic firewall_{};
   SteadyTime next_sample_{};
   SteadyTime next_checkpoint_{};
+  SteadyTime next_audit_{};
+  HostReading host_{};
   uint64_t published_bucket_ = 0;
   bool sampled_ = false;
   bool unpublished_ = false;
@@ -171,6 +201,12 @@ class Leases {
   uint64_t observed_ = 0;
   std::string last_failure_ = "null";
 };
+
+// Copy the settings that take effect without rebuilding the interface: the
+// slot limit, lease length, delegation, the enrollment pause, the public
+// minimum and the advertised endpoint. False when another setting differs,
+// which needs a new interface or new firewall rules.
+bool ApplySoftOptions(const Options& wanted, Options* current);
 
 // A key file the administrator names: absolute, root-owned, mode 0600.
 std::optional<std::string> KeyMaterial(const std::filesystem::path& file);
