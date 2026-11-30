@@ -38,9 +38,11 @@ ready for review when every stage passes.
 rules the design keeps. Please read "Rules this code keeps" before changing
 the orchestrator.
 
-Every pull request runs the same gate on GitHub, then builds the releases
-and images and tests them ([docs/releasing.md](docs/releasing.md)). A pull
-request cannot publish anything.
+Pull requests into protected `main` need a maintainer review and a passing
+**Node OS CI** check. That check requires verification and the builds and
+container smoke tests for both architectures. Pull request runs publish
+CI reports for review.
+[CI stages and troubleshooting](docs/releasing.md#before-merging-a-pull-request)
 
 ## Style
 

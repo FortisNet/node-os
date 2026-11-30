@@ -123,10 +123,7 @@ std::string IndexAddress(const StoreSettings& store) {
  * "manifest.sig" or "fortis-node". */
 std::string ReleaseFileAddress(const StoreSettings& store, const std::string& version, std::string_view name) {
   if (store.layout == StoreLayout::kTree) return store.base_url + "/releases/" + version + "/" + std::string(name);
-  constexpr std::string_view prefix = "node-";
-  const auto bare = std::string_view(version).substr(version.starts_with(prefix) ? prefix.size() : 0);
-  Require(!bare.empty(), "invalid release request");
-  auto address = store.base_url + "/node-" + std::string(bare) + "/fortis-node-" + std::string(kArchitecture);
+  auto address = store.base_url + "/" + version + "/fortis-node-" + std::string(kArchitecture);
   if (name != "fortis-node") address += "." + std::string(name);
   return address;
 }
@@ -199,13 +196,14 @@ ReleaseIndex ParseReleaseIndex(std::string_view text) {
 }
 
 void DownloadIndex(const StoreSettings& store, const fs::path& staging) {
-  // The signature first: an index published between the two requests then
-  // fails verification instead of pairing a new index with an old signature
-  // silently, and the next check simply tries again.
+  // An incomplete publication cannot be installed. The controller still
+  // verifies that the fetched signature covers the exact index bytes.
   const auto address = IndexAddress(store);
+  const auto index = Get(store, address, kIndexLimit);
+  if (index.status == 404) throw ReleaseIndexUnavailable();
+  Require(index.status == 200, "the release store does not have a requested file");
   const auto signature = Whole(store, address + ".sig", kSignatureLimit);
-  const auto index = Whole(store, address, kIndexLimit);
-  Save(staging / "index", index);
+  Save(staging / "index", index.body);
   Save(staging / "index.sig", signature);
 }
 

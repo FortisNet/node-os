@@ -8,8 +8,11 @@ who signed it does.
 A host with a store installs the newest release it can run **by itself**: on
 its first start, and from then on whenever a newer one is published. A host
 without a store installs the release that came with its image and afterwards
-only what an operator gives it. **No store is set by default**; see
-[Settings](#settings) for how to name one.
+only what an operator gives it. Node OS defaults to the signed `stable`
+channel hosted in [FortisNet/node releases](https://github.com/FortisNet/node/releases).
+An explicit empty `FORTIS_NATIVE_RELEASE_STORE=` opts out of remote checks. The previous official shorthand
+`github:FortisNet/node-os` is redirected by the controller to the new
+repository. Custom stores keep their own addresses.
 
 ## What a store holds
 
@@ -35,17 +38,20 @@ release and cannot hold another folder. Set
 ```
 PREFIX/node-channel-CHANNEL/index-ARCH
 PREFIX/node-channel-CHANNEL/index-ARCH.sig
-PREFIX/node-V/fortis-node-ARCH
-PREFIX/node-V/fortis-node-ARCH.manifest
-PREFIX/node-V/fortis-node-ARCH.manifest.sig
+PREFIX/VERSION/fortis-node-ARCH
+PREFIX/VERSION/fortis-node-ARCH.manifest
+PREFIX/VERSION/fortis-node-ARCH.manifest.sig
 ```
 
-`V` is the version without a leading `node-`, so the versions
-`node-9ed7c09016ee` and `1.2.3` live under `node-9ed7c09016ee` and
-`node-1.2.3`. `FORTIS_NATIVE_RELEASE_STORE=github:OWNER/REPO` is short for
-`flat:https://github.com/OWNER/REPO/releases/download`: on GitHub, the list
-is then the files of a release tagged `node-channel-stable`, and each node
-release is a release tagged `node-V`.
+`VERSION` is the exact version in the signed index and manifest. For
+example, version `0.0.2` uses GitHub release tag `0.0.2`.
+`FORTIS_NATIVE_RELEASE_STORE=github:OWNER/REPO` is short for
+`flat:https://github.com/OWNER/REPO/releases/download`. The channel index
+and its signature are assets on a release such as `node-channel-stable`.
+Deploy a Node OS build with these exact-version URLs before adding new
+bare-tag releases to the channel. Old releases with a tag different from
+their manifest version can still be installed from a verified local
+release folder or bundled by an explicit image pin.
 
 `ARCH` is the processor architecture, `x86_64` or `aarch64`. A release is
 built and signed once for each, under the same version, and each
@@ -95,10 +101,9 @@ these are the **host interface**, and it has a number.
 
 - A release's manifest may say `host_interface=N`: the one number it was
   built against. A manifest that does not say means 1.
-- The orchestrator offers a range of numbers, today 1 to 1. It refuses a
-  release outside the range before anything of it runs, however the release
-  arrived, with a message such as *"this release needs host interface 2;
-  this Node OS offers 1 to 1"*.
+- Read a host's supported range in `/node.json` or `fortis status`.
+  The orchestrator refuses an incompatible release before launching it and
+  reports which interface the release needs.
 - The number goes up only when the node needs something new from its host.
   An orchestrator that learns a new number keeps offering the previous one.
 
@@ -114,7 +119,7 @@ With a store set, the supervisor does this by itself while the node runs:
 
 ```mermaid
 flowchart TD
-    A["Time for a check<br/>every hour unless set otherwise"] --> B["Download the list<br/>as an unprivileged user"]
+    A["Time for a check<br/>every 10 minutes unless set otherwise"] --> B["Download the list<br/>as an unprivileged user"]
     B --> C{"Signed by a key in this image?<br/>This host's channel? Not expired?<br/>Not older than the last one?"}
     C -- "no, or the store does not answer" --> D["Nothing changes<br/>ask again at the next check"]
     C -- "yes" --> E["Choose the newest release<br/>whose host interface this host offers"]
@@ -151,11 +156,26 @@ flowchart TD
   release in its image, and installs the newest release at once, without
   the random wait. If the store does not answer within about a minute, or
   has nothing newer that the host can run, the release in the image is
-  installed as before and the regular checks take over.
+  installed as before and the regular checks take over. If the channel index
+  is absent, the landing page reads “No signed node release is available
+  on this channel yet.” A host with no bundled release waits for the next
+  check.
 
-A host that should stay on the release an operator chose needs
-`FORTIS_NATIVE_AUTO_UPDATE=0`: otherwise the next check moves it to the
-newest release again.
+Automatic installation is on by default when a signed release store is
+configured. The supervisor checks that store every ten minutes by default
+while the node runs. It checks for the newest compatible signed artifact on
+the configured channel. The rollout delay spreads installs across hosts.
+
+```sh
+fortis auto-update status
+fortis auto-update off
+fortis auto-update on
+```
+
+The saved CLI preference overrides `FORTIS_NATIVE_AUTO_UPDATE` and survives
+a restart. The interactive console offers both switches under **Actions**.
+With installation off, scheduled checks still report available releases.
+Enabling installation schedules a fresh check on the next supervisor tick.
 
 ### What the host shows
 
@@ -201,8 +221,42 @@ HTTPS while running. See [the contract with the node](development.md#the-contrac
 
 ### Rollback and database recovery
 
+An update stages and preflights the candidate before asking the running
+node to drain. Current nodes stop admitting new requests at shutdown and
+give admitted work a bounded response window. Node OS waits for a clean
+exit before taking the database backup and handing over the volume.
+
+A release built for host interface 2 starts with a private loopback readiness
+listener. The keeper activates the public listener after the controller has
+checked the executable, database health, and application routes. Interface 1
+releases use their original startup path. Upgrade Node OS before deploying
+an interface 2 release to a host that only offers interface 1.
+
+For an authenticated catalog check, enroll a dedicated probe device and set
+`FORTIS_NATIVE_READINESS_TOKEN_FILE` to its bearer token file. Use HTTPS and
+an administrator-owned file with permissions `0600`. Keep the network
+catalog enabled. An update replacing a running node checks the token before
+stopping it and again on the candidate's loopback listener before activation.
+The credential stays out of the node's environment and public reports.
+
+The verifier checks the signed manifest, streams the executable through
+SHA-256 and reads bounded windows of ELF metadata from the same file
+descriptor. The controller still verifies the copies used at each staging
+and installation boundary.
+
+The update stops the node, takes a consistent backup of its full data
+directory and starts the selected release on the same persistent volume.
+The node has already synced acknowledged writes. The new process rebuilds
+its in-memory index from the log and fills application caches as it reads
+durable data. Cache entries that existed only in the old process start fresh.
+[Node storage and cache behavior](https://github.com/FortisNet/node/blob/main/docs/architecture.md#5-storage)
+
 Automatic rollback selects the previously verified binary and keeps the
 current database. This preserves writes acknowledged by the candidate.
+After initial observation passes, a persistent crash watch can still roll
+back a newly accepted release and make the signed release selector skip it.
+[How the crash watch works and how to test it in Docker](automatic-rollback.md)
+
 Before releasing a storage-format change, verify that the previous
 binary can open and read the candidate's writes during the rollback
 window. Use an explicit [database restore](backup.md) to replace the data
@@ -243,7 +297,7 @@ release list your host uses, or copy the signed folder for its architecture
 to the host and run `fortis update-commit SHA /absolute/path/to/release`.
 
 Commit builds are selected manually by this updater. To stay on the
-selected commit, set `FORTIS_NATIVE_AUTO_UPDATE=0`. Keep commit builds in a
+selected commit, run `fortis auto-update off`. Keep commit builds in a
 separate store or channel while older hosts share an automatic update list.
 
 ## What is checked, and by whom
@@ -265,9 +319,16 @@ separate store or channel while older hosts share an automatic update list.
 
 ## Publishing
 
+The official signed node releases and channel indexes are published in
+`FortisNet/node`. Use its **Publish signed node channel** workflow to
+publish or renew an official index. Use the Node OS repository for OS
+artifacts and image pins.
+[Official release steps](https://github.com/FortisNet/node/blob/main/docs/releasing-node.md#3-promote-the-release-to-the-stable-channel)
+
 On the signing machine, [tools/publish_release.py](../tools/publish_release.py)
-adds a signed release to a local copy of the store and re-signs the list
-with the next sequence number; the folder is then uploaded as it is.
+can prepare a local or custom release store. It adds a signed release to
+a local copy and signs a list with the next sequence number. Upload the
+result to the configured custom store.
 
 ```sh
 tools/publish_release.py STORE_FOLDER RELEASE_FOLDER PRIVATE_KEY
@@ -292,11 +353,12 @@ given at creation ([image/README.md](../image/README.md#settings-at-creation-whe
 
 | Setting | Meaning | Unless set |
 | --- | --- | --- |
-| `FORTIS_NATIVE_RELEASE_STORE` | The store: `https://host/path`, `flat:https://host/prefix` or `github:OWNER/REPO` | No store: nothing is fetched |
+| `FORTIS_NATIVE_RELEASE_STORE` | The store: `https://host/path`, `flat:https://host/prefix` or `github:OWNER/REPO` | `github:FortisNet/node` |
 | `FORTIS_NATIVE_CHANNEL` | The channel to follow: `stable` or `edge` | `stable` |
 | `FORTIS_NATIVE_AUTO_UPDATE` | `1`: install the newest release the host can run by itself. `0`: only what the operator installs | `1` |
-| `FORTIS_NATIVE_UPDATE_CHECK_SECONDS` | How often the store is asked, 30 to 86400 | `3600` |
+| `FORTIS_NATIVE_UPDATE_CHECK_SECONDS` | How often the store is asked, 30 to 86400 | `600` |
 | `FORTIS_NATIVE_UPDATE_DELAY_SECONDS` | The longest random wait before an install, 0 to 3600 | `300` |
+| `FORTIS_NATIVE_READINESS_TOKEN_FILE` | Private file containing the probe device bearer for an authenticated catalog check on interface 2 updates | No credential check |
 | `FORTIS_NATIVE_FETCH_STATE`, `FORTIS_NATIVE_FETCH_USER` | The folder and the user of the unprivileged process | `/var/lib/fortis-fetch` (a host made from an image is given `/var/lib/fortis/fetch`), `10004` |
 | `FORTIS_NATIVE_RECOVERY_KEY` | A second public key that may sign lists and releases | None |
 

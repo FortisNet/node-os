@@ -193,6 +193,8 @@ docker run --rm --privileged \
     # Services: the firewall early, the orchestrator once the host is up.
     install -m 755 /image/files/fortis-native.openrc /mnt/root/etc/init.d/fortis-native
     install -m 644 /image/files/nftables.nft /mnt/root/etc/nftables.nft
+    install -d -m 755 /mnt/root/etc/fortis/firewall.d
+    install -m 644 /image/files/firewall-enforce.nft /image/files/firewall-observe.nft /mnt/root/usr/share/fortis/
     install -m 600 /image/files/sshd-fortis.conf /mnt/root/etc/ssh/sshd_config.d/10-fortis.conf
     ln -sf /etc/init.d/nftables /mnt/root/etc/runlevels/boot/nftables
     ln -sf /etc/init.d/fortis-native /mnt/root/etc/runlevels/default/fortis-native

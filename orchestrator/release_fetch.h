@@ -22,13 +22,11 @@
  *
  *   PREFIX/node-channel-CHANNEL/index-ARCH
  *   PREFIX/node-channel-CHANNEL/index-ARCH.sig
- *   PREFIX/node-V/fortis-node-ARCH
- *   PREFIX/node-V/fortis-node-ARCH.manifest
- *   PREFIX/node-V/fortis-node-ARCH.manifest.sig
+ *   PREFIX/VERSION/fortis-node-ARCH
+ *   PREFIX/VERSION/fortis-node-ARCH.manifest
+ *   PREFIX/VERSION/fortis-node-ARCH.manifest.sig
  *
- * V is the version without a leading "node-", so the versions
- * "node-9ed7c09016ee" and "1.2.3" live under node-9ed7c09016ee and
- * node-1.2.3.
+ * The folder name is the exact version from the signed index.
  *
  * A store may answer with a redirect to another https address (GitHub does,
  * for every download). Up to five are followed for one file.
@@ -84,6 +82,10 @@ struct StoreSettings {
   StoreLayout layout = StoreLayout::kTree;
   std::string channel = "stable";  // names the list's folder in a flat store
 };
+struct ReleaseIndexUnavailable : std::runtime_error {
+  ReleaseIndexUnavailable() : std::runtime_error("No signed node release is available on this channel yet.") {}
+};
+inline constexpr int kReleaseIndexUnavailableExit = 4;
 /** Download the release list and its signature into `staging` (as `index`
  * and `index.sig`). Runs unprivileged. Verifies nothing: the caller's
  * administrator side decides whether what was fetched is acceptable. */

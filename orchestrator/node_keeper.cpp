@@ -1,6 +1,11 @@
 #include "node_keeper.h"
+#include "cache_https.h"
+#include <iostream>
+#include <sys/mman.h>
 #include "first_boot.h"
+#include "firewall.h"
 #include <arpa/inet.h>
+#include <cstring>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -11,6 +16,33 @@ namespace {
 constexpr uint64_t kLogBytes = 5 * 1024 * 1024;
 constexpr unsigned kStopGraceSeconds = 180;
 constexpr int kFirstInherited = 3;
+constexpr size_t kFirewallPacketBytes = 32 * 1024;
+
+// A separate process keeps publication I/O off the keeper without making its
+// runtime fork/exec paths multithreaded. Only public snapshots cross the socket.
+void RunFirewallPublisher(int descriptor, const fs::path& directory) {
+  std::array<char, kFirewallPacketBytes> packet;
+  for (;;) {
+    ssize_t count = recv(descriptor, packet.data(), packet.size(), MSG_TRUNC);
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) return;
+    // After an I/O stall, prefer the latest queued observation.
+    for (unsigned queued = 0; queued < 16; ++queued) {
+      const ssize_t next = recv(descriptor, packet.data(), packet.size(), MSG_TRUNC | MSG_DONTWAIT);
+      if (next <= 0) break;
+      count = next;
+    }
+    if (static_cast<size_t>(count) <= sizeof(uint64_t) || static_cast<size_t>(count) > packet.size()) continue;
+    uint64_t observed;
+    std::memcpy(&observed, packet.data(), sizeof(observed));
+    const std::string_view content(packet.data() + sizeof(observed), static_cast<size_t>(count) - sizeof(observed));
+    const auto separator = content.find('\0');
+    if (separator == std::string_view::npos) continue;
+    try {
+      WriteFirewallSnapshot(directory, observed, content.substr(0, separator), content.substr(separator + 1));
+    } catch (const std::exception& error) { std::cerr << "Firewall snapshot not written: " << error.what() << '\n'; }
+  }
+}
 
 std::string List(const std::vector<std::string>& values) {
   std::string out = "[";
@@ -128,21 +160,29 @@ bool SameUser(int descriptor) {
 #endif
 }
 
-// One newline-terminated line of at most 1024 bytes, without the newline.
-std::string ReadLine(int descriptor) {
+// Control sockets carry one newline-terminated frame in each direction.
+std::string ReadLine(int descriptor, size_t limit = 1024) {
   std::string line;
-  for (char c = 0;;) {
-    const ssize_t count = ::read(descriptor, &c, 1);
+  for (;;) {
+    char bytes[4096];
+    const ssize_t count = ::read(descriptor, bytes, sizeof(bytes));
     if (count < 0 && errno == EINTR) continue;
-    Require(count == 1 && line.size() < 1024, "keeper message truncated or unanswered");
-    if (c == '\n') return line;
-    line += c;
+    Require(count > 0, "keeper message truncated or unanswered");
+    const std::string_view received(bytes, static_cast<size_t>(count));
+    const auto end = received.find('\n');
+    const auto content = received.substr(0, end);
+    Require(content.size() <= limit - line.size(), "keeper message too long");
+    line += content;
+    if (end != std::string_view::npos) return line;
   }
 }
 
 class Keeper final {
  public:
   explicit Keeper(const KeeperPlan& plan) : plan_(plan) {}
+  ~Keeper() {
+    if (cache_metrics_) (void)munmap(cache_metrics_, sizeof(CacheTelemetry));
+  }
   int Run();
 
  private:
@@ -153,14 +193,22 @@ class Keeper final {
     FileDescriptor pipe, file, listener;
     uint64_t pid = 0, started = 0, written = 0;
     int exit = 0;
-    bool running = false;
+    bool running = false, stopping = false, unexpected_exit = false;
   };
   const KeeperPlan& plan_;
-  FileDescriptor control_;
+  FileDescriptor control_, audit_, publisher_, activation_, preview_;
+  unsigned preview_port_ = 0;
+  pid_t publisher_pid_ = -1;
+  FirewallAudit firewall_;
   std::vector<NodeListener> bound_;
   std::vector<FileDescriptor> sockets_;
-  Child node_, preflight_, page_;
-  bool shutdown_ = false;
+  Child node_, preflight_, page_, cache_;
+  std::optional<MaintenanceCache::Snapshot> cache_seed_;
+  FileDescriptor cache_metrics_fd_;
+  CacheTelemetry* cache_metrics_ = nullptr;
+  MaintenanceCache::Capacity cache_capacity_;
+  uint64_t seed_expirations_ = 0, cache_purges_ = 0;
+  bool shutdown_ = false, cache_on_exit_ = false;
 
   std::vector<std::string> Crun(std::initializer_list<std::string> arguments) const {
     std::vector<std::string> command{"crun", "--root", plan_.runtime_state.string()};
@@ -171,13 +219,19 @@ class Keeper final {
   void SyncListeners();
   void Pump(Child& child, bool drain);
   void Reap(Child& child);
+  void StartFirewallPublisher(FileDescriptor& lock);
+  void PublishFirewall(uint64_t now);
   bool Step(int timeout_ms);
   void Launch(Child& child, const NodeContainer& container, const std::vector<std::pair<unsigned, int>>& listeners);
   void Stop(Child& child, unsigned grace_seconds);
+  void StartCache();
+  void StopCache();
+  std::string CacheStats() const;
   void Forget(const std::string& id) const;
   std::string State() const {
     return "running=" + std::to_string(node_.running ? 1 : 0) + " pid=" + std::to_string(node_.pid) +
-           " started=" + std::to_string(node_.started) + " exit=" + std::to_string(node_.exit);
+           " started=" + std::to_string(node_.started) + " exit=" + std::to_string(node_.exit) +
+           " preview=" + std::to_string(preview_port_) + " unexpected=" + std::to_string(node_.unexpected_exit);
   }
   std::string Handle(const std::string& request);
   void Serve();
@@ -241,22 +295,75 @@ void Keeper::Reap(Child& child) {
   const pid_t waited = waitpid(child.crun, &status, WNOHANG);
   if (waited != child.crun) return;
   child.exit = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+  child.unexpected_exit = !child.stopping;
   child.crun = -1;
   child.running = false;
   child.pid = 0;
+  if (&child == &node_) {
+    activation_.reset();
+    preview_.reset();
+    preview_port_ = 0;
+  }
   Pump(child, true);
   child.file.reset();
+}
+
+void Keeper::StartFirewallPublisher(FileDescriptor& lock) {
+  int sockets[2];
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets) != 0) return;
+  FileDescriptor source(sockets[0]), sink(sockets[1]);
+  const int queue_bytes = kFirewallPacketBytes;
+  if (setsockopt(source.get(), SOL_SOCKET, SO_SNDBUF, &queue_bytes, sizeof(queue_bytes)) != 0) return;
+  const auto directory = plan_.root / "deployment/public";
+  const pid_t child = fork();
+  if (child < 0) return;
+  if (child == 0) {
+    source.reset();
+    lock.reset();
+    (void)signal(SIGTERM, SIG_DFL);
+    (void)signal(SIGINT, SIG_DFL);
+    RunFirewallPublisher(sink.get(), directory);
+    _exit(0);
+  }
+  publisher_pid_ = child;
+  publisher_ = std::move(source);
+}
+
+void Keeper::PublishFirewall(uint64_t now) {
+  if (publisher_.get() < 0) return;
+  try {
+    auto snapshot = firewall_.Snapshot(now);
+    if (!snapshot || sizeof(now) + snapshot->json.size() + 1 + snapshot->html.size() > kFirewallPacketBytes) return;
+    if (waitpid(publisher_pid_, nullptr, WNOHANG) == publisher_pid_) {
+      publisher_pid_ = -1;
+      publisher_.reset();
+      return;
+    }
+    char separator = '\0';
+    iovec vectors[] = {{&now, sizeof(now)},
+                       {snapshot->json.data(), snapshot->json.size()},
+                       {&separator, 1},
+                       {snapshot->html.data(), snapshot->html.size()}};
+    msghdr message{};
+    message.msg_iov = vectors;
+    message.msg_iovlen = std::size(vectors);
+    // Slow storage can only age the public snapshot. The audit ring stays live.
+    (void)sendmsg(publisher_.get(), &message, MSG_DONTWAIT | MSG_NOSIGNAL);
+  } catch (const std::exception& error) { std::cerr << "Firewall snapshot not prepared: " << error.what() << '\n'; }
 }
 
 // Waits up to `timeout_ms` for output, an exit or a control connection.
 // Returns true when a control connection is waiting.
 bool Keeper::Step(int timeout_ms) {
-  pollfd descriptors[4] = {{control_.get(), POLLIN, 0},
-                           {node_.pipe.get(), POLLIN, 0},
-                           {preflight_.pipe.get(), POLLIN, 0},
-                           {page_.pipe.get(), POLLIN, 0}};
-  (void)poll(descriptors, 4, timeout_ms);
-  for (Child* child : {&node_, &preflight_, &page_}) {
+  pollfd descriptors[6] = {{control_.get(), POLLIN, 0},        {node_.pipe.get(), POLLIN, 0},
+                           {preflight_.pipe.get(), POLLIN, 0}, {page_.pipe.get(), POLLIN, 0},
+                           {audit_.get(), POLLIN, 0},          {cache_.pipe.get(), POLLIN, 0}};
+  (void)poll(descriptors, 6, timeout_ms);
+  const uint64_t now = NowMs();
+  if (descriptors[4].revents & POLLIN) firewall_.Drain(audit_.get(), now);
+  PublishFirewall(now);
+  if (MaintenanceCache::Expire(cache_seed_, SteadyClock::now())) ++seed_expirations_;
+  for (Child* child : {&node_, &preflight_, &page_, &cache_}) {
     Pump(*child, false);
     Reap(*child);
   }
@@ -299,8 +406,10 @@ void Keeper::Launch(Child& child, const NodeContainer& container,
   }
   std::string map;
   for (size_t i = 0; i < listeners.size(); ++i)
-    map += (i ? "," : "") + std::to_string(listeners[i].first) + "=" + std::to_string(kFirstInherited + i);
-  AtomicFile(bundle / "config.json", NodeOciConfig(container, rootfs, child.id, "/fortis/" + child.id, map));
+    if (listeners[i].first != 0)
+      map += (map.empty() ? "" : ",") + std::to_string(listeners[i].first) + "=" + std::to_string(kFirstInherited + i);
+  AtomicFile(bundle / "config.json",
+             NodeOciConfig(container, rootfs, child.id, std::string(kNodeCgroupParent) + "/" + child.id, map));
   Directory(plan_.root / "log", 0700);
   child.file.reset(Check(::open(child.log.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600),
                          "open container log"));
@@ -359,6 +468,9 @@ void Keeper::Launch(Child& child, const NodeContainer& container,
   child.pipe = std::move(reader);
   child.exit = 0;
   child.pid = 0;
+  child.started = std::max(NowMs(), child.started + 1);
+  child.stopping = false;
+  child.unexpected_exit = false;
   const auto deadline = SteadyClock::now() + std::chrono::seconds(20);
   while (child.crun > 0 && SteadyClock::now() < deadline) {
     (void)Step(50);
@@ -367,7 +479,6 @@ void Keeper::Launch(Child& child, const NodeContainer& container,
       const auto text = Read(pid_file, 32);
       if (text.empty()) continue;  // The runtime is still writing it.
       child.pid = Integer(text.substr(0, text.find('\n')), INT32_MAX);
-      child.started = NowMs();
       child.running = true;
       return;
     }
@@ -377,6 +488,8 @@ void Keeper::Launch(Child& child, const NodeContainer& container,
 }
 
 void Keeper::Stop(Child& child, unsigned grace_seconds) {
+  child.stopping = true;
+  child.unexpected_exit = false;
   if (child.crun <= 0) return;
   const auto wait = [&](unsigned seconds) {
     const auto deadline = SteadyClock::now() + std::chrono::seconds(seconds);
@@ -400,11 +513,110 @@ void Keeper::Stop(Child& child, unsigned grace_seconds) {
   Forget(child.id);
 }
 
+void Keeper::StartCache() {
+  if (cache_.running || !cache_seed_ || SteadyClock::now() >= cache_seed_->expires) return;
+  Require(!node_.running && plan_.cache_https, "maintenance HTTPS requires the public worker to be stopped");
+  auto launch = plan_.cache_https(plan_.config);
+  if (!launch.capacity.connections) return;
+  auto& runtime = launch.runtime;
+  if (cache_seed_->authority != runtime.args.at(3)) {
+    cache_seed_.reset();
+    return;
+  }
+  std::vector<std::pair<unsigned, int>> listeners;
+  for (size_t i = 0; i < bound_.size(); ++i)
+    if (bound_[i].inside == 8080) listeners.emplace_back(8080, sockets_[i].get());
+  Require(listeners.size() == 1, "no HTTPS socket for maintenance");
+  FileDescriptor seed(Check(memfd_create("fortis-maintenance-cache", MFD_CLOEXEC), "create maintenance cache seed"));
+  const auto bytes = EncodeCacheSeed(*cache_seed_);
+  WriteAll(seed.get(), bytes.data(), bytes.size());
+  Require(lseek(seed.get(), 0, SEEK_SET) == 0, "rewind maintenance cache seed");
+  runtime.env.push_back("FORTIS_CACHE_SNAPSHOT_FD=" + std::to_string(kFirstInherited + listeners.size()));
+  listeners.emplace_back(0, seed.get());
+  if (!cache_metrics_) {
+    FileDescriptor metrics(Check(memfd_create("fortis-cache-metrics", MFD_CLOEXEC), "create cache metrics"));
+    Check(ftruncate(metrics.get(), sizeof(CacheTelemetry)), "size cache metrics");
+    auto* writable = mmap(nullptr, sizeof(CacheTelemetry), PROT_READ | PROT_WRITE, MAP_SHARED, metrics.get(), 0);
+    Require(writable != MAP_FAILED, "map keeper cache metrics");
+    cache_metrics_ = std::construct_at(static_cast<CacheTelemetry*>(writable));
+    cache_metrics_fd_ = std::move(metrics);
+  }
+  runtime.env.push_back("FORTIS_CACHE_METRICS_FD=" + std::to_string(kFirstInherited + listeners.size()));
+  listeners.emplace_back(0, cache_metrics_fd_.get());
+  Launch(cache_, runtime, listeners);
+  cache_capacity_ = launch.capacity;
+}
+
+void Keeper::StopCache() {
+  // The child polls for SIGTERM. Retire it before enabling the public node.
+  Stop(cache_, 1);
+  cache_seed_.reset();
+}
+
+std::string Keeper::CacheStats() const {
+  const auto metric = [&](std::atomic<uint64_t> CacheTelemetry::*counter) {
+    return cache_metrics_ ? (cache_metrics_->*counter).load(std::memory_order_relaxed) : 0;
+  };
+  const auto now = SteadyClock::now();
+  const auto remaining = cache_seed_ && cache_seed_->expires > now
+                             ? std::chrono::duration_cast<std::chrono::milliseconds>(cache_seed_->expires - now).count()
+                             : 0;
+  return "hits=" + std::to_string(metric(&CacheTelemetry::hits)) +
+         " misses=" + std::to_string(metric(&CacheTelemetry::misses)) +
+         " bypasses=" + std::to_string(metric(&CacheTelemetry::bypasses)) +
+         " tls_timeouts=" + std::to_string(metric(&CacheTelemetry::tls_timeouts)) +
+         " header_timeouts=" + std::to_string(metric(&CacheTelemetry::header_timeouts)) +
+         " write_timeouts=" + std::to_string(metric(&CacheTelemetry::write_timeouts)) +
+         " seed_expirations=" + std::to_string(seed_expirations_) +
+         " response_expirations=" + std::to_string(metric(&CacheTelemetry::response_expirations)) +
+         " purges=" + std::to_string(cache_purges_) +
+         " seed_bytes=" + std::to_string(cache_seed_ ? cache_seed_->body.size() : 0) +
+         " seed_remaining_ms=" + std::to_string(remaining) +
+         " responder_bytes=" + std::to_string(cache_.running ? metric(&CacheTelemetry::responder_bytes) : 0) +
+         " connections=" + std::to_string(cache_.running ? metric(&CacheTelemetry::connections) : 0) +
+         " available_bytes=" + std::to_string(cache_.running ? cache_capacity_.available_bytes : 0) +
+         " memory_limit_bytes=" + std::to_string(cache_.running ? cache_capacity_.budget_bytes() : 0) +
+         " connection_limit=" + std::to_string(cache_.running ? cache_capacity_.connections : 0) +
+         " peak_connections=" + std::to_string(metric(&CacheTelemetry::peak_connections));
+}
+
 std::string Keeper::Handle(const std::string& request) {
+  const std::string_view line(request);
+  if (line == "cache-stats") return CacheStats();
+  if (line == "cache-purge") {
+    StopCache();
+    ++cache_purges_;
+    return CacheStats();
+  }
+  if (line.starts_with("cache-seed ")) {
+    cache_seed_ = DecodeCacheSeed(line.substr(11));
+    return State();
+  }
+  if (line == "cache-clear") {
+    cache_seed_.reset();
+    return State();
+  }
+  if (line == "cache-start") {
+    StartCache();
+    return State();
+  }
+  if (line == "cache-off") {
+    cache_on_exit_ = false;
+    StopCache();
+    return State();
+  }
+  if (line == "cache-watch" || line == "cache-unwatch") {
+    cache_on_exit_ = line == "cache-watch";
+    return State();
+  }
   std::istringstream words(request);
   std::string verb, first, second, extra;
   words >> verb >> first >> second >> extra;
   Require(extra.empty(), "unexpected keeper arguments");
+  if (verb == "firewall") {
+    const uint64_t before = second.empty() ? 0 : Integer(second);
+    return firewall_.PrivateReport(first, before, NowMs());
+  }
   if (verb == "ping" || verb == "state") return State();
   if (verb == "shutdown") {
     shutdown_ = true;
@@ -412,16 +624,63 @@ std::string Keeper::Handle(const std::string& request) {
   }
   if (verb == "start") {
     Require(!node_.running, "node already running");
+    Require(second.empty() && (first.empty() || first == "gated"), "invalid node start mode");
+    cache_on_exit_ = false;
     // The page server only stands in while no node serves; it would
     // otherwise compete with the node for the same connections.
     Stop(page_, 2);
+    if (first != "gated") StopCache();
     SyncListeners();
     std::vector<std::pair<unsigned, int>> listeners;
     for (size_t i = 0; i < bound_.size(); ++i) listeners.emplace_back(bound_[i].inside, sockets_[i].get());
-    Launch(node_, plan_.node(plan_.config), listeners);
+    auto container = plan_.node(plan_.config);
+    FileDescriptor activation, gate, preview;
+    unsigned preview_port = 0;
+    if (first == "gated") {
+      int endpoints[2];
+      Check(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, endpoints), "create readiness gate");
+      activation.reset(endpoints[0]);
+      gate.reset(endpoints[1]);
+      preview = Bind("127.0.0.1", 0);
+      sockaddr_in local{};
+      socklen_t length = sizeof(local);
+      Check(getsockname(preview.get(), reinterpret_cast<sockaddr*>(&local), &length), "read readiness port");
+      preview_port = ntohs(local.sin_port);
+      container.env.push_back("FORTIS_ACTIVATION_FD=" + std::to_string(kFirstInherited + listeners.size()));
+      listeners.emplace_back(0U, gate.get());
+      listeners.emplace_back(8083U, preview.get());
+    }
+    if (audit_.get() >= 0) firewall_.Drain(audit_.get(), NowMs());
+    firewall_.NewSender();
+    int channel[2];
+    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, channel) == 0) {
+      audit_.reset(channel[0]);
+      FileDescriptor output(channel[1]);
+      container.env.push_back("FORTIS_FIREWALL_AUDIT_STATS=1");
+      container.env.push_back("FORTIS_FIREWALL_AUDIT_FD=" + std::to_string(kFirstInherited + listeners.size()));
+      listeners.emplace_back(0U, output.get());
+      Launch(node_, container, listeners);
+    } else {
+      audit_.reset();
+      Launch(node_, container, listeners);
+    }
+    activation_ = std::move(activation);
+    preview_ = std::move(preview);
+    preview_port_ = preview_port;
+    return State();
+  }
+  if (verb == "activate") {
+    Require(second.empty() && node_.running && activation_.get() >= 0 && Integer(first) == node_.pid,
+            "no matching candidate waiting for activation");
+    StopCache();
+    Require(send(activation_.get(), "1", 1, MSG_NOSIGNAL) == 1, "candidate did not receive activation");
+    activation_.reset();
+    preview_.reset();
+    preview_port_ = 0;
     return State();
   }
   if (verb == "stop") {
+    cache_on_exit_ = false;
     Stop(node_, std::min<unsigned>(static_cast<unsigned>(Integer(first, 600)), kStopGraceSeconds));
     return State();
   }
@@ -488,7 +747,7 @@ void Keeper::Serve() {
     Check(fcntl(client.get(), F_SETFD, FD_CLOEXEC), "control close-on-exec");
     Timeouts(client.get(), 2);
     Require(SameUser(client.get()), "keeper serves its own user only");
-    reply = "ok " + Handle(ReadLine(client.get()));
+    reply = "ok " + Handle(ReadLine(client.get(), kCacheSeedLimit));
   } catch (const std::exception& failure) { reply = std::string("error ") + failure.what(); }
   reply += '\n';
   try {
@@ -515,6 +774,9 @@ int Keeper::Run() {
   node_.log = plan_.root / "log" / "node.log";
   page_.id = plan_.name + "-page";
   page_.log = plan_.root / "log" / "page.log";
+  cache_.id = plan_.name + "-cache";
+  cache_.log = plan_.root / "log" / "cache.log";
+  StartFirewallPublisher(lock);
   const auto address = ControlAddress(plan_.root);
   (void)::unlink(address.sun_path);
   control_.reset(Check(socket(AF_UNIX, SOCK_STREAM, 0), "keeper socket"));
@@ -525,12 +787,26 @@ int Keeper::Run() {
   Check(bound, "bind keeper socket");
   Check(listen(control_.get(), 8), "listen on keeper socket");
   SyncListeners();
-  while (!shutdown_ && !interrupted)
-    if (Step(200)) Serve();
+  while (!shutdown_ && !interrupted) {
+    const bool control_ready = Step(200);
+    // During update observation, do not wait for the controller's live TLS
+    // probe to time out before taking over the socket from a dead worker.
+    if (cache_on_exit_ && node_.unexpected_exit && !interrupted) {
+      cache_on_exit_ = false;
+      try {
+        StartCache();
+      } catch (const std::exception& error) {
+        std::cerr << "Maintenance HTTPS unavailable after candidate exit: " << error.what() << '\n';
+      }
+    }
+    if (control_ready) Serve();
+  }
   interrupted = 0;  // Finish the orderly stop even though a signal asked for it.
   Stop(preflight_, 0);
   Stop(page_, 0);
+  StopCache();
   Stop(node_, kStopGraceSeconds);
+  if (publisher_pid_ > 0) (void)kill(publisher_pid_, SIGTERM);
   (void)::unlink(address.sun_path);
   return 0;
 }
@@ -575,7 +851,7 @@ std::string KeeperRequest(const fs::path& root, std::string_view request, unsign
           "node keeper is not running");
   const auto line = std::string(request) + "\n";
   WriteAll(client.get(), line.data(), line.size());
-  const auto reply = ReadLine(client.get());
+  const auto reply = ReadLine(client.get(), request.starts_with("firewall") ? kFirewallReplyLimit : 1024);
   if (reply == "ok") return {};
   if (reply.starts_with("ok ")) return reply.substr(3);
   throw std::runtime_error("node keeper refused: " + (reply.starts_with("error ") ? reply.substr(6) : reply));

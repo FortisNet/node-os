@@ -83,6 +83,11 @@ create another rather than try to repair it by hand.
 
 ## The first page and health
 
+The supervisor checks node health every tick. It refreshes descriptive
+dashboard data when the worker, release or relevant files change, with a
+periodic refresh as a fallback. The live health timestamp, disk space and
+download progress continue to update on the supervisor cadence.
+
 The orchestrator is the only author of what this host shows about itself. It
 writes five finished files, every few seconds and whenever something changes:
 
@@ -166,6 +171,33 @@ page and API index stay available and operations return 404. Core routes
 such as `/healthz` stay available. The dashboard shows **Service report
 unavailable** when the running node cannot supply the list.
 
+## Firewall observations
+
+Open `/firewall` for masked traffic statistics and the disk image's
+kernel threshold observations. Use `fortis firewall` or console tab
+**8** to inspect recent request metadata by IP as an administrator.
+[Firewall guide](firewall.md)
+
+## Local performance benchmark
+
+On Linux with Python and OpenSSL installed, build the Node OS controller
+and the native node from their respective checkouts, then run this from
+the Node OS checkout. Use sibling checkouts or pass `--node-tests` with
+the path to the node's test directory.
+
+```sh
+python3 tests/node_os_benchmark.py build/native-controller ../node/build/fortis_node
+```
+
+The fixture uses a locally generated certificate and signing key, the real
+keeper and node process, and a test shim for the container runtime. It
+measures authenticated network-catalog reads over reused and new HTTPS
+connections, read interruptions during signed updates, and controller
+time and memory when verifying an already selected release. It reports
+JSON and deletes its temporary data. Run each controller sequentially on the
+same Linux machine for a comparison. The fixture uses local synthetic
+data and omits production preflight and observation timers.
+
 ## Node environment settings
 
 Use `fortis env` as the host administrator to manage settings that the
@@ -243,12 +275,23 @@ installs something else. [releases.md](releases.md) has the whole story.
 | See what the store offers | `doas fortis releases` |
 | Install one release by hand | `doas fortis fetch VERSION`, then `doas fortis update VERSION` |
 | Select a signed main-branch build by commit | `doas fortis update-commit SHA`, or console **7 → U** and `commit:SHA` |
-| Keep a host on the release it has | Set `FORTIS_NATIVE_AUTO_UPDATE=0` in `/etc/fortis/orchestrator.conf` |
+| Turn off automatic installation | `doas fortis auto-update off` |
+| Control the HTTPS maintenance cache | `doas fortis cache status\|on\|off` |
 | Follow the other channel | Set `FORTIS_NATIVE_CHANNEL=edge` (or `stable`). Having these two channels is provisional and expected to change |
 
-Settings are read again at every step, so a change needs no restart. While
-the host downloads or installs a release, other `fortis` commands answer
-"another update is active": wait for it to finish.
+The controller reads these settings again on subsequent checks. An install
+takes the update lock. Commands that need that lock may wait or report
+that another update is active.
 
-Not built yet: HTTPS on the page server. Until then, a visitor arriving over
-`https://` while no node runs gets no answer; `http://` works.
+An accepted release that repeatedly crashes can still be rolled back.
+The previous signed executable reopens the live database, and Node OS
+skips the failed release on subsequent automatic checks.
+[Automatic rollback and the Docker test](automatic-rollback.md)
+
+The maintenance cache defaults to ON for three seconds. The Node OS homepage
+and `fortis cache status` show the current setting. During an update or
+rollback a temporary HTTPS responder can serve a fresh copy of
+`GET /node-features.json`. Check `fortis cache stats` for the active
+responder's budget and counters. The next launch can get fewer slots
+than the saved `fortis cache connections` setting when memory is tight.
+[Cache flows, memory and connection limits, diagnostics, and Docker test](maintenance-cache.md)

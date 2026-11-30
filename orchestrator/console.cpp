@@ -2,6 +2,8 @@
 
 #include "bounded_json.h"
 #include "pages.h"
+#include "firewall.h"
+#include "node_keeper.h"
 
 #include <algorithm>
 #include <array>
@@ -39,12 +41,15 @@ class Json {
     if (!in) return false;
     std::ostringstream text;
     text << in.rdbuf();
-    text_ = text.str();
-    if (text_.empty() || text_.size() > 256 * 1024) return false;
-    tokens_.resize(8192);
+    return LoadText(text.str(), 256 * 1024, 8192);
+  }
+  bool LoadText(std::string text, size_t limit, size_t token_limit) {
+    text_ = std::move(text);
+    if (text_.empty() || text_.size() > limit) return false;
+    tokens_.resize(token_limit);
     BoundedJsonError error = BoundedJsonError::kNone;
-    ok_ = document_.Parse(reinterpret_cast<const unsigned char*>(text_.data()), text_.size(), tokens_.data(),
-                          tokens_.size(), &error);
+    ok_ = document_.ParseWithLimits(reinterpret_cast<const unsigned char*>(text_.data()), text_.size(), tokens_.data(),
+                                    tokens_.size(), token_limit, limit, &error);
     return ok_;
   }
   uint32_t Root() const { return ok_ ? document_.root() : kNone; }
@@ -368,6 +373,8 @@ constexpr ActionItem kActions[] = {
     {'g', "env", "Read one node environment value", Prompt::kEnvName, false, "get"},
     {'n', "env", "Set one node environment value", Prompt::kEnvName, false, "set"},
     {'m', "env", "Remove one node environment override", Prompt::kEnvName, true, "unset"},
+    {'i', "auto-update", "Enable automatic updates", Prompt::kNone, false, "on"},
+    {'o', "auto-update", "Disable automatic updates", Prompt::kNone, false, "off"},
 };
 
 void Actions(std::vector<std::string>& out, unsigned width) {
@@ -380,7 +387,7 @@ void Actions(std::vector<std::string>& out, unsigned width) {
 const std::pair<Screen, const char*> kScreens[] = {
     {Screen::kOverview, "Overview"}, {Screen::kServices, "Services"}, {Screen::kReleases, "Releases"},
     {Screen::kHealth, "Health"},     {Screen::kIdentity, "Identity"}, {Screen::kLog, "Log"},
-    {Screen::kActions, "Actions"},
+    {Screen::kActions, "Actions"},   {Screen::kFirewall, "Firewall"},
 };
 
 // ---- the terminal ------------------------------------------------------------------------------
@@ -477,6 +484,7 @@ struct View {
 
 size_t MenuSize(const Report& report, Screen screen) {
   if (screen == Screen::kActions) return std::size(kActions);
+  if (screen == Screen::kFirewall && report.firewall_detail.empty()) return report.firewall_sources.size();
   return screen == Screen::kServices ? report.services.size() : 0;
 }
 
@@ -508,7 +516,7 @@ std::string Frame(const Report& report, Screen screen, unsigned cols, unsigned r
   while (through_selected > inner) through_selected -= Visible(tabs[first++]);
   std::string tab_bar;
   for (size_t i = first; i < tabs.size() && Visible(tab_bar) + Visible(tabs[i]) <= inner; ++i) tab_bar += tabs[i];
-  std::vector<std::string> lines = report.readable || screen == Screen::kActions
+  std::vector<std::string> lines = report.readable || screen == Screen::kActions || screen == Screen::kFirewall
                                        ? Render(report, screen, inner, color, log)
                                        : std::vector<std::string>{
                                              "The orchestrator has not published its reports yet, or "
@@ -527,7 +535,10 @@ std::string Frame(const Report& report, Screen screen, unsigned cols, unsigned r
   const size_t start = screen == Screen::kLog ? end - view.offset : view.offset;
   std::string out = "\x1b[H\x1b[2J" + rule + "\r\n" + boxed(title) + "\r\n" + boxed(tab_bar) + "\r\n" + rule + "\r\n";
   for (size_t i = start; i < lines.size() && i - start < room; ++i) out += boxed(lines[i]) + "\r\n";
-  const std::string foot = notice.empty() ? (screen == Screen::kActions    ? "< > tabs  ^ v pick  Enter run  q"
+  const std::string foot = notice.empty() ? (screen == Screen::kActions ? "< > tabs  ^ v pick  Enter run  q"
+                                             : screen == Screen::kFirewall && report.firewall_detail.empty()
+                                                 ? "< > tabs  ^ v pick  Enter open  q"
+                                             : screen == Screen::kFirewall ? "^ v scroll  n/p pages  b back"
                                              : screen == Screen::kServices ? "< > tabs  ^ v pick  Space toggle"
                                                                            : "< > tabs  ^ v scroll  q quit")
                                           : notice;
@@ -598,6 +609,54 @@ int RunAction(const std::string& self, const std::filesystem::path& config, cons
   do { waited = ::waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
   return waited == child && WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
+void LoadFirewall(const std::filesystem::path& root, Report& report) {
+  if (::geteuid() != 0) {
+    report.firewall_message = "Firewall details require a host administrator.";
+    return;
+  }
+  try {
+    Json report_json;
+    if (!report_json.LoadText(updates::KeeperRequest(root, "firewall", 2), 64 * 1024, 1024))
+      throw std::runtime_error("invalid keeper firewall report");
+    for (const auto item : report_json.Items(report_json.Get(report_json.Root(), "sources"))) {
+      report.firewall_sources.emplace_back(report_json.Text(report_json.Get(item, "address")),
+                                           report_json.Number(report_json.Get(item, "requests")));
+    }
+    report.firewall_message =
+        "Retained requests  " + std::to_string(report_json.Number(report_json.Get(report_json.Root(), "retained")));
+  } catch (const std::exception&) { report.firewall_message = "Firewall observations are unavailable."; }
+}
+
+std::string FirewallTime(uint64_t timestamp) {
+  const uint64_t seconds = timestamp / 1000 % 86400;
+  char text[16]{};
+  std::snprintf(text, sizeof(text), "%02u:%02u:%02u UTC", static_cast<unsigned>(seconds / 3600),
+                static_cast<unsigned>(seconds / 60 % 60), static_cast<unsigned>(seconds % 60));
+  return text;
+}
+
+std::vector<std::string> FirewallDetail(const std::filesystem::path& root, const std::string& address, uint64_t before,
+                                        uint64_t* next) {
+  *next = 0;
+  std::vector<std::string> lines{"Requests from " + address};
+  try {
+    Json json;
+    std::string command = "firewall " + address;
+    if (before) command += " " + std::to_string(before);
+    if (!json.LoadText(updates::KeeperRequest(root, command, 3), updates::kFirewallReplyLimit, 8192))
+      throw std::runtime_error("invalid keeper firewall detail");
+    *next = json.Number(json.Get(json.Root(), "nextBefore"));
+    for (const auto item : json.Items(json.Get(json.Root(), "requests"))) {
+      lines.push_back(FirewallTime(json.Number(json.Get(item, "atMs"))) + "  " +
+                      std::to_string(json.Number(json.Get(item, "status"))) + "  " +
+                      json.Text(json.Get(item, "method")) + "  " + json.Text(json.Get(item, "route")));
+    }
+    if (lines.size() == 1) lines.push_back("No requests retained for this address.");
+    if (*next) lines.push_back("Press n for older requests.");
+  } catch (const std::exception&) { lines.push_back("Firewall observations are unavailable."); }
+  return lines;
+}
+
 }  // namespace
 
 Report Load(const std::filesystem::path& published) {
@@ -659,6 +718,13 @@ std::vector<std::string> Render(const Report& report, Screen screen, unsigned wi
     case Screen::kIdentity: Identity(out, report, width); break;
     case Screen::kLog: Log(out, log, width); break;
     case Screen::kActions: Actions(out, width); break;
+    case Screen::kFirewall:
+      if (!report.firewall_detail.empty()) return report.firewall_detail;
+      for (const auto& [address, count] : report.firewall_sources)
+        out.push_back(Clip(address + "  " + std::to_string(count) + " requests", width));
+      out.emplace_back();
+      Paragraph(out, report.firewall_message, width);
+      break;
   }
   return out;
 }
@@ -667,7 +733,7 @@ std::string Snapshot(const Report& report, unsigned width) {
   if (!report.readable) return "The orchestrator's reports are not published yet, or cannot be read.\n";
   std::string out;
   for (const auto& [screen, name] : kScreens) {
-    if (screen == Screen::kLog || screen == Screen::kActions) continue;
+    if (screen == Screen::kLog || screen == Screen::kActions || screen == Screen::kFirewall) continue;
     out += "== " + std::string(name) + " ==\n";
     for (const auto& line : Render(report, screen, width, false)) out += line + "\n";
     out += "\n";
@@ -695,11 +761,24 @@ int Run(const std::filesystem::path& published, const std::string& self, const s
   std::array<View, std::size(kScreens)> views{};
   size_t tab = 0;
   std::string notice;
+  const auto keeper_root = published.parent_path().parent_path();
+  std::vector<std::string> firewall_detail;
+  std::string firewall_address;
+  uint64_t firewall_next = 0;
+  std::vector<uint64_t> firewall_cursors;
+  const auto load_detail = [&](View& view) {
+    firewall_detail = FirewallDetail(keeper_root, firewall_address, firewall_cursors.back(), &firewall_next);
+    view.offset = 0;
+  };
   while (!g_stop) {
     const auto screen = kScreens[tab].first;
     auto& view = views[tab];
     const auto [cols, rows] = TerminalSize();
-    const auto report = Load(published);
+    auto report = Load(published);
+    if (screen == Screen::kFirewall) {
+      if (firewall_detail.empty()) LoadFirewall(keeper_root, report);
+      else report.firewall_detail = firewall_detail;
+    }
     const auto tail = screen == Screen::kLog ? Tail(log, kLogLines) : std::vector<std::string>{};
     std::cout << Frame(report, screen, cols, rows, color, tail, notice, view) << std::flush;
     notice.clear();
@@ -709,7 +788,7 @@ int Run(const std::filesystem::path& published, const std::string& self, const s
       tab = (tab + (key == kLeft ? std::size(kScreens) - 1 : 1)) % std::size(kScreens);
       continue;
     }
-    if (key >= '1' && key <= '7') {
+    if (key >= '1' && key <= '8') {
       tab = static_cast<size_t>(key - '1');
       continue;
     }
@@ -719,6 +798,24 @@ int Run(const std::filesystem::path& published, const std::string& self, const s
       const bool advance = key == (screen == Screen::kLog ? kUp : kDown);
       if (advance && (!menu || position + 1 < menu)) ++position;
       if (!advance && position) --position;
+      continue;
+    }
+
+    if (screen == Screen::kFirewall) {
+      if ((key == 'b' || key == 'B' || key == 27) && !firewall_detail.empty()) {
+        firewall_detail.clear();
+        view.offset = 0;
+      } else if ((key == '\r' || key == '\n') && firewall_detail.empty() && !report.firewall_sources.empty()) {
+        firewall_address = report.firewall_sources[view.selection].first;
+        firewall_cursors.assign(1, 0);
+        load_detail(view);
+      } else if ((key == 'n' || key == 'N') && !firewall_detail.empty() && firewall_next) {
+        firewall_cursors.push_back(firewall_next);
+        load_detail(view);
+      } else if ((key == 'p' || key == 'P') && !firewall_detail.empty() && firewall_cursors.size() > 1) {
+        firewall_cursors.pop_back();
+        load_detail(view);
+      }
       continue;
     }
 

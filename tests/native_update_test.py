@@ -15,6 +15,7 @@ import time
 import platform
 import pty
 import select
+import signal
 import termios
 import unittest
 
@@ -53,7 +54,9 @@ name=a[-1];bundle=pathlib.Path(a[a.index('--bundle')+1]);preflight='-preflight-'
 config=json.loads((bundle/'config.json').read_text())
 count=int(a[a.index('--preserve-fds')+1]);listeners=[];sockets={}
 for fd in range(3,3+count):
- sockets[fd]=socket.socket(fileno=os.dup(fd));host,port=sockets[fd].getsockname();listeners.append('%s:%d'%(host,port))
+ sockets[fd]=socket.socket(fileno=os.dup(fd))
+ if sockets[fd].family == socket.AF_INET:
+  host,port=sockets[fd].getsockname();listeners.append('%s:%d'%(host,port))
 (p/('config-preflight.json' if preflight else 'config-page.json' if page else 'config-node.json')).write_text(json.dumps({'config':config,'listeners':listeners}))
 s=load();root=None;selected=None;unhealthy=False
 def mounted(target):return pathlib.Path(next(m['source'] for m in config['mounts'] if m['destination']==target))
@@ -74,6 +77,14 @@ pathlib.Path(a[a.index('--pid-file')+1]).write_text(str(os.getpid()))
 if not preflight and (p/'crash-loop').exists():time.sleep(.2);sys.exit(1)
 env=dict(v.split('=',1) for v in config['process']['env'])
 inside={int(k):sockets[int(v)] for k,v in (e.split('=') for e in env['FORTIS_LISTEN_FDS'].split(','))}
+gate=sockets.get(int(env.get('FORTIS_ACTIVATION_FD','-1')))
+if 'FORTIS_FIREWALL_AUDIT_FD' in env and (p/'firewall-events').is_file():
+ audit=sockets[int(env['FORTIS_FIREWALL_AUDIT_FD'])]
+ for event in (p/'firewall-events').read_bytes().splitlines():
+  while True:
+   try:audit.send(event);break
+   except BlockingIOError:time.sleep(.01)
+
 tls=None
 def load_certificates(*_):
  # Like the node: one certificate per configured name, from the selected
@@ -101,6 +112,9 @@ def challenge(path):
  except (OSError,StopIteration):return 404,''
 def answer(path):
  if unhealthy:return 503,'{}'
+ if path=='/errorsz' and gate and (p/'hold-candidate-readiness').exists():return 503,'{}'
+ if path in ('/healthz','/node-services.json') and (p/'count-probes').exists():
+  with (p/'probe-calls').open('a') as calls:calls.write(path+'\n')
  if path=='/v1/networks':return (404 if env.get('FORTIS_NATIVE_NETWORK_CATALOG')=='0' else 401),'{}'
  if preflight:return 200,'{"ok":true}'
  if path=='/node-services.json':
@@ -135,8 +149,13 @@ def serve(listener,secure,plain_http=False):
   connection.close()
  except (OSError,ssl.SSLError):pass
 while True:
- for ready in select.select(list(inside.values()),[],[],.05)[0]:
-  serve(ready,tls is not None and ready is inside.get(8080),ready is inside.get(8082))
+ listeners=[sock for port,sock in inside.items() if port != (8080 if gate else 8083)]
+ if gate:listeners.append(gate)
+ for ready in select.select(listeners,[],[],.05)[0]:
+  if gate and ready is gate:
+   if gate.recv(1)!=b'1':sys.exit(2)
+   gate.close();gate=None
+  else:serve(ready,tls is not None and ready in (inside.get(8080),inside.get(8083)),ready is inside.get(8082))
 '''
 
 
@@ -179,6 +198,7 @@ FORTIS_NATIVE_PREFLIGHT=0
 FORTIS_NATIVE_VERIFY_PID=0
 FORTIS_NATIVE_OBSERVE_SECONDS=0
 FORTIS_NATIVE_MIN_REQUESTS=0
+FORTIS_NATIVE_RELEASE_STORE=
 ''')
         self.config.chmod(0o600)
         (self.path / 'state.json').write_text('{}')
@@ -296,6 +316,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.run_action('update', two)
         self.assertEqual(self.selected(), 'releases/two')
         self.assertEqual(os.readlink(self.root / 'app/previous'), 'releases/one')
+
         self.assertEqual(len(list((self.root / 'backups').iterdir())), 2)
         config = self.launched()['config']
         self.assertTrue(config['root']['readonly'])
@@ -317,6 +338,41 @@ FORTIS_NATIVE_MIN_REQUESTS=0
             self.assertEqual(check['process'][field], config['process'][field], field)
         self.assertTrue(any(value.startswith('FORTIS_LISTEN_FDS=8080=3') for value in config['process']['env']))
         self.assertEqual(list(self.path.glob('ran-*')), [])
+
+    def test_streamed_verification_checks_remote_elf_tables_and_last_chunk(self):
+        package = self.package('streamed', padding=128 * 1024)
+        path = package / 'fortis-node'
+        manifest = package / 'manifest'
+        binary = bytearray(path.read_bytes())
+        table = 8190
+        dynamic = 65520
+        struct.pack_into('<Q', binary, 32, table)
+        struct.pack_into('<H', binary, 56, 2)
+        struct.pack_into('<IIQQQQQQ', binary, table, 0x6474e551, 6, 0, 0, 0, 0, 2097152, 16)
+        struct.pack_into('<IIQQQQQQ', binary, table + 56, 2, 4, dynamic, 0, 0, 32, 32, 8)
+        struct.pack_into('<QQQQ', binary, dynamic, 4, 0, 1, 0)  # DT_NEEDED in the second entry
+
+        def write_signed():
+            path.write_bytes(binary)
+            fields = manifest.read_text().splitlines()
+            digest = hashlib.sha256(binary).hexdigest()
+            manifest.write_text('\n'.join(f'sha256={digest}' if line.startswith('sha256=') else line
+                                          for line in fields) + '\n')
+            self.sign(package)
+
+        write_signed()
+        result = self.run_action('update', package, success=False)
+        self.assertIn('shared library or search path refused', result.stderr)
+        struct.pack_into('<Q', binary, dynamic + 16, 0)  # DT_NULL
+        write_signed()
+        binary[-1] ^= 1
+        path.write_bytes(binary)
+        result = self.run_action('update', package, success=False)
+        self.assertIn('executable hash mismatch', result.stderr)
+        binary[-1] ^= 1
+        path.write_bytes(binary)
+        self.run_action('update', package)
+        self.assertEqual(self.selected(), 'releases/streamed')
 
     def test_failed_candidate_rolls_back_without_losing_acknowledged_writes(self):
         self.run_action('update', self.release)
@@ -921,6 +977,111 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertIn('COINGECKO_TIER=demo', self.launched()['config']['process']['env'])
         self.assertFalse(journal.exists())
 
+    def test_firewall_masks_public_peers_and_pages_private_requests(self):
+        peer = "192.0.2.123"
+        path = self.root / "deployment/public"
+        events = [f"{peer} GET 200 /v1/networks/:network" for _ in range(270)]
+        events += ["198.51.100.23 GET 429 /v1/prices", f"{peer} GET 200 /unsafe?private=fixture-secret", "@stats 7 2 3"]
+        (self.path / "firewall-events").write_text("\n".join(events) + "\n")
+        self.run_action("update", self.release)
+        self.assertIn("FORTIS_FIREWALL_AUDIT_STATS=1", self.launched()["config"]["process"]["env"])
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            report = json.loads(self.keeper("firewall").removeprefix("ok "))
+            if report["retained"] == 271 and (path / "firewall.json").exists():
+                public = json.loads((path / "firewall.json").read_text())
+                if public["requestsObserved"] == 271 and public["nodeCountersAvailable"]:
+                    break
+            time.sleep(.1)
+        else:
+            self.fail("firewall observations were not published")
+        self.assertEqual(report["rejectedAuditEvents"], 1)
+        self.assertEqual(public["http429Or503"], 1)
+        self.assertEqual(public["auditDropsSinceKeeperStart"], 7)
+        self.assertEqual(public["early429SinceKeeperStart"], 2)
+        self.assertEqual(public["early503SinceKeeperStart"], 3)
+        self.assertEqual(len(public["sources"]), 1)
+        self.assertRegex(public["sources"][0]["sourceHash"], r"^[a-f0-9]{24}$")
+        for file in ("firewall.html", "firewall.json", "firewall-kernel.json"):
+            body = (path / file).read_text()
+            for private in (peer, "198.51.100.23", "fixture-secret", "/v1/networks/:network"):
+                self.assertNotIn(private, body)
+        first = json.loads(self.keeper(f"firewall {peer}").removeprefix("ok "))
+        self.assertEqual(len(first["requests"]), 256)
+        self.assertGreater(first["nextBefore"], 0)
+        end = json.loads(self.keeper(f"firewall {peer} {first['nextBefore']}").removeprefix("ok "))
+        self.assertEqual(len(end["requests"]), 14)
+        self.assertEqual(end["nextBefore"], 0)
+        self.assertEqual(first["requests"][0]["route"], "/v1/networks/:network")
+        self.assertIn("invalid IP address", self.keeper("firewall invalid"))
+        if os.geteuid() == 0:
+            self.assertEqual(json.loads(self.run_action("firewall", peer).stdout)["address"], peer)
+
+    def test_supervisor_refreshes_health_without_refetching_dashboard_details(self):
+        self.run_action('update', self.release)
+        (self.path / 'count-probes').touch()
+        calls = self.path / 'probe-calls'
+        supervisor = subprocess.Popen([str(ROOT / 'image/files/manage-native-node.sh'),
+                                       str(self.config), 'supervise'], env=self.environment,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            def wait_for_calls(path, count):
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and supervisor.poll() is None:
+                    lines = calls.read_text().splitlines() if calls.exists() else []
+                    if lines.count(path) >= count:
+                        return lines
+                    time.sleep(.05)
+                self.fail(f'expected {count} supervisor requests for {path}')
+
+            recent = wait_for_calls('/healthz', 3)
+            self.assertEqual(recent.count('/node-services.json'), 1)
+            before = self.published('health.json')
+            (self.root / 'backups' / '1893456000000-fixture').mkdir()
+            wait_for_calls('/healthz', 5)
+            self.assertNotIn('1 January 2030', before)
+            self.assertIn('1 January 2030', self.published('health.json'))
+            self.assertEqual(calls.read_text().splitlines().count('/node-services.json'), 1)
+            self.assertIn('running=0', self.keeper('stop 1'))
+            wait_for_calls('/node-services.json', 2)
+        finally:
+            supervisor.terminate()
+            supervisor.wait(timeout=15)
+
+    def test_paused_firewall_writer_leaves_keeper_responsive(self):
+        self.run_action('update', self.release)
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(str(self.root / 'keeper.sock'))
+            keeper, _, _ = struct.unpack('3i', client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            client.sendall(b'ping\n')
+            client.recv(256)
+        children = (Path('/proc') / str(keeper) / 'task' / str(keeper) / 'children').read_text().split()
+        node = json.loads((self.path / 'state.json').read_text())['pids']['fortis-node']
+        writer, = set(map(int, children)) - {node}
+        path = self.root / 'deployment/public/firewall.json'
+
+        def await_snapshot(previous=None):
+            deadline = time.monotonic() + 7
+            while time.monotonic() < deadline:
+                if path.exists():
+                    observed = json.loads(path.read_text())['observedAtMs']
+                    if observed != previous:
+                        return observed
+                time.sleep(.05)
+            self.fail('firewall snapshot did not advance')
+
+        await_snapshot()
+        os.kill(writer, signal.SIGSTOP)
+        try:
+            before = json.loads(path.read_text())['observedAtMs']
+            time.sleep(5.2)
+            self.assertTrue(self.node_running())
+            self.assertTrue(self.keeper('firewall').startswith('ok '))
+            self.assertEqual(json.loads(path.read_text())['observedAtMs'], before)
+        finally:
+            os.kill(writer, signal.SIGCONT)
+        await_snapshot(before)
+
     def test_console_shows_what_the_first_page_shows(self):
         # Before the orchestrator has published anything, the console says so.
         self.assertIn('not published yet', self.run_action('console', 'snapshot').stdout)
@@ -942,6 +1103,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
             self.assertIn(command, listed.stdout)
 
     def test_console_keyboard_navigation_and_commands(self):
+        (self.path / "firewall-events").write_text("192.0.2.123 GET 200 /v1/networks/:network\n")
         self.run_action('update', self.release)
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
@@ -973,6 +1135,14 @@ FORTIS_NATIVE_MIN_REQUESTS=0
             os.write(master, b' ')
             expect(b'> [on ] Network catalog')
             os.write(master, b'\x1b[D\x1b[D')
+            expect(b'[8 Firewall]')
+            if os.geteuid() == 0:
+                expect(b'192.0.2.123')
+                os.write(master, b'\r')
+                expect(b'Requests from 192.0.2.123')
+                expect(b'/v1/networks/:network')
+                os.write(master, b'b')
+            os.write(master, b'\x1b[D')
             expect(b'[7 Actions]')
             os.write(master, b'\x1b[B\x1b[B\r')
             expect(b'Enter a version, commit:SHA or absolute release folder')
@@ -1074,8 +1244,8 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.run_action('update', self.release)
         self.publish(self.package('two'))
         # Newer still, but made for a host interface this orchestrator does not offer.
-        self.publish(self.package('three', host_interface=2))
-        self.assertIn('three  (needs host interface 2; this Node OS offers 1 to 1)', self.run_action('releases').stdout)
+        self.publish(self.package('three', host_interface=3))
+        self.assertIn('three  (needs host interface 3; this Node OS offers 1 to 2)', self.run_action('releases').stdout)
         self.run_action('tick')
         self.assertEqual(self.selected(), 'releases/two')
         self.assertTrue(self.node_running())
@@ -1090,7 +1260,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         host = report['host']
         self.assertEqual((host['architecture'], host['hostInterfaceMin'], host['hostInterfaceMax'], host['channel'],
                           host['automaticUpdates'], host['store']),
-                         (ARCHITECTURE, 1, 1, 'stable', True, self.store.url))
+                         (ARCHITECTURE, 1, 2, 'stable', True, self.store.url))
         self.assertIn(host['runsIn'], ('machine', 'container'))
         self.assertTrue(host['nodeOsVersion'])
         update = report['update']
@@ -1099,7 +1269,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertLess(abs(update['lastCheckMs'] - time.time() * 1000), 30000)
         self.assertGreater(update['nextCheckMs'], update['lastCheckMs'])
         self.assertEqual(report['skipped'],
-                         [{'version': 'three', 'reason': 'needs host interface 2; this Node OS offers 1 to 1'}])
+                         [{'version': 'three', 'reason': 'needs host interface 3; this Node OS offers 1 to 2'}])
         self.assertEqual([(event['version'], event['result']) for event in report['history']],
                          [('two', 'installed'), ('one', 'installed')])
         # The first page says the same in words, and a release this host cannot
@@ -1107,7 +1277,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         for name in ('index.html',):
             page = self.published(name)
             self.assertIn('Release two was installed.', page)
-            self.assertIn('A newer release, three, was not installed: it needs host interface 2', page)
+            self.assertIn('A newer release, three, was not installed: it needs host interface 3', page)
             self.assertIn('A newer Node OS can run it.', page)
         self.assertEqual((self.health()['status'], self.health()['healthy']), (200, True))
         # Nothing is left staged for an operator to install, and the next tick has nothing to do.
@@ -1116,12 +1286,12 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.run_action('tick')
         self.assertEqual(len(self.store.requests), before)
         # An operator cannot fetch what the host cannot run either.
-        self.assertIn('needs host interface 2', self.run_action('fetch', 'three', success=False).stderr)
+        self.assertIn('needs host interface 3', self.run_action('fetch', 'three', success=False).stderr)
         self.assertEqual(self.downloads().count(f'/{ARCHITECTURE}/releases/three/fortis-node'), 0)
 
     def test_release_needing_another_host_interface_is_refused_however_it_arrives(self):
-        result = self.run_action('update', self.package('newer', host_interface=2), success=False)
-        self.assertIn('this release needs host interface 2; this Node OS offers 1 to 1', result.stderr)
+        result = self.run_action('update', self.package('newer', host_interface=3), success=False)
+        self.assertIn('this release needs host interface 3; this Node OS offers 1 to 2', result.stderr)
         for value in ('0', '1001', 'two', ''):
             with self.subTest(host_interface=value):
                 self.run_action('update', self.package('bad-' + (value or 'empty'), host_interface=value), success=False)
@@ -1236,7 +1406,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         install_at = int(self.plan()['install_at_ms'])
         self.assertTrue(0 <= install_at - time.time() * 1000 <= 3600 * 1000)
         # The list is asked for again when the wait is over, not before.
-        self.assertEqual(update['nextCheckMs'], min(install_at, update['lastCheckMs'] + 3600 * 1000))
+        self.assertEqual(update['nextCheckMs'], min(install_at, update['lastCheckMs'] + 600 * 1000))
         # Every tick is a new process: the time chosen is kept, and until it
         # comes nothing is installed. (A wait that happens to end within
         # seconds, once in some hundred runs, cannot show that.)
@@ -1275,15 +1445,78 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         for _ in range(2):
             self.run_action('tick')
         self.assertEqual(self.selected(), 'releases/one')
-        self.assertEqual(self.store.requests, [])
+        self.assertTrue(self.store.requests, 'disabled installation still checks the signed index')
+        self.assertEqual(self.downloads(), [])
         report = self.node_report()
         self.assertEqual((report['update']['state'], report['host']['automaticUpdates']), ('off', False))
         self.assertIn('switched off', report['update']['message'])
-        self.assertFalse((self.root / 'update.plan').exists())
+        self.assertEqual(int(self.plan()['next_check_ms']) - int(self.plan()['last_check_ms']), 600_000)
         # The operator's commands work as before.
         self.run_action('fetch', 'two')
         self.run_action('update', 'two')
         self.assertEqual(self.selected(), 'releases/two')
+
+    def test_auto_update_cli_persists_override_and_rechecks_when_enabled(self):
+        self.assertIn('on', self.run_action('auto-update', 'status').stdout)
+        self.release_store(automatic=True)
+        self.run_action('update', self.release)
+        self.run_action('auto-update', 'off')
+        self.assertEqual(self.run_action('auto-update', 'status').stdout.strip(), 'off')
+        self.assertEqual((self.root / 'auto-update').stat().st_mode & 0o777, 0o600)
+        self.publish(self.package('two', host_interface=2))
+        self.run_action('tick')
+        self.assertEqual(self.selected(), 'releases/one')
+        self.run_action('auto-update', 'on')
+        self.run_action('tick')
+        self.assertEqual(self.selected(), 'releases/two')
+        self.assertTrue(self.node_running())
+
+    def test_candidate_waits_for_private_readiness_before_accepting_public_requests(self):
+        port = self.free_port()
+        with self.config.open('a') as file:
+            file.write(f'FORTIS_NATIVE_PORT={port}\nFORTIS_NATIVE_HEALTH_ATTEMPTS=10\n')
+        package = self.package('gated', host_interface=2)
+        hold = self.path / 'hold-candidate-readiness'
+        hold.touch()
+        args = [str(ROOT / 'image/files/manage-native-node.sh'), str(self.config), 'update', str(package)]
+        with subprocess.Popen(args, env=self.environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as update:
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    try:
+                        fields = dict(item.split('=', 1) for item in self.keeper('state').split()[1:])
+                        preview = int(fields.get('preview', '0'))
+                        if preview:
+                            break
+                    except (OSError, ValueError):
+                        pass
+                    time.sleep(.05)
+                else:
+                    self.fail('private readiness listener was not created')
+                with socket.create_connection(('127.0.0.1', port), timeout=.2) as client:
+                    client.sendall(b'GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n')
+                    with self.assertRaises(TimeoutError):
+                        client.recv(256)
+                with socket.create_connection(('127.0.0.1', preview), timeout=1) as client:
+                    client.sendall(b'GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n')
+                    self.assertIn(b'200', client.recv(256).split(b'\r\n')[0])
+            finally:
+                hold.unlink(missing_ok=True)
+            stdout, stderr = update.communicate(timeout=15)
+            self.assertEqual(update.returncode, 0, stdout + stderr)
+        self.assertIn('preview=0', self.keeper('state'))
+        with socket.create_connection(('127.0.0.1', port), timeout=1) as client:
+            client.sendall(b'GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n')
+            self.assertIn(b'200', client.recv(256).split(b'\r\n')[0])
+
+    def test_failed_gated_candidate_restores_the_previous_worker(self):
+        self.run_action('update', self.release)
+        (self.path / 'hold-candidate-readiness').touch()
+        failed = self.run_action('update', self.package('gated', host_interface=2), success=False)
+        self.assertIn('new release readiness failed', failed.stderr)
+        self.assertEqual(self.selected(), 'releases/one')
+        self.assertIn('preview=0', self.keeper('state'))
+        self.assertTrue(self.node_running())
 
     def test_invalid_automatic_update_settings_are_refused(self):
         for setting in ('FORTIS_NATIVE_AUTO_UPDATE=2', 'FORTIS_NATIVE_UPDATE_CHECK_SECONDS=29',
@@ -1309,7 +1542,9 @@ FORTIS_NATIVE_MIN_REQUESTS=0
             finally:
                 self.config.write_text(original)
 
-        for store in ('github:FortisNet/node-os', 'github:a/b.c_d-e', 'flat:https://example.org/downloads',
+        self.assertEqual(configured('github:FortisNet/node-os').returncode, 0)
+        self.assertEqual(self.node_report()['host']['store'], 'github:FortisNet/node')
+        for store in ('github:FortisNet/node', 'github:a/b.c_d-e', 'flat:https://example.org/downloads',
                       'https://example.org/store'):
             with self.subTest(accepted=store):
                 self.assertEqual(configured(store).returncode, 0)
@@ -1396,7 +1631,9 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.run_action('update', self.release)
         state = self.keeper('state')
         self.store.close()
+        before_check = time.time() * 1000
         self.run_action('tick')
+        after_check = time.time() * 1000
         self.assertEqual(self.keeper('state'), state)
         self.assertEqual(self.selected(), 'releases/one')
         report = self.node_report()
@@ -1404,7 +1641,8 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertIn('The release store could not be checked', report['update']['message'])
         self.assertIsNone(report['update']['lastCheckMs'])
         # Asked again one interval later, not at every tick.
-        self.assertGreater(report['update']['nextCheckMs'], time.time() * 1000 + 3000 * 1000)
+        self.assertAlmostEqual(report['update']['nextCheckMs'] - (before_check + after_check) / 2,
+                               600_000, delta=(after_check - before_check) / 2 + 1)
         # Not a fault of this host: it serves, and says so.
         health = self.health()
         self.assertEqual((health['status'], health['healthy']), (200, True))
@@ -1439,9 +1677,9 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.run_action('tick')
         self.assertEqual(self.selected(), 'releases/two')
 
-    def test_flat_store_layout_and_versions_with_a_node_prefix(self):
+    def test_flat_store_uses_exact_version_as_release_tag(self):
         self.release_store(automatic=True, layout='flat')
-        self.assertEqual(sorted(path.name for path in self.store_folder.iterdir()), ['node-channel-stable', 'node-one'])
+        self.assertEqual(sorted(path.name for path in self.store_folder.iterdir()), ['node-channel-stable', 'one'])
         self.run_action('update', self.release)
         self.publish(self.package('node-9ed7c09016ee'))
         self.assertTrue((self.store_folder / f'node-9ed7c09016ee/fortis-node-{ARCHITECTURE}.manifest.sig').is_file())
@@ -1461,7 +1699,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertIn('1.2.3', listing)
         self.assertNotIn('edge-only', listing)
         self.run_action('fetch', '1.2.3')
-        self.assertIn((f'/node-1.2.3/fortis-node-{ARCHITECTURE}', 'bytes=0-255'), self.store.requests)
+        self.assertIn((f'/1.2.3/fortis-node-{ARCHITECTURE}', 'bytes=0-255'), self.store.requests)
         self.run_action('update', '1.2.3')
         self.assertEqual(self.selected(), 'releases/1.2.3')
 
@@ -1536,7 +1774,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
 
     def new_host_with_store(self, *releases, reachable=True, **settings):
         """A new host whose image names a release store holding `releases`."""
-        host = self.new_host(**settings)
+        host = self.new_host(FORTIS_NATIVE_RELEASE_STORE=None, **settings)
         self.store_folder, self.store_layout = self.path / 'store', 'tree'
         self.store_folder.mkdir()
         for release in releases:
@@ -1572,6 +1810,23 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertEqual((report['running']['version'], report['update']['state']), ('one', 'failed'))
         self.assertIn('The release store could not be checked', report['update']['message'])
         self.assertEqual(self.health()['status'], 200)
+
+    def test_first_start_shows_a_message_when_no_channel_index_exists(self):
+        self.new_host_with_store()
+        self.run_action('tick')
+        self.assertEqual(self.selected(), 'releases/one')
+        self.assertTrue(self.node_running())
+        report = self.node_report()
+        message = 'No signed node release is available on this channel yet.'
+        self.assertEqual(report['update']['message'], message)
+        self.assertIn(message, self.published('index.html'))
+
+    def test_first_start_fetches_a_signed_release_without_a_baked_node(self):
+        host = self.new_host_with_store(self.package('two'), FORTIS_NATIVE_BAKED_RELEASE='')
+        self.assertTrue((host / 'usr/share/fortis/node-release').is_dir())
+        self.run_action('tick')
+        self.assertEqual(self.selected(), 'releases/two')
+        self.assertTrue(self.node_running())
         self.assertNotIn('Setup', [check['name'] for check in self.health()['orchestrator']['checks']])
 
     def test_first_start_downloads_nothing_when_the_image_has_the_newest_release(self):
@@ -1610,6 +1865,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
                   'FORTIS_NATIVE_HEALTH_HOST_PORT': ports[2],
                   'FORTIS_NATIVE_RUNTIME_STATE': str(self.path / 'runtime-state'),
                   'FORTIS_NATIVE_REQUIRE_CLOCK': '0', 'FORTIS_NATIVE_PREFLIGHT': '0', 'FORTIS_NATIVE_VERIFY_PID': '0',
+                  'FORTIS_NATIVE_RELEASE_STORE': '',
                   'FORTIS_NATIVE_HEALTH_ATTEMPTS': '1', 'FORTIS_NATIVE_OBSERVE_SECONDS': '0'}
         values.update(settings)
         (host / 'etc/fortis').mkdir(parents=True)
@@ -1628,7 +1884,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         return result.stdout
 
     def test_new_host_configures_itself_and_installs_the_baked_release(self):
-        host = self.new_host()
+        host = self.new_host(FORTIS_NATIVE_RELEASE_STORE='')
         self.assertIn('Host configured', self.first_boot(host))
         settings = dict(line.split('=', 1) for line in self.config.read_text().splitlines())
         self.assertEqual(settings['FORTIS_NATIVE_ROOT'], str(self.root))
@@ -1646,6 +1902,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.run_action('tick')
         self.assertEqual(self.selected(), 'releases/one')
         self.assertTrue(self.node_running())
+
         self.assertTrue((self.certificates / 'current/ip.pem').exists())
         report = self.health()
         self.assertEqual((report['status'], report['node']['state'], report['node']['version']), (200, 'serving', 'one'))
@@ -1658,6 +1915,15 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         self.assertEqual(self.config.read_text(), before)
         self.run_action('tick')
         self.assertTrue(self.node_running())
+
+    def test_first_boot_defaults_to_fortisnet_stable_updates(self):
+        host = self.new_host(FORTIS_NATIVE_RELEASE_STORE=None)
+        self.first_boot(host)
+        settings = dict(line.split('=', 1) for line in self.config.read_text().splitlines())
+        self.assertEqual(settings['FORTIS_NATIVE_RELEASE_STORE'], 'github:FortisNet/node')
+        self.assertEqual(settings['FORTIS_NATIVE_CHANNEL'], 'stable')
+        self.assertEqual(settings['FORTIS_NATIVE_AUTO_UPDATE'], '1')
+        self.assertFalse((self.root / 'app/current').exists())
 
     def test_new_host_waits_for_a_certificate_without_blaming_the_release(self):
         host = self.new_host()
@@ -2011,6 +2277,11 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         (pages / 'health.html').write_text('<!DOCTYPE html><title>health</title>')
         (pages / 'health.json').write_text('{"status":200}\n')
         (pages / 'node.json').write_text('{"schemaVersion":1}\n')
+
+        (pages / 'firewall.html').write_text('<!doctype html><title>Firewall</title>')
+        (pages / 'firewall.json').write_text('{"sources":[]}\n')
+        (pages / 'firewall-kernel.json').write_text('{"available":false}\n')
+        (pages / 'firewall-private.json').write_text('must not be public')
         (pages / 'health.status').write_text(f'200 {int(time.time() * 1000)}\n')
         server = subprocess.Popen([str(ROOT / 'image/files/manage-native-node.sh'), str(challenges), 'page-server',
                                    str(pages)],
@@ -2037,6 +2308,11 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         # The orchestrator's pages, whole, with the status the report states.
         self.assertEqual(get('/'), (200, first_page))
         self.assertEqual(get('/?utm=x')[0], 200)
+        self.assertEqual(get('/firewall'), (200, '<!doctype html><title>Firewall</title>'))
+        self.assertEqual(get('/firewall.json', 'HEAD'), (200, ''))
+        self.assertEqual(get('/firewall-kernel.json'), (200, '{"available":false}\n'))
+        self.assertNotEqual(get('/firewall-private.json')[0], 200)
+
         self.assertEqual(get('/', 'HEAD'), (200, ''))
         self.assertEqual(get('/health'), (200, '<!DOCTYPE html><title>health</title>'))
         self.assertEqual(get('/health.json'), (200, '{"status":200}\n'))

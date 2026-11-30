@@ -5,8 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and version
 numbers follow [Semantic Versioning](https://semver.org). Until 1.0.0,
 anything may change between minor versions.
 
-Node releases (`node-VERSION` on the releases page) are the FortisNet node
-itself and have their own history in the node's repository.
+FortisNet Node releases use the exact version as their tag and have
+their own history in the node repository.
 
 ## Unreleased
 

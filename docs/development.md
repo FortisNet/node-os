@@ -34,7 +34,7 @@ It is always started as `native-controller CONFIG ACTION [ARGUMENT]`, where
 | `fetch-worker` | Downloads release lists and releases | its own unprivileged user | `FetchWorker`, [native_update.cpp](../orchestrator/native_update.cpp) |
 | `certificate-worker` | Asks Let's Encrypt for a certificate | its own unprivileged user | `CertificateWorker`, [native_update.cpp](../orchestrator/native_update.cpp) and [acme_client.cpp](../orchestrator/acme_client.cpp) |
 | `page-server` | Serves the status page while no node runs | in a container of its own | `RunPageServer`, [page_server.cpp](../orchestrator/page_server.cpp) |
-| `status`, `update`, `fetch`, `releases`, `backup`, `restore`, `stop`, `start`, `recover`, `retry`, `adopt`, `certificates` | One command, then exit: what `fortis ...` runs for an administrator | root | `Controller::Action`, [native_update.cpp](../orchestrator/native_update.cpp) |
+| `status`, `update`, `auto-update`, `cache`, `fetch`, `releases`, `backup`, `restore`, `stop`, `start`, `recover`, `retry`, `adopt`, `certificates` | One command, then exit: what `fortis ...` runs for an administrator | root | `Controller::Action`, [native_update.cpp](../orchestrator/native_update.cpp) |
 | `console` | The operator's ASCII console, `fortis` with no arguments: reads the published `health.json` and `node.json`, takes no lock, and runs the commands above as this program again | root, over SSH | `console::Run`, [console.cpp](../orchestrator/console.cpp) |
 
 The helpers are this same program run again in another mode. That is how
@@ -378,6 +378,9 @@ the new hash.
 What this repository and the node agree on is a contract, not shared code:
 
 - how listening sockets are handed to the node (`FORTIS_LISTEN_FDS`);
+- for interface 2, the private readiness listener in slot `8083` and
+  `FORTIS_ACTIVATION_FD`, the inherited Unix stream that activates the
+  public listener by delivering the single byte `1`;
 - how the node reaches the key service (`FORTIS_KEYS_FD`) and the key
   service's wire format and labelled signing ([fortis-did.md](fortis-did.md),
   sections 9 to 11), once the orchestrator hands the connection over;

@@ -120,10 +120,11 @@ does it.
   configured trust keys before running a release. A downloaded artifact
   gets the same verification as a local artifact.
 - **Update recovery.** Node OS trials a verified release, backs up the
-  database before activation, and observes the candidate. Automatic
-  rollback selects the previous executable and keeps the database that
-  contains acknowledged writes. An operator can restore a database
-  backup as a separate action. [Release operations](docs/releases.md)
+  database before activation, and observes the candidate. A crash loop
+  shortly after acceptance also triggers automatic rollback. The previous
+  verified executable opens the current database, so writes the candidate
+  already confirmed are still there. The host skips the failed release at
+  future automatic update checks. [Automatic rollback and Docker test](docs/automatic-rollback.md)
 - **Docker host boundary.** The outer container uses elevated Linux
   capabilities and an AppArmor override for the nested runtime. Review
   the exact flags and their purpose in the
@@ -235,13 +236,13 @@ flowchart LR
     U["A node release is uploaded<br/>as a draft"] --> K["GitHub checks it<br/>hashes, processor, size"]
     K --> P{"A maintainer reads<br/>what will be signed<br/>and approves"}
     P --> S["GitHub signs it<br/>with the release key"]
-    S --> R["A pull request pins<br/>its hash for the images"]
+    S --> R["Node OS maintainers pin<br/>its hash in a pull request"]
 ```
 
-Only one workflow may use the key
-([sign-node-release.yml](.github/workflows/sign-node-release.yml)), it waits
-for a person to approve each signing, and the job that holds the key does
-nothing but sign two small text files that an earlier job already checked.
+FortisNet/node hosts the protected signing workflows. Each signing
+requires a reviewer. The protected jobs sign the exact manifest or
+index bytes checked by an earlier job.
+[Node signing workflow](https://github.com/FortisNet/node/actions/workflows/sign-node-release.yml)
 
 ### Check it yourself
 
@@ -276,9 +277,33 @@ way as everything here, is the next step.
 | Install it by hand | `doas fortis update VERSION` | `docker exec fortis-node fortis update VERSION` |
 | Install a signed main-branch build by commit | `doas fortis update-commit SHA` | `docker exec fortis-node fortis update-commit SHA` |
 | Switch a node service off | `doas fortis service off ai` | `docker exec fortis-node fortis service off ai` |
-| Stop the host installing releases by itself | Set `FORTIS_NATIVE_AUTO_UPDATE=0` in `/etc/fortis/orchestrator.conf` | The same file, inside the container |
+| Control automatic signed updates | `doas fortis auto-update status\|on\|off` | `docker exec fortis-node fortis auto-update status\|on\|off` |
+| Control the HTTPS maintenance cache | `doas fortis cache status\|on\|off` | `docker exec fortis-node fortis cache status\|on\|off` |
 | Back up the database | `doas fortis backup` | `docker exec fortis-node fortis backup` |
 | See everything at once, with the commands a key away | `doas fortis` | `docker exec -it fortis-node fortis` |
+
+### How HTTPS requests and caching work
+
+Node OS holds the public listening socket. The running node accepts HTTPS
+from that socket, applies its API access rules, and can reuse internal
+data such as stored price quotes. During an update or rollback, Node OS can
+briefly answer an anonymous `GET /node-features.json` itself. The host
+requires a matching HTTPS host and port, the exact path, and a fresh public
+response. Authenticated requests, writes, and requests asking to bypass
+caching need the live node.
+
+The host cache defaults to ON for up to three seconds. It uses one 64 KiB
+response slot under a 100 MB ceiling. A fresh response replaces the
+previous one, and a timer removes expired entries even when there is no
+client traffic. The node uses separate limits for its own service data.
+The homepage shows cache requests, current memory use, and the configured
+maintenance HTTPS maximum beside the disk tag. The maximum defaults to
+10,240. Use `fortis cache connections [COUNT]` to view or change it and
+`fortis cache stats` or `fortis cache purge` to inspect or clear the cache.
+The homepage and `fortis cache status` show the effective connection
+count and memory budget. At launch the maintenance responder gets
+at most half of available memory, including cgroup headroom.
+[Maintenance cache flows, eligibility, diagnostics, and Docker test](docs/maintenance-cache.md)
 
 ### The console: `fortis`
 
@@ -291,7 +316,7 @@ open its input prompt. Press **Q** to quit.
 ```text
 +----------------------------------------------------------------------------------------+
 | FORTISNET NODE  The node is running                                                    |
-|  1 Overview  [2 Services]  3 Releases   4 Health   5 Identity   6 Log   7 Actions      |
+|  1 Overview  [2 Services]  3 Releases   4 Health   5 Identity   6 Log   7 Actions   8 Firewall      |
 +----------------------------------------------------------------------------------------+
 | [on ] Price discovery        Prices, history, candles and token discovery              |
 | [on ] News & media           Publisher feeds, articles and reactions                   |
@@ -311,6 +336,7 @@ open its input prompt. Press **Q** to quit.
 | `5` | **Identity**: the DID and machine ID, and the key service ([Fortis DID](#fortis-did)) |
 | `6` | **Log**: the end of the orchestrator's log |
 | `7` | **Actions**: select an operator command and press **Enter**, or use the letter beside it. Update accepts a version, `commit:SHA` with the full 40-character SHA, or an absolute signed release folder. Install, stop, restore and recovery actions ask for confirmation |
+| `8` | **Firewall**: inspect recent requests by source IP |
 | `q` | Quit |
 
 It refreshes every two seconds, works without colour (`NO_COLOR`, or a plain
@@ -329,10 +355,16 @@ After `ssh alpine@ADDRESS`, as `doas fortis COMMAND` (in a container:
 | --- | --- |
 | `fortis` | The console, above |
 | `fortis status` | The full health report and the running release, as JSON |
+| `fortis firewall [IP [BEFORE]]` | Show administrator-only source statistics and request history. The public page at `/firewall` uses rotating source hashes. [Firewall guide](docs/firewall.md) |
 | `fortis releases` | The releases the store offers, and which this host can run |
 | `fortis fetch VERSION` | Download and verify a release, without installing it |
 | `fortis update VERSION` | Install a downloaded release; `fortis update FOLDER` installs a release folder |
 | `fortis update-commit SHA [FOLDER]` | Install a signed build for a full source commit. In the console, enter `commit:SHA` when updating |
+| `fortis auto-update status\|on\|off` | Read or change automatic signed updates |
+| `fortis cache status\|on\|off` | Show or change the HTTPS maintenance cache. The Node OS homepage and CLI show the default of ON for three seconds, with a 100 MB ceiling and one 64 KiB slot. [Maintenance cache](docs/maintenance-cache.md) |
+| `fortis cache stats` | Read maintenance cache activity and current payload bytes |
+| `fortis cache purge` | Clear the current cached response |
+| `fortis cache connections [COUNT]` | View or set the maximum for the next maintenance responder |
 | `fortis service on\|off ID` | Save a service setting and restart the running node when the setting changes |
 | `fortis env list` | Show manageable node environment names |
 | `fortis env get NAME` | Print one effective value |
@@ -383,12 +415,45 @@ of the orchestrator and the node. It answers 200 only when everything is
 healthy. `/health` answers with the same status code, and sends a browser to
 the first page.
 
-A host that has been given a release store finds, downloads and installs
-the newest node release it can run by itself, on first start and
-afterwards, and shows what it is doing on its first page and in
-`/node.json`. Releases are published on two channels, `stable` and `edge`;
-that there are exactly these two is provisional and expected to change.
+On first start, Node OS checks the FortisNet signed `stable` channel
+and installs the newest compatible release it offers. If the channel
+index is absent, the landing page says so and the host uses the signed
+release bundled in its image when available. The first page and
+`/node.json` report later checks and updates.
 [docs/releases.md](docs/releases.md) explains all of it.
+
+## Building and releasing Node OS
+
+`main` is protected. Open a pull request for every change, including
+documentation, dependency updates and changes to the bundled node.
+**Node OS CI** requires the full Docker verification gate, both
+orchestrator builds, and a container smoke test on x86-64 and ARM64.
+A maintainer reviews the pull request before merge.
+[Pull request checks and local reproduction](docs/releasing.md#before-merging-a-pull-request)
+
+A merge to `main` builds the rolling `edge` release. An OS tag such as
+`v1.2.3` builds a numbered Node OS release from the tagged commit.
+Successful builds publish the images, orchestrator archives, checksums,
+SBOMs and build attestations. Use a new version for corrections.
+[Tagging a release and verifying downloads](docs/releasing.md#making-a-release)
+
+**Release ownership.** [FortisNet/node-os Releases](https://github.com/FortisNet/node-os/releases)
+hosts OS images, orchestrator archives and their verification files.
+[FortisNet/node Releases](https://github.com/FortisNet/node/releases)
+hosts standalone node executables and signed channel indexes. A node
+version uses a bare tag such as `0.0.1` and has its own signing and
+promotion process.
+[Standalone node release guide](https://github.com/FortisNet/node/blob/main/docs/releasing-node.md)
+
+Node OS images bundle the signed node named by
+[`image/node-release.conf`](image/node-release.conf). To select a newer
+published node, run `./tools/pin-node-release.sh VERSION` and review
+the pin in a Node OS pull request. The tool checks both architectures
+with [`image/release-public.pem`](image/release-public.pem), which
+matches `release/release-public.pem` in the node repository. Running
+hosts discover node updates through the signed channel, independently
+of the image pin.
+[Image pinning and release ownership](docs/releasing.md#the-node-release-inside-the-images)
 
 ## Documentation
 
@@ -398,6 +463,8 @@ that there are exactly these two is provisional and expected to change.
 | [docs/images.md](docs/images.md) | The three images, how a disk image differs from a container image, and why Docker cannot boot a disk |
 | [docs/operating.md](docs/operating.md) | Host access, service controls, logs, identity, and status reports |
 | [docs/releases.md](docs/releases.md) | Publishing node releases, how hosts fetch them, automatic updates and their settings, and which releases a host can run |
+| [docs/automatic-rollback.md](docs/automatic-rollback.md) | Crash-loop recovery, preserving writes, and a local signed-update Docker walkthrough |
+| [docs/maintenance-cache.md](docs/maintenance-cache.md) | HTTPS handover and rollback, cache eligibility, memory and connection budgets, diagnostics, and a Docker test |
 | [docs/backup.md](docs/backup.md) | Backup and restore |
 | [docs/wallet-recovery-plan.md](docs/wallet-recovery-plan.md) | Proposed wallet failover, sync recovery and host restore |
 | [Node and Node OS backlog](https://github.com/FortisNet/node/blob/main/TODO.md) | Deferred network, release and platform work |
@@ -466,8 +533,8 @@ the [manual Docker guide](https://github.com/FortisNet/node/blob/main/docs/manua
 
 ## Release and deployment status
 
-The image carries a signed node. It follows a release store when one is
-configured. See the [update settings](docs/releases.md#settings) and
+The image carries a signed node and follows the FortisNet signed
+`stable` release store by default. See the [update settings](docs/releases.md#settings) and
 use `/node.json` to check the selected release, update policy, and
 services reported by the running node. Current node releases serve that
 report over HTTPS. The host page server serves it while the node is down.

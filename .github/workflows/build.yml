@@ -221,6 +221,37 @@ jobs:
           tag=$(docker load -i "$file" | sed -n 's/^Loaded image: //p')
           ./image/test-container.sh "$tag"
 
+  pull-request-gate:
+    name: Node OS CI
+    if: always() && github.event_name == 'pull_request' && github.base_ref == 'main'
+    needs: [plan, verify, orchestrator, images, test-images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      PLAN_RESULT: ${{ needs.plan.result }}
+      VERIFY_RESULT: ${{ needs.verify.result }}
+      ORCHESTRATOR_RESULT: ${{ needs.orchestrator.result }}
+      IMAGES_PLANNED: ${{ needs.plan.outputs.images }}
+      IMAGE_BUILD_RESULT: ${{ needs.images.result }}
+      IMAGE_TEST_RESULT: ${{ needs.test-images.result }}
+    steps:
+      - name: Require verification and both architecture builds and image tests
+        run: |
+          printf 'Plan: %s\nVerify: %s\nOrchestrators: %s\nImages planned: %s\nImage build: %s\nImage tests: %s\n' \
+            "$PLAN_RESULT" "$VERIFY_RESULT" "$ORCHESTRATOR_RESULT" "$IMAGES_PLANNED" \
+            "$IMAGE_BUILD_RESULT" "$IMAGE_TEST_RESULT"
+          if [[ "$IMAGES_PLANNED" != yes ]]; then
+            echo '::error::A PR to main must test images built with a signed node release pin.'
+            exit 1
+          fi
+          if [[ "$PLAN_RESULT" != success || "$VERIFY_RESULT" != success ||
+                "$ORCHESTRATOR_RESULT" != success || "$IMAGE_BUILD_RESULT" != success ||
+                "$IMAGE_TEST_RESULT" != success ]]; then
+            echo '::error::Node OS verification, both orchestrator builds, image packaging, and both image tests must pass.'
+            exit 1
+          fi
+
   publish:
     name: Publish
     needs: [plan, orchestrator, images, test-images]

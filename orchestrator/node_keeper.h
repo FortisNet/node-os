@@ -1,6 +1,7 @@
 #pragma once
 
 #include "native_control_support.h"
+#include "maintenance_cache.h"
 
 namespace fortis::host::updates {
 
@@ -17,6 +18,12 @@ struct NodeContainer {
   unsigned user = 10001;     // UID and GID inside and outside the container
   bool host_network = true;  // false: an empty network namespace of its own
   bool seccomp = true;       // false only for emulated fixtures (foreign syscall ABI)
+};
+// Keep the memory sampler and crun on the same parent cgroup.
+inline constexpr std::string_view kNodeCgroupParent = "/fortis";
+struct CacheHttpsPlan {
+  NodeContainer runtime;
+  MaintenanceCache::Capacity capacity;
 };
 /** A listening socket the keeper owns. `inside` is the port number the node
  * believes it opens; the node adopts the descriptor instead of binding. */
@@ -37,6 +44,7 @@ struct KeeperPlan {
   NodeContainer (*preflight)(const fs::path& config, const fs::path& release) = nullptr;
   // The stand-in server for the public HTTP port while no node serves.
   NodeContainer (*page)(const fs::path& config) = nullptr;
+  CacheHttpsPlan (*cache_https)(const fs::path& config) = nullptr;
 };
 
 /** Owned OCI configuration: UID/GID 10001, no capabilities, no new privileges,

@@ -59,7 +59,7 @@ static_assert(false, "The orchestrator is built for x86_64 and aarch64 only");
  * the releases the one before it ran, and an old Node OS simply does not
  * take a release it cannot serve. */
 inline constexpr unsigned kHostInterfaceMin = 1;
-inline constexpr unsigned kHostInterfaceMax = 1;
+inline constexpr unsigned kHostInterfaceMax = 2;
 /** No manifest or release list may name a number above this. */
 inline constexpr unsigned kHostInterfaceLimit = 1000;
 inline constexpr bool HostInterfaceOffered(unsigned number) {
@@ -135,16 +135,18 @@ inline void SyncDirectory(const fs::path& directory) {
   FileDescriptor file(Check(::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC), "open directory"));
   Check(fsync(file.get()), "sync directory");
 }
-inline void AtomicFile(const fs::path& path, std::string_view bytes, mode_t mode = 0600) {
+// Durable by default. Live reports can skip fsync when they can be rebuilt
+// after a crash and readers only need atomic replacement.
+inline void AtomicFile(const fs::path& path, std::string_view bytes, mode_t mode = 0600, bool durable = true) {
   const auto temporary = path.string() + ".tmp-" + std::to_string(getpid());
   FileDescriptor file(
       Check(::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode), "create snapshot"));
   try {
     WriteAll(file.get(), bytes.data(), bytes.size());
     Check(fchmod(file.get(), mode), "snapshot permissions");
-    Check(fsync(file.get()), "sync snapshot");
+    if (durable) Check(fsync(file.get()), "sync snapshot");
     Check(::rename(temporary.c_str(), path.c_str()), "publish snapshot");
-    SyncDirectory(path.parent_path());
+    if (durable) SyncDirectory(path.parent_path());
   } catch (...) {
     (void)::unlink(temporary.c_str());
     throw;
@@ -263,10 +265,9 @@ inline std::array<unsigned char, 32> RawDigest(std::string_view bytes) {
   return digest;
 }
 inline std::string DigestBytes(std::string_view bytes) { return HexDigest(RawDigest(bytes)); }
-/** SHA-256 of a file of any size, read in pieces. Follows a final symbolic
- * link: callers hash /proc/PID/exe. */
-inline std::string Digest(const fs::path& path) {
-  FileDescriptor file(Check(::open(path.c_str(), O_RDONLY | O_CLOEXEC), "open file to hash"));
+/** Hash an open file from its current position. With an expected size, reject
+ * a short file or an extra byte and never read beyond that bound plus one. */
+inline std::string Digest(int descriptor, std::optional<uint64_t> exact_size = {}) {
   struct Context {
     mbedtls_sha256_context value;
     Context() { mbedtls_sha256_init(&value); }
@@ -276,16 +277,30 @@ inline std::string Digest(const fs::path& path) {
   } context;
   Require(mbedtls_sha256_starts(&context.value, 0) == 0, "SHA-256 failed");
   std::vector<unsigned char> buffer(64 * 1024);
+  uint64_t remaining = exact_size.value_or(0);
   for (;;) {
-    const ssize_t count = ::read(file.get(), buffer.data(), buffer.size());
+    const size_t wanted = exact_size && remaining < buffer.size() ? static_cast<size_t>(remaining) + 1 : buffer.size();
+    const ssize_t count = ::read(descriptor, buffer.data(), wanted);
     if (count < 0 && errno == EINTR) continue;
     Check(count < 0 ? -1 : 0, "read file to hash");
-    if (!count) break;
+    if (!count) {
+      Require(!exact_size || remaining == 0, "executable hash mismatch");
+      break;
+    }
+    if (exact_size) {
+      Require(static_cast<uint64_t>(count) <= remaining, "executable hash mismatch");
+      remaining -= static_cast<uint64_t>(count);
+    }
     Require(mbedtls_sha256_update(&context.value, buffer.data(), static_cast<size_t>(count)) == 0, "SHA-256 failed");
   }
   std::array<unsigned char, 32> digest{};
   Require(mbedtls_sha256_finish(&context.value, digest.data()) == 0, "SHA-256 failed");
   return HexDigest(digest);
+}
+/** The running executable is exposed by a /proc/PID/exe symbolic link. */
+inline std::string Digest(const fs::path& path) {
+  FileDescriptor file(Check(::open(path.c_str(), O_RDONLY | O_CLOEXEC), "open file to hash"));
+  return Digest(file.get());
 }
 /** True when `signature` is a valid ECDSA signature (ASN.1 DER, as OpenSSL
  * writes it) over the SHA-256 of `message` by the PEM public key in `key`.
