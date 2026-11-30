@@ -38,5 +38,7 @@ void ReplaceServerKey(const std::filesystem::path& state, const char* source);
 std::string LastFailure(const std::filesystem::path& state);
 std::string Request(const std::string& request);
 int Operator(int argc, char** argv);
+// The commands that work on the saved leases while the service is off.
+int OfflineOperator(const std::filesystem::path& state, int argc, char** argv);
 
 }  // namespace fortis::host::wireguard

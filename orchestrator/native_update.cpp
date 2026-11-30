@@ -3391,7 +3391,10 @@ int main(int argc, char** argv) {
         }
         return 0;
       }
-      if (!settings.https || !settings.wireguard_enabled) { throw std::runtime_error("WireGuard is disabled"); }
+      // With the service off no helper holds the leases. Ending a lease and
+      // managing the block list must still be possible then.
+      if (!settings.https || !settings.wireguard_enabled)
+        return wireguard::OfflineOperator(settings.root / "wireguard", argc - 3, argv + 3);
       return wireguard::Operator(argc - 3, argv + 3);
     }
     Require(argc >= 3 &&
