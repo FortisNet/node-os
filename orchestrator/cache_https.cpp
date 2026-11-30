@@ -129,8 +129,9 @@ struct Connection {
         return false;
       }
     }
-    auto& count = !handshake ? metrics.tls_timeouts
-                             : response.empty() ? metrics.header_timeouts : metrics.write_timeouts;
+    auto& count = !handshake         ? metrics.tls_timeouts
+                  : response.empty() ? metrics.header_timeouts
+                                     : metrics.write_timeouts;
     count.fetch_add(1, std::memory_order_relaxed);
     return true;
   }
@@ -142,8 +143,8 @@ struct Connection {
     return result >= 0 ? result : (errno == EAGAIN || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_READ : -1);
   }
   static int Send(void* pointer, const unsigned char* bytes, size_t size) {
-    const int result =
-        static_cast<int>(send(static_cast<Connection*>(pointer)->socket.get(), bytes, size, MSG_DONTWAIT | MSG_NOSIGNAL));
+    const int result = static_cast<int>(
+        send(static_cast<Connection*>(pointer)->socket.get(), bytes, size, MSG_DONTWAIT | MSG_NOSIGNAL));
     return result >= 0 ? result : (errno == EAGAIN || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_WRITE : -1);
   }
   void BeginHttpStage(SteadyClock::time_point now) {
@@ -180,10 +181,11 @@ struct Connection {
       const bool hit = outcome == MaintenanceCache::Outcome::kHit;
       if (hit) held = snapshot;
       body = hit ? std::string_view(held->body) : kUnavailable;
-      response = hit ? "HTTP/1.1 200 OK\r\nX-Fortis-Cache: HIT\r\nAge: " +
-                           std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now - held->stored).count()) +
-                           "\r\n"
-                     : "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\n";
+      response =
+          hit ? "HTTP/1.1 200 OK\r\nX-Fortis-Cache: HIT\r\nAge: " +
+                    std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now - held->stored).count()) +
+                    "\r\n"
+              : "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\n";
       response +=
           "Content-Type: application/json; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\n"
           "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
@@ -275,7 +277,8 @@ int RunCacheHttps(const fs::path& certificates, std::string_view authority) {
   const int flags = Check(fcntl(listener, F_GETFL), "inspect maintenance listener");
   Check(fcntl(listener, F_SETFL, flags | O_NONBLOCK), "make maintenance listener nonblocking");
   const auto* limit_value = std::getenv("FORTIS_CACHE_CONNECTIONS");
-  const auto limit = limit_value ? Integer(limit_value, MaintenanceCache::kMaxConnections) : MaintenanceCache::kDefaultConnections;
+  const auto limit =
+      limit_value ? Integer(limit_value, MaintenanceCache::kMaxConnections) : MaintenanceCache::kDefaultConnections;
   Require(limit > 0, "maintenance HTTPS connection limit must be positive");
   const auto* metrics_fd = std::getenv("FORTIS_CACHE_METRICS_FD");
   Require(metrics_fd, "missing maintenance metrics descriptor");
@@ -289,9 +292,9 @@ int RunCacheHttps(const fs::path& certificates, std::string_view authority) {
   std::shared_ptr<const MaintenanceCache::Snapshot> snapshot;
   if (inherited) {
     snapshot = {new MaintenanceCache::Snapshot(std::move(*inherited)), [stats = metrics.get()](const auto* data) {
-      delete data;
-      stats->responder_bytes.store(0, std::memory_order_relaxed);
-    }};
+                  delete data;
+                  stats->responder_bytes.store(0, std::memory_order_relaxed);
+                }};
     metrics->responder_bytes.store(snapshot->body.size(), std::memory_order_relaxed);
   }
   Tls tls;
@@ -316,8 +319,8 @@ int RunCacheHttps(const fs::path& certificates, std::string_view authority) {
     for (const auto& client : clients) events.push_back({client->socket.get(), client->events, 0});
     if (poll(events.data(), events.size(), 30) <= 0 || interrupted) continue;
     for (size_t i = 0; i < clients.size(); ++i)
-      if (events[i + 1].revents && (clients[i]->Expire(SteadyClock::now(), *metrics) ||
-                                   !clients[i]->Step(snapshot, authority, *metrics)))
+      if (events[i + 1].revents &&
+          (clients[i]->Expire(SteadyClock::now(), *metrics) || !clients[i]->Step(snapshot, authority, *metrics)))
         clients[i].reset();
     std::erase_if(clients, [](const auto& client) { return !client; });
     for (size_t i = 0; (events[0].revents & POLLIN) && clients.size() < limit && i < kAcceptBatch; ++i) {

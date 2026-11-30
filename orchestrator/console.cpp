@@ -48,8 +48,8 @@ class Json {
     if (text_.empty() || text_.size() > limit) return false;
     tokens_.resize(token_limit);
     BoundedJsonError error = BoundedJsonError::kNone;
-    ok_ = document_.ParseWithLimits(reinterpret_cast<const unsigned char*>(text_.data()), text_.size(),
-                                    tokens_.data(), tokens_.size(), token_limit, limit, &error);
+    ok_ = document_.ParseWithLimits(reinterpret_cast<const unsigned char*>(text_.data()), text_.size(), tokens_.data(),
+                                    tokens_.size(), token_limit, limit, &error);
     return ok_;
   }
   uint32_t Root() const { return ok_ ? document_.root() : kNone; }
@@ -387,7 +387,7 @@ void Actions(std::vector<std::string>& out, unsigned width) {
 const std::pair<Screen, const char*> kScreens[] = {
     {Screen::kOverview, "Overview"}, {Screen::kServices, "Services"}, {Screen::kReleases, "Releases"},
     {Screen::kHealth, "Health"},     {Screen::kIdentity, "Identity"}, {Screen::kLog, "Log"},
-    {Screen::kActions, "Actions"}, {Screen::kFirewall, "Firewall"},
+    {Screen::kActions, "Actions"},   {Screen::kFirewall, "Firewall"},
 };
 
 // ---- the terminal ------------------------------------------------------------------------------
@@ -535,9 +535,9 @@ std::string Frame(const Report& report, Screen screen, unsigned cols, unsigned r
   const size_t start = screen == Screen::kLog ? end - view.offset : view.offset;
   std::string out = "\x1b[H\x1b[2J" + rule + "\r\n" + boxed(title) + "\r\n" + boxed(tab_bar) + "\r\n" + rule + "\r\n";
   for (size_t i = start; i < lines.size() && i - start < room; ++i) out += boxed(lines[i]) + "\r\n";
-  const std::string foot = notice.empty() ? (screen == Screen::kActions    ? "< > tabs  ^ v pick  Enter run  q"
+  const std::string foot = notice.empty() ? (screen == Screen::kActions ? "< > tabs  ^ v pick  Enter run  q"
                                              : screen == Screen::kFirewall && report.firewall_detail.empty()
-                                                   ? "< > tabs  ^ v pick  Enter open  q"
+                                                 ? "< > tabs  ^ v pick  Enter open  q"
                                              : screen == Screen::kFirewall ? "^ v scroll  n/p pages  b back"
                                              : screen == Screen::kServices ? "< > tabs  ^ v pick  Space toggle"
                                                                            : "< > tabs  ^ v scroll  q quit")
@@ -622,11 +622,9 @@ void LoadFirewall(const std::filesystem::path& root, Report& report) {
       report.firewall_sources.emplace_back(report_json.Text(report_json.Get(item, "address")),
                                            report_json.Number(report_json.Get(item, "requests")));
     }
-    report.firewall_message = "Retained requests  " +
-        std::to_string(report_json.Number(report_json.Get(report_json.Root(), "retained")));
-  } catch (const std::exception&) {
-    report.firewall_message = "Firewall observations are unavailable.";
-  }
+    report.firewall_message =
+        "Retained requests  " + std::to_string(report_json.Number(report_json.Get(report_json.Root(), "retained")));
+  } catch (const std::exception&) { report.firewall_message = "Firewall observations are unavailable."; }
 }
 
 std::string FirewallTime(uint64_t timestamp) {
@@ -637,8 +635,8 @@ std::string FirewallTime(uint64_t timestamp) {
   return text;
 }
 
-std::vector<std::string> FirewallDetail(const std::filesystem::path& root, const std::string& address,
-                                        uint64_t before, uint64_t* next) {
+std::vector<std::string> FirewallDetail(const std::filesystem::path& root, const std::string& address, uint64_t before,
+                                        uint64_t* next) {
   *next = 0;
   std::vector<std::string> lines{"Requests from " + address};
   try {
@@ -650,14 +648,12 @@ std::vector<std::string> FirewallDetail(const std::filesystem::path& root, const
     *next = json.Number(json.Get(json.Root(), "nextBefore"));
     for (const auto item : json.Items(json.Get(json.Root(), "requests"))) {
       lines.push_back(FirewallTime(json.Number(json.Get(item, "atMs"))) + "  " +
-                      std::to_string(json.Number(json.Get(item, "status"))) + "  " + json.Text(json.Get(item, "method")) +
-                      "  " + json.Text(json.Get(item, "route")));
+                      std::to_string(json.Number(json.Get(item, "status"))) + "  " +
+                      json.Text(json.Get(item, "method")) + "  " + json.Text(json.Get(item, "route")));
     }
     if (lines.size() == 1) lines.push_back("No requests retained for this address.");
     if (*next) lines.push_back("Press n for older requests.");
-  } catch (const std::exception&) {
-    lines.push_back("Firewall observations are unavailable.");
-  }
+  } catch (const std::exception&) { lines.push_back("Firewall observations are unavailable."); }
   return lines;
 }
 

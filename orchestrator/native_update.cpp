@@ -609,7 +609,7 @@ std::optional<uint64_t> MachineMemoryAvailable() {
         return available * 1024;
       break;
     }
-  } catch (const std::exception&) {}
+  } catch (const std::exception&) { return std::nullopt; }
   return std::nullopt;
 }
 

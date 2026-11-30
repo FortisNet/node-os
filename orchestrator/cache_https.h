@@ -10,8 +10,8 @@ inline constexpr size_t kCacheSeedLimit = 2 * MaintenanceCache::kMaxBodyBytes + 
 // These counters are shared between the keeper and one short-lived responder.
 // Use lock-free atomics in the shared mapping, never a process-private lock.
 struct CacheTelemetry {
-  std::atomic<uint64_t> hits{0}, misses{0}, bypasses{0}, response_expirations{0}, responder_bytes{0},
-      connections{0}, peak_connections{0}, tls_timeouts{0}, header_timeouts{0}, write_timeouts{0};
+  std::atomic<uint64_t> hits{0}, misses{0}, bypasses{0}, response_expirations{0}, responder_bytes{0}, connections{0},
+      peak_connections{0}, tls_timeouts{0}, header_timeouts{0}, write_timeouts{0};
   void Record(MaintenanceCache::Outcome outcome) {
     using Outcome = MaintenanceCache::Outcome;
     auto& counter = outcome == Outcome::kHit ? hits : outcome == Outcome::kMiss ? misses : bypasses;
