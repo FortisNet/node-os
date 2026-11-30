@@ -34,7 +34,9 @@ one, stop and ask the maintainer.
    exists only as the GitHub secret `RELEASE_SIGNING_KEY` of the environment
    `release-signing`, plus the offline copy the maintainer keeps. Nobody
    signs a real release by hand. Real signatures come only from the
-   **Sign node release** workflow, after a person approves the run.
+   **Sign node release** workflow after a person approves the run. The
+   **Publish signed node channel** workflow uses the same approval for
+   channel indexes.
 3. **A throwaway test key never enters a repository.** Make it in a scratch
    folder, use it only for images that stay on your own computer, and
    delete it afterwards. An image built with a test key trusts the test key
@@ -67,7 +69,7 @@ trust depends on it.
 
 | Key | Kind | Where the private half is | Where the public half is |
 | --- | --- | --- | --- |
-| Release key | ECDSA P-256 (`prime256v1`), SHA-256 signatures made with `openssl dgst -sha256 -sign` | GitHub secret `RELEASE_SIGNING_KEY` in the environment `release-signing` of FortisNet/node-os, plus the maintainer's offline copy | [`image/release-public.pem`](../image/release-public.pem) in the repository. Each image copies it to `/usr/share/fortis/release-public.pem` |
+| Release key | ECDSA P-256 (`prime256v1`), SHA-256 signatures made with `openssl dgst -sha256 -sign` | GitHub secret `RELEASE_SIGNING_KEY` in the environment `release-signing` of FortisNet/node, plus the maintainer's offline copy | [`image/release-public.pem`](../image/release-public.pem) in the repository. Each image copies it to `/usr/share/fortis/release-public.pem` |
 | Recovery key (optional) | Same kind | Offline only, if it was ever made | `/usr/share/fortis/recovery-public.pem` on a host, **but no image installs this file today** (see 2.4) |
 | Pipeline signatures (cosign, attestations) | Keyless (Sigstore, GitHub OIDC) | None to lose | Checked with `cosign` or `gh attestation verify` |
 
@@ -79,11 +81,12 @@ they can't be lost. Only the release key can.
 | File | Role |
 | --- | --- |
 | [`image/release-public.pem`](../image/release-public.pem) | The one key the images trust for node releases. `sign-node-release.yml` refuses to sign with a secret whose public half differs from this file |
-| [`image/node-release.conf`](../image/node-release.conf) | The pin: `source` (download URL of the GitHub release), `version`, and the SHA-256 of each architecture's manifest. Written by the workflow's `pin` job, and changed only by pull request |
+| [`image/node-release.conf`](../image/node-release.conf) | The pin: `source` (download URL of the GitHub release), `version`, and the SHA-256 of each architecture's manifest. Prepared by `tools/pin-node-release.sh`, and changed only by pull request |
 | [`image/fetch-node-release.sh`](../image/fetch-node-release.sh) | Downloads six files: `fortis-node-ARCH`, `.manifest` and `.manifest.sig` for both architectures. It keeps them only if each manifest has the pinned hash, carries a valid signature from `release-public.pem`, and names the program that was downloaded. The download location itself is not trusted |
 | [`image/build-image.sh`](../image/build-image.sh) | Checks the node release signature again against the key it is given, checks architectures, and bakes the key and the release into the image |
-| [`.github/workflows/sign-node-release.yml`](../.github/workflows/sign-node-release.yml) | The only place a real node release is signed |
-| [`tools/submit-node-release.sh`](../tools/submit-node-release.sh) | Uploads an unsigned build as a draft release and starts the workflow. It needs no key |
+| [`sign-node-release.yml`](https://github.com/FortisNet/node/blob/main/.github/workflows/sign-node-release.yml) | The only place a real node release is signed |
+| [`publish-node-channel.yml`](https://github.com/FortisNet/node/blob/main/.github/workflows/publish-node-channel.yml) | Signs the indexes Node OS uses to discover updates |
+| [`scripts/submit-node-release.sh`](https://github.com/FortisNet/node/blob/main/scripts/submit-node-release.sh) | Uploads an unsigned build as a draft release and starts the workflow. It needs no key |
 | [`.github/workflows/build.yml`](../.github/workflows/build.yml) | Builds and tests everything on each pull request and on `main`. It builds images only when both `node-release.conf` and `release-public.pem` exist (the "images" decision, near line 47) |
 
 ### 2.4 What a host trusts, and for how long
@@ -115,11 +118,11 @@ they can't be lost. Only the release key can.
 
 ```mermaid
 flowchart TD
-    B["1. Build in FortisNet/node<br/>make native-release VERSION=V"] --> S["2. tools/submit-node-release.sh<br/>draft release node-V + starts workflow"]
+    B["1. Build in FortisNet/node<br/>make native-release VERSION=V"] --> S["2. scripts/submit-node-release.sh<br/>draft release node-V + starts workflow"]
     S --> C["3. check job (no secrets)<br/>draft? hashes, sizes, ELF, runtime"]
     C --> A{"4. Reviewer approves<br/>environment release-signing"}
     A --> G["5. sign job<br/>key matches release-public.pem?<br/>sign 2 manifests, publish"]
-    G --> P["6. pin job (not for commit-SHA)<br/>writes node-release.conf, opens PR"]
+    G --> P["6. Node OS pin tool<br/>prepares node-release.conf for PR"]
     P --> M["7. Merge PR: build.yml fetches,<br/>checks, builds and publishes images"]
 ```
 
@@ -129,8 +132,8 @@ flowchart TD
 | 2. Submit | Maintainer, `gh` logged in with write access | Both architectures present, same version, program hash equals manifest. Tag `node-${V#node-}` must not exist | `node-V already exists. A node release is never replaced; build the next version.` |
 | 3. check | GitHub Actions, no secrets | Still a draft. No `.sig` already in it. Manifest ≤ 1024 bytes. `version architecture runtime` equals `V ARCH linux-musl-static-v1`. SHA-256 and size match. ELF machine is correct. No `INTERP` (fully static). For `commit-SHA` versions: a 40-character SHA that is an ancestor of FortisNet/node `main` and the same as `source_commit` | `... is not a draft`, `The draft already holds a signature.`, `The ... manifest describes something else: ...` |
 | 4. Approve | A required reviewer of `release-signing` | A person reads the run summary (program hashes, source commit, manifest hashes) | The run waits forever if nobody can approve |
-| 5. sign | GitHub Actions, holds the secret | The secret is set. Its public half equals `image/release-public.pem`. The manifests are the ones `check` hashed. Each signature verifies right after it is made | `The environment has no RELEASE_SIGNING_KEY.`, `The signing key is not the one of image/release-public.pem.` |
-| 6. pin | GitHub Actions | Writes `node-release.conf`, runs `fetch-node-release.sh` against the published release (proves a build will accept it), pushes `node-release/V`, opens a PR | `The pull request could not be opened automatically. Open it here: ...` |
+| 5. sign | GitHub Actions, holds the secret | The secret is set. Its public half equals node's `release/release-public.pem`. The manifests are the ones `check` hashed. Each signature verifies right after it is made | `The environment has no RELEASE_SIGNING_KEY.`, `The signing key is not the one of release/release-public.pem.` |
+| 6. pin | Node OS maintainer | Runs `./tools/pin-node-release.sh VERSION` to verify the release and prepare `image/node-release.conf` for a pull request | `Verified and pinned` |
 | 7. Images | `build.yml` on the PR and on `main` | `fetch-node-release.sh`, then `build-image.sh`, then container tests | `Fetch the pinned, signed node release` fails with 404 if the pinned release is gone |
 
 **Naming.** The GitHub tag is `node-` + the version without a leading
@@ -140,7 +143,7 @@ this rule existed, such as the deleted `node-node-9ed7c09016ee`, have the
 prefix twice.
 
 **commit-SHA versions** (`commit-<40 hex>`) are signed and published, but
-the `pin` job skips them. They are for installing one specific build on a
+the pin tool skips them. They are for installing one specific build on a
 host with `fortis update-commit SHA`
 ([releases.md](releases.md#install-a-build-by-git-commit)), not for images.
 
@@ -169,7 +172,7 @@ the node.
 | CI fetch fails with a hash or signature error | The release was changed after pinning (should be impossible), or `node-release.conf`/`release-public.pem` was edited by hand | [6.1](#61-the-pinned-node-release-was-deleted), then check the history of both files |
 | Sign workflow waits at **Sign and publish** and nobody can approve | No required reviewers are available, or the environment was deleted | [6.2](#62-the-signing-run-cannot-be-approved) |
 | `The environment has no RELEASE_SIGNING_KEY.` | Secret deleted, or set as a repository secret instead of an environment secret, or the workflow ran from a branch the environment does not allow | [6.3](#63-the-secret-is-missing-or-does-not-match) |
-| `The signing key is not the one of image/release-public.pem.` | The secret was replaced by another key, or someone changed `release-public.pem` | [6.3](#63-the-secret-is-missing-or-does-not-match) |
+| `The signing key is not the one of release/release-public.pem.` | The secret was replaced by another key, or someone changed `release-public.pem` | [6.3](#63-the-secret-is-missing-or-does-not-match) |
 | `... is not a draft: a published node release is never signed again.` | That version was already published | Build and submit the next version |
 | `node-V already exists` from `submit-node-release.sh` | Same version used twice, or a failed earlier draft still exists | Delete the **draft** (never a published one) or use the next version |
 | The private key is gone, with no offline copy | Lost key | [6.4](#64-the-release-key-is-lost-or-exposed) |
@@ -188,7 +191,7 @@ First, confirm it:
 
 ```sh
 cat image/node-release.conf                      # which tag is pinned
-gh release list --repo FortisNet/node-os         # is that tag still there?
+gh release list --repo FortisNet/node         # is that tag still there?
 ```
 
 Then choose one of the following options. **A** is the normal fix.
@@ -207,9 +210,9 @@ Then choose one of the following options. **A** is the normal fix.
    ([section 9](#9-emulating-the-whole-flow-locally-with-a-throwaway-key)).
    Above all, run `test-container.sh`: a signed release that does not start
    is a wasted version number.
-3. From node-os: `./tools/submit-node-release.sh <path>/dist/native-releases/<version>`
+3. From node: `./scripts/submit-node-release.sh dist/native-releases/<version>`
 4. Approve the **Sign node release** run, then review and merge the pull
-   request it opens. CI turns green once `node-release.conf` points at the
+   request for the pin. CI turns green once `node-release.conf` points at the
    new release.
 5. Update every open pull request (merge or rebase `main` into it) so its
    build uses the new pin.
@@ -244,7 +247,7 @@ hand, pointing `source` at an unofficial copy, or loosening
   reviewers, and put the secret back (6.3). The workflow refers to it by
   name.
 - A run that waited too long can simply be started again:
-  `gh workflow run sign-node-release.yml --repo FortisNet/node-os --ref main -f version=<version>`.
+  `gh workflow run sign-node-release.yml --repo FortisNet/node --ref main -f version=<version>`.
   The draft is still there and the `check` job runs again.
 
 ### 6.3 The secret is missing or does not match
@@ -261,7 +264,7 @@ openssl pkey -in release-private.pem -pubout -outform DER | sha256sum
 openssl pkey -pubin -in image/release-public.pem -outform DER | sha256sum
 
 # Put it back as the environment secret.
-gh secret set RELEASE_SIGNING_KEY --env release-signing --repo FortisNet/node-os < release-private.pem
+gh secret set RELEASE_SIGNING_KEY --env release-signing --repo FortisNet/node < release-private.pem
 ```
 
 Then move the private key back to offline storage and remove it from the
@@ -287,7 +290,7 @@ carries a recovery key (2.4).
 
 Steps (the same for both, but for an exposed key do 1 right away):
 
-1. **Exposed:** delete the secret (`gh secret delete RELEASE_SIGNING_KEY --env release-signing --repo FortisNet/node-os`),
+1. **Exposed:** delete the secret (`gh secret delete RELEASE_SIGNING_KEY --env release-signing --repo FortisNet/node`),
    check the environment's deployment history for runs nobody expected,
    and tell operators not to install any release until hosts are replaced.
 2. Make a new key **and a recovery key** offline (6.6), and put the new
@@ -298,7 +301,7 @@ Steps (the same for both, but for an exposed key do 1 right away):
    `image/node-release.conf` (the old release is signed by the old key and
    will no longer pass the fetch check).
 4. Build a node release and submit it (6.1 A). It is signed by the new key,
-   and the `pin` job writes a new `node-release.conf`.
+   and the pin tool writes a new `node-release.conf`.
 5. New images are built and published with the new key.
 6. **Existing hosts must be rebuilt from the new images.** Move their data
    across: on the old host `fortis backup`, copy the folder over, then
@@ -364,7 +367,7 @@ them **in this order**:
    fetch the old one and fail).
 4. Nobody plans to rebuild an old tag that pins the old release. Building
    `v0.1.0` again would fetch the release it pinned.
-5. Now delete the old one: `gh release delete <tag> --repo FortisNet/node-os --cleanup-tag`.
+5. Now delete the old one: `gh release delete <tag> --repo FortisNet/node --cleanup-tag`.
 
 Hosts and published images are not affected by the deletion (section 4).
 If unsure, keep the release. It costs only storage.
@@ -379,7 +382,7 @@ make lean-verify
 make native-release VERSION=1.2.3            # writes dist/native-releases/1.2.3/
 
 # In node-os, after the local emulation in section 9 passed
-./tools/submit-node-release.sh ../node-release-build/dist/native-releases/1.2.3
+./scripts/submit-node-release.sh ../node-release-build/dist/native-releases/1.2.3
 # open the printed Actions link, read the summary, Approve
 # review and merge the "Build the images with node release 1.2.3" PR
 ```
@@ -504,7 +507,7 @@ Before you act:
       real key, bypass a check, push, merge or delete a release unless the
       maintainer asks for that specific action.
 - [ ] Get the facts: `cat image/node-release.conf`,
-      `gh release list --repo FortisNet/node-os`, and the failing step's
+      `gh release list --repo FortisNet/node`, and the failing step's
       log (`gh run view <id> --log-failed`).
 - [ ] Find the symptom in [section 5](#5-finding-the-cause) and follow only
       that runbook.

@@ -352,6 +352,7 @@ Settings Configure(const fs::path& path, bool stopping) {
   }
   // An explicit empty setting keeps a host on manual releases.
   c.store = c.Value("FORTIS_NATIVE_RELEASE_STORE", kDefaultReleaseStore);
+  if (c.store == "github:FortisNet/node-os") c.store = kDefaultReleaseStore;
   c.fetch_state = c.Value("FORTIS_NATIVE_FETCH_STATE", "/var/lib/fortis-fetch");
   SafePath(c.fetch_state);
   c.keys_state = c.Value("FORTIS_NATIVE_KEYS_STATE", "/var/lib/fortis/keys");

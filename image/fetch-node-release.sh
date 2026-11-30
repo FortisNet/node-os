@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Fetch the node release the images are built with, and check it.
 #
-#   fetch-node-release.sh [OUTPUT_FOLDER]      default: dist/node-release
+#   fetch-node-release.sh [OUTPUT_FOLDER] [PIN_FILE]
 #
 # Which release is decided by two files in this folder, both kept in the
 # repository so that a change to either is reviewed like any other change:
@@ -27,7 +27,7 @@
 # one the manifest names. The place it is downloaded from is not trusted.
 set -eu
 image_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-conf=$image_dir/node-release.conf
+conf=${2:-$image_dir/node-release.conf}
 key=$image_dir/release-public.pem
 output=${1:-$image_dir/../dist/node-release}
 [ -f "$conf" ] || { echo "Missing $conf: no node release is pinned yet." >&2; exit 2; }

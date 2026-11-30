@@ -236,13 +236,13 @@ flowchart LR
     U["A node release is uploaded<br/>as a draft"] --> K["GitHub checks it<br/>hashes, processor, size"]
     K --> P{"A maintainer reads<br/>what will be signed<br/>and approves"}
     P --> S["GitHub signs it<br/>with the release key"]
-    S --> R["A pull request pins<br/>its hash for the images"]
+    S --> R["Node OS maintainers pin<br/>its hash in a pull request"]
 ```
 
-Only one workflow may use the key
-([sign-node-release.yml](.github/workflows/sign-node-release.yml)), it waits
-for a person to approve each signing, and the job that holds the key does
-nothing but sign two small text files that an earlier job already checked.
+FortisNet/node hosts the protected signing workflows. Each signing
+requires a reviewer. The protected jobs sign the exact manifest or
+index bytes checked by an earlier job.
+[Node signing workflow](https://github.com/FortisNet/node/actions/workflows/sign-node-release.yml)
 
 ### Check it yourself
 
@@ -424,7 +424,7 @@ release bundled in its image when available. The first page and
 
 To start numbering node releases at `0.0.1`, build with
 `make native-release VERSION=0.0.1` in the node repository. Publish the
-signed `node-0.0.1` release here and add it to the signed
+signed `node-0.0.1` release in `FortisNet/node` and add it to the signed
 `node-channel-stable` indexes so hosts can discover it.
 [Step-by-step node release guide](https://github.com/FortisNet/node/blob/main/docs/releasing-node.md)
 

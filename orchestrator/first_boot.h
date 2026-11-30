@@ -12,7 +12,7 @@
  * on the first page what it is waiting for. */
 namespace fortis::host::updates {
 
-inline constexpr char kDefaultReleaseStore[] = "github:FortisNet/node-os";
+inline constexpr char kDefaultReleaseStore[] = "github:FortisNet/node";
 
 /** Where everything lives on a host, below `prefix` (empty on a real host;
  * a scratch folder in tests):

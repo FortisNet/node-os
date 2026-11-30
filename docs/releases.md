@@ -9,8 +9,10 @@ A host with a store installs the newest release it can run **by itself**: on
 its first start, and from then on whenever a newer one is published. A host
 without a store installs the release that came with its image and afterwards
 only what an operator gives it. Node OS defaults to the signed `stable`
-channel hosted in [FortisNet/node-os releases](https://github.com/FortisNet/node-os/releases).
-An explicit empty `FORTIS_NATIVE_RELEASE_STORE=` opts out of remote checks.
+channel hosted in [FortisNet/node releases](https://github.com/FortisNet/node/releases).
+An explicit empty `FORTIS_NATIVE_RELEASE_STORE=` opts out of remote checks. The previous official shorthand
+`github:FortisNet/node-os` is redirected by the controller to the new
+repository. Custom stores keep their own addresses.
 
 ## What a store holds
 
@@ -341,7 +343,7 @@ given at creation ([image/README.md](../image/README.md#settings-at-creation-whe
 
 | Setting | Meaning | Unless set |
 | --- | --- | --- |
-| `FORTIS_NATIVE_RELEASE_STORE` | The store: `https://host/path`, `flat:https://host/prefix` or `github:OWNER/REPO` | `github:FortisNet/node-os` |
+| `FORTIS_NATIVE_RELEASE_STORE` | The store: `https://host/path`, `flat:https://host/prefix` or `github:OWNER/REPO` | `github:FortisNet/node` |
 | `FORTIS_NATIVE_CHANNEL` | The channel to follow: `stable` or `edge` | `stable` |
 | `FORTIS_NATIVE_AUTO_UPDATE` | `1`: install the newest release the host can run by itself. `0`: only what the operator installs | `1` |
 | `FORTIS_NATIVE_UPDATE_CHECK_SECONDS` | How often the store is asked, 30 to 86400 | `600` |

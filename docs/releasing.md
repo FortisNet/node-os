@@ -122,7 +122,7 @@ changing either is a reviewed change:
 | `image/release-public.pem` | The public half of the release key. A host made from an image trusts this key, and no other, for its whole life |
 | `image/node-release.conf` | Where the node release is, its version, and the SHA-256 of each architecture's manifest |
 
-The node release itself is published as a release of this repository named
+The node release itself is published in [FortisNet/node Releases](https://github.com/FortisNet/node/releases) as
 `node-VERSION` (a version that already starts with `node-` is not given the
 prefix twice), holding the program, its manifest and the manifest's
 signature for each architecture.
@@ -135,8 +135,8 @@ only**, and says so in the release notes.
 
 ### Who signs, and where the key is
 
-Node releases are signed by GitHub Actions, in the workflow
-[sign-node-release.yml](../.github/workflows/sign-node-release.yml). The
+Node releases are signed in FortisNet/node by the GitHub Actions workflow
+[sign-node-release.yml](https://github.com/FortisNet/node/blob/main/.github/workflows/sign-node-release.yml). The
 private half of the release key is the secret `RELEASE_SIGNING_KEY` of the
 environment `release-signing`, and that environment requires a reviewer's
 approval before any job may use it.
@@ -164,38 +164,38 @@ On a trusted computer, outside any repository:
 ```sh
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out release-private.pem
 openssl pkey -in release-private.pem -pubout -out release-public.pem
-gh secret set RELEASE_SIGNING_KEY --env release-signing --repo FortisNet/node-os < release-private.pem
+gh secret set RELEASE_SIGNING_KEY --env release-signing --repo FortisNet/node < release-private.pem
 ```
 
 Create the environment `release-signing` first (Settings, Environments),
-with required reviewers. Commit `release-public.pem` as
-`image/release-public.pem`. Then move `release-private.pem` to offline
+with required reviewers. Use the same public key in `release/release-public.pem` in FortisNet/node
+and `image/release-public.pem` in Node OS. Then move `release-private.pem` to offline
 storage and remove it from the computer.
 
 ### Putting a node release into the images
 
 ```mermaid
 flowchart LR
-    B["Node release is built<br/>(x86-64 and ARM64)"] --> S["submit-node-release.sh<br/>uploads it as a draft"]
+    B["Node release is built<br/>(x86-64 and ARM64)"] --> S["scripts/submit-node-release.sh<br/>uploads it to FortisNet/node as a draft"]
     S --> C["Check<br/>hashes, architecture, size"]
     C --> A{"Reviewer approves"}
     A --> G["Sign and publish<br/>release node-VERSION"]
-    G --> P["Pull request<br/>pins it in node-release.conf"]
+    G --> P["Node OS pin tool<br/>prepares node-release.conf for review"]
     P --> M["Merge: images are built,<br/>tested and published"]
 ```
 
-1. Build the node release for both architectures in the node's repository,
-   [FortisNet/node](https://github.com/FortisNet/node) (`make native-release VERSION=...`).
-2. Hand it over:
+1. Build, sign and publish the node release in FortisNet/node.
+   [Node release guide](https://github.com/FortisNet/node/blob/main/docs/releasing-node.md)
+2. In the Node OS checkout, verify and prepare the image pin.
 
    ```sh
-   ./tools/submit-node-release.sh PATH/TO/native-releases/VERSION
+   ./tools/pin-node-release.sh 0.0.1
    ```
 
-3. Open the run of **Sign node release** on the Actions page, read the
-   summary, and approve.
-4. Merge the pull request it opens. The build that follows puts this node
-   release into the three images and publishes them.
+3. Open a Node OS pull request for `image/node-release.conf`. Review the
+   node release's required host interface along with that change. Merging
+   the pull request bundles the release into future images. Automatic
+   updates use the signed channel indexes in FortisNet/node.
 
 ## Making a release
 

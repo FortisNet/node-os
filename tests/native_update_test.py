@@ -1918,7 +1918,7 @@ FORTIS_NATIVE_RELEASE_STORE=
         host = self.new_host(FORTIS_NATIVE_RELEASE_STORE=None)
         self.first_boot(host)
         settings = dict(line.split('=', 1) for line in self.config.read_text().splitlines())
-        self.assertEqual(settings['FORTIS_NATIVE_RELEASE_STORE'], 'github:FortisNet/node-os')
+        self.assertEqual(settings['FORTIS_NATIVE_RELEASE_STORE'], 'github:FortisNet/node')
         self.assertEqual(settings['FORTIS_NATIVE_CHANNEL'], 'stable')
         self.assertEqual(settings['FORTIS_NATIVE_AUTO_UPDATE'], '1')
         self.assertFalse((self.root / 'app/current').exists())
