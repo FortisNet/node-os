@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <string>
 #include <string_view>
 
@@ -23,7 +24,9 @@ class History {
  public:
   void Record(uint64_t now, const Traffic& delta, unsigned configured = 0, unsigned recent = 0, unsigned reserved = 0,
               bool sampled = false);
-  std::string Json(uint64_t now, unsigned offset = 0, unsigned limit = kHistoryBuckets) const;
+  // Buckets sampled with fewer than `min_peers` configured peers, and at
+  // least one, are written without traffic and handshake figures.
+  std::string Json(uint64_t now, unsigned offset = 0, unsigned limit = kHistoryBuckets, unsigned min_peers = 1) const;
   std::string Save() const;
   void Restore(uint64_t now, const std::string& data);
 
@@ -49,5 +52,16 @@ unsigned UdpBurst(unsigned packets_per_second);
 // Why `ip link add ... type wireguard` failed, read from what the tool printed.
 enum class LinkFailure { kUnsupported, kPermission, kOther };
 LinkFailure ClassifyLinkFailure(std::string_view output);
+
+// Packet counts of the named counters in `nft list table` output.
+std::map<std::string, uint64_t> ParseCounters(std::string_view table);
+
+// True when `nft list chain` of the input chain still sends tunnel packets
+// through the lease map and drops every other packet from the tunnel.
+bool InputGuardIntact(std::string_view chain);
+
+// True when `nft list table` output still holds, for the lease at `ip`, the
+// map entry and the chain with its deadline rule in both directions.
+bool LeasePolicyIntact(std::string_view table, std::string_view ip, unsigned address);
 
 }  // namespace fortis::host::wireguard

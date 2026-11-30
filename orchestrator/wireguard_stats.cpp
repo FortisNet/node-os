@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
+#include <vector>
 #include <limits>
 #include <sstream>
 
@@ -42,7 +44,7 @@ void History::Record(uint64_t now, const Traffic& delta, unsigned configured, un
   }
 }
 
-std::string History::Json(uint64_t now, unsigned offset, unsigned limit) const {
+std::string History::Json(uint64_t now, unsigned offset, unsigned limit, unsigned min_peers) const {
   const uint64_t current = now / kBucketMs;
   std::string result = "[";
   for (const auto& bucket : buckets_) {
@@ -50,13 +52,16 @@ std::string History::Json(uint64_t now, unsigned offset, unsigned limit) const {
     if (epoch > current || current - epoch < offset || current - epoch >= std::min(kHistoryBuckets, offset + limit))
       continue;
     if (result.size() > 1) result += ',';
+    const bool withheld = bucket.sampled && bucket.configured && bucket.configured < min_peers;
     result += "{\"startMs\":" + std::to_string(bucket.start);
-    for (size_t i = 0; i < names.size(); ++i)
+    // The first two fields are the bytes received and sent.
+    for (size_t i = withheld ? 2 : 0; i < names.size(); ++i)
       result.append(",\"").append(names[i]).append("\":").append(std::to_string(bucket.traffic.*fields[i]));
+    if (withheld) result += ",\"trafficWithheld\":true";
     if (bucket.sampled) {
-      result += ",\"configuredPeers\":" + std::to_string(bucket.configured) +
-                ",\"recentPeers\":" + std::to_string(bucket.recent) +
-                ",\"reservedSlots\":" + std::to_string(bucket.reserved);
+      result += ",\"configuredPeers\":" + std::to_string(bucket.configured);
+      if (!withheld) result += ",\"recentPeers\":" + std::to_string(bucket.recent);
+      result += ",\"reservedSlots\":" + std::to_string(bucket.reserved);
     }
     result += '}';
   }
@@ -84,6 +89,62 @@ void History::Restore(uint64_t now, const std::string& data) {
     if (row.start <= current && row.start % kBucketMs == 0 && current - row.start < kHistoryBuckets * kBucketMs)
       Record(row.start, row.traffic, row.configured, row.recent, row.reserved, row.sampled);
   }
+}
+
+std::map<std::string, uint64_t> ParseCounters(std::string_view table) {
+  std::vector<std::string_view> tokens;
+  for (size_t at = 0; at < table.size();) {
+    const auto begin = table.find_first_not_of(" \t\r\n", at);
+    if (begin == std::string_view::npos) break;
+    const auto end = std::min(table.find_first_of(" \t\r\n", begin), table.size());
+    tokens.push_back(table.substr(begin, end - begin));
+    at = end;
+  }
+  // A definition reads `counter NAME { packets N bytes M }`. A rule that
+  // uses the counter reads `counter name "NAME"` and does not match.
+  std::map<std::string, uint64_t> result;
+  for (size_t i = 0; i + 4 < tokens.size(); ++i) {
+    if (tokens[i] != "counter" || tokens[i + 2] != "{" || tokens[i + 3] != "packets") continue;
+    uint64_t packets = 0;
+    const auto number = tokens[i + 4];
+    const auto parsed = std::from_chars(number.data(), number.data() + number.size(), packets);
+    if (parsed.ec == std::errc{} && parsed.ptr == number.data() + number.size())
+      result.emplace(std::string(tokens[i + 1]), packets);
+  }
+  return result;
+}
+
+bool InputGuardIntact(std::string_view chain) {
+  const auto map = chain.find("tcp dport");
+  const auto lookup = chain.find("ip saddr vmap @peer_in");
+  if (chain.find("hook input") == std::string_view::npos || map == std::string_view::npos ||
+      lookup == std::string_view::npos || lookup < map)
+    return false;
+  // The catch-all drop must follow the lookup, or it would never be reached.
+  return chain.find("iifname \"fortis-wg0\" drop", lookup) != std::string_view::npos;
+}
+
+bool LeasePolicyIntact(std::string_view table, std::string_view ip, unsigned address) {
+  const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+  for (const std::string_view direction : {"in", "out"}) {
+    const auto chain = "lease_" + std::string(direction) + '_' + std::to_string(address);
+    const auto begin = table.find("chain " + chain + " {");
+    if (begin == std::string_view::npos) return false;
+    const auto body = table.substr(begin, table.find('}', begin) - begin);
+    if (body.find("meta time") == std::string_view::npos || body.find("drop") == std::string_view::npos ||
+        body.find("accept") == std::string_view::npos)
+      return false;
+    const auto entry = std::string(ip) + " : jump " + chain;
+    bool found = false;
+    for (auto at = table.find(entry); at != std::string_view::npos && !found; at = table.find(entry, at + 1)) {
+      const auto after = at + entry.size();
+      // 10.0.0.2 must not pass for 10.0.0.22, nor lease_in_2 for lease_in_22.
+      found = (at == 0 || (!digit(table[at - 1]) && table[at - 1] != '.')) &&
+              (after == table.size() || !digit(table[after]));
+    }
+    if (!found) return false;
+  }
+  return true;
 }
 
 unsigned UdpBurst(unsigned packets_per_second) { return std::max(64u, packets_per_second / 2); }
@@ -129,15 +190,17 @@ th:first-child,td:first-child{text-align:left}thead{position:sticky;top:0;backgr
 <tbody id="history"></tbody></table></div></main>
 <script>
 const byId=id=>document.getElementById(id), number=new Intl.NumberFormat(), fm=n=>number.format(n);
-let report;
+let report, history={buckets:[]}, historyBucket=-1;
 function draw(){
   const span=Number(byId('range').value), step=report.bucketMs;
   const end=Math.floor(report.observedAtMs/step)*step, start=end-(span-1)*step;
-  const rows=report.buckets.filter(row=>row.startMs>=start), max=Math.max(1,...rows.flatMap(r=>[r.rxBytes,r.txBytes]));
+  const rows=report.buckets.filter(row=>row.startMs>=start);
+  const max=Math.max(1,...rows.flatMap(r=>[r.rxBytes,r.txBytes]).filter(v=>v!==undefined));
   const chart=byId('plot'); chart.replaceChildren();
   for(const [metric,color] of [['rxBytes','#367cf1'],['txBytes','#c06120']]){
     const path=document.createElementNS('http://www.w3.org/2000/svg','path'); let points='', last=-1;
     for(const row of rows){
+      if(row[metric]===undefined){last=-1;continue;}
       const x=12+576*(row.startMs-start)/(step*(span-1)), y=124-112*row[metric]/max;
       points += (last+step===row.startMs?' L':' M')+x+' '+y+' l .5 0';
       last=row.startMs;
@@ -159,11 +222,21 @@ async function refresh(){
     const response=await fetch('/wireguard.json',{cache:'no-store'});
     if(!response.ok) throw Error();
     report=await response.json();
+    // Closed intervals change once per interval, so they are fetched once per interval.
+    const bucket=Math.floor(report.observedAtMs/report.bucketMs);
+    if(report.historyPath && bucket!==historyBucket){
+      const older=await fetch(report.historyPath,{cache:'no-store'});
+      if(older.ok){history=await older.json();historyBucket=bucket;}
+    }
+    const current=new Set(report.buckets.map(row=>row.startMs));
+    report.buckets=history.buckets.filter(row=>!current.has(row.startMs)).concat(report.buckets);
     const stale=Date.now()-report.observedAtMs>20000;
     byId('state').textContent= report.kernelAvailable===false?'WireGuard support is unavailable in the Linux kernel.':
       !report.enabled?'WireGuard is disabled.':
       (stale || !report.available?'Current statistics unavailable. ':'')+
-      'Last sampled '+new Date(report.observedAtMs).toISOString().slice(0,19).replace('T',' ')+' UTC.';
+      'Last sampled '+new Date(report.observedAtMs).toISOString().slice(0,19).replace('T',' ')+' UTC.'+
+      (report.trafficWithheld?' Traffic figures are withheld while fewer than '+report.publicMinPeers+
+        ' peers are configured.':'');
     const summary=byId('summary'); summary.replaceChildren();
     for(const [label,key] of [['Configured peers','configuredPeers'],['Peers with a recent handshake','recentPeers'],
       ['Reserved slots','reservedSlots'],['Slot limit','peerLimit'],['Received by node (bytes)','rxBytes'],
