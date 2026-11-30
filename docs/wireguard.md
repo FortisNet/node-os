@@ -58,6 +58,19 @@ Encrypted UDP packets pass two limits. The first counts each sending address on 
 
 The per-sender limit keeps one firewall set entry per address, up to 4096 for IPv4 and 4096 for IPv6. The entries do not expire by themselves. The helper empties both sets once a minute, which also resets the per-sender buckets. When a set is full, new senders are held by the shared limit alone. This pilot avoids firewall sets whose entries expire by timer.
 
+### Many users at once
+
+A thousand users need more than a thousand leases. Size these together.
+
+| What | Setting | Note |
+| --- | --- | --- |
+| Leases | `fortis wireguard set ADDRESS 10.247.160.1`, then `SUBNET_BITS 20`, then `PEERS 1100` | A /24 holds 253 leases. |
+| Traffic limits | `UDP_PACKETS`, `UDP_SOURCE_PACKETS`, `PEER_KBYTES`, `TOTAL_KBYTES` | The defaults are for a pilot: 2000 packets and 1024 kbytes a second for everyone together. Users behind one address share `UDP_SOURCE_PACKETS`. |
+| HTTPS connections | `fortis env set FORTIS_HTTPS_MAX_CONNECTIONS` | The node accepts 256 connections by default, tunnel and public together. Each connection in use costs about 60 KiB of memory, so 2048 need about 120 MiB. Every tunnel user has an own address, so the per-address limit of 224 does not need raising for them. |
+| HTTP workers | `fortis env set FORTIS_HTTP_MAX_WORKERS` | Four workers always run. With a higher value, for example `16`, the node starts more while requests wait and retires them when idle. |
+
+`fortis env set NAME` reads the value from standard input and restarts the node. See the node's [HTTPS limits](https://github.com/FortisNet/node/blob/main/docs/native-https.md) for the ranges. Watch `host` in `fortis wireguard status` while users connect: rising `udpReceiveBufferErrors` or `softnetDropped` mean the host cannot keep up with the packets, and `cpuSoftirqTicks` shows the processor time spent on them.
+
 ### Turn it on and check the result
 
 Run these commands as the host administrator. In a Docker lab, use `docker exec CONTAINER fortis ...`. On an installed Alpine host, sign in over SSH as described in the [operating guide](operating.md#reaching-a-host-and-reading-its-logs) and run `doas fortis ...`.
