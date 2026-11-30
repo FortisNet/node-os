@@ -141,6 +141,12 @@ def exercise(args, scratch, host, client):
     })
     until(lambda: 'interface' in wireguard_status(host), 'WireGuard control socket', 25)
     original = wireguard_status(host)
+    # The helper keeps CAP_NET_ADMIN (bit 12) and nothing else, for itself
+    # and for the tools it starts, and has none of the supervisor's variables.
+    proc = host.shell(['sh', '-ec', f'pid=$(pgrep -f "{HELPER}"); grep -E "^(CapEff|CapPrm|CapBnd|NoNewPrivs)" '
+                                    '/proc/$pid/status; tr "\\0" "\\n" < /proc/$pid/environ | cut -d= -f1']).stdout.split()
+    assert proc == ['CapPrm:', '0000000000001000', 'CapEff:', '0000000000001000', 'CapBnd:', '0000000000001000',
+                    'NoNewPrivs:', '1', 'PATH', 'TZ'], proc
     assert original['configuredPeers'] == 0 and original['peerLimit'] == 1
     install(host, release)
     assert b'WireGuard Protocol' in host.request('/')[1]

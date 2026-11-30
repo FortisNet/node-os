@@ -7,10 +7,12 @@
 #include <ctime>
 #include <fstream>
 #include <iostream>
+#include <linux/capability.h>
 #include <optional>
 #include <set>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 
 namespace fortis::host::wireguard {
@@ -889,6 +891,26 @@ class Leases {
   std::string last_failure_ = "null";
 };
 
+// From here on the helper only changes the interface, the firewall and files
+// that root owns, so CAP_NET_ADMIN is the one capability it and the tools it
+// runs still need. Root's other powers (reading any file, loading modules,
+// tracing processes, mounting) are given up for good.
+void DropPrivileges() {
+  Check(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), "forbid new WireGuard helper privileges");
+  // The bounding set is what a tool started as root gets back when it is
+  // executed. Shrinking it needs CAP_SETPCAP, which a container may lack.
+  bool bounded = true;
+  for (int capability = 0; capability < 64; ++capability)
+    if (capability != CAP_NET_ADMIN && prctl(PR_CAPBSET_READ, capability, 0, 0, 0) == 1 &&
+        prctl(PR_CAPBSET_DROP, capability, 0, 0, 0) != 0)
+      bounded = false;
+  if (!bounded) std::cerr << "WireGuard helper could not shrink its capability bounding set\n";
+  __user_cap_header_struct header{_LINUX_CAPABILITY_VERSION_3, 0};
+  __user_cap_data_struct data[2]{};
+  data[0].effective = data[0].permitted = 1u << CAP_NET_ADMIN;
+  Check(static_cast<int>(syscall(SYS_capset, &header, data)), "reduce WireGuard helper capabilities");
+}
+
 // Keep the reason a helper stopped where the administrator can read it. The
 // messages are fixed texts of this program and contain no key or token.
 void RecordFailure(const fs::path& state, std::string_view reason) noexcept {
@@ -940,8 +962,14 @@ void Service::Tick(bool enabled, const std::string& executable, const fs::path& 
   }
   if (pid_ == 0) {
     (void)signal(SIGTERM, SIG_DFL);
+    // The helper reads its settings from the configuration file. It gets a
+    // fixed environment and none of the supervisor's variables.
+    static char path[] = "PATH=/usr/sbin:/usr/bin:/sbin:/bin";
+    static char zone[] = "TZ=UTC0";
+    char* const environment[] = {path, zone, nullptr};
     if (prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) == 0 && getppid() == parent)
-      execl(executable.c_str(), executable.c_str(), config.c_str(), "wireguard-service", static_cast<char*>(nullptr));
+      execle(executable.c_str(), executable.c_str(), config.c_str(), "wireguard-service", static_cast<char*>(nullptr),
+             environment);
     _exit(1);
   }
 }
@@ -975,6 +1003,9 @@ int Serve(const fs::path& state, const fs::path& published, const std::map<std::
     Check(chown(kSocketPath, 0, kNodeUser), "set WireGuard socket group");
     Check(chmod(kSocketPath, 0660), "set WireGuard socket permissions");
     Check(listen(listener.get(), 8), "listen on WireGuard socket");
+    // Setup needed root's ownership change on the socket. Requests are
+    // handled with less.
+    DropPrivileges();
     while (!updates::interrupted) {
       leases.Expire();
       leases.Sample();
