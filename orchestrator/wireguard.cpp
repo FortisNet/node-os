@@ -255,13 +255,16 @@ class Kernel {
       const auto rule = "add rule inet fortis_wireguard " + chain;
       rules.append("add chain inet fortis_wireguard ").append(chain).append("\n");
       rules.append(rule).append(" meta time >= ").append(deadline).append(" drop\n");
-      rules.append(rule).append(" jump aggregate_").append(direction).append("\n");
+      // The peer's own limit comes first. Only traffic within it may spend
+      // the budget all peers share, so one peer over its limit cannot use up
+      // the aggregate rate.
       rules.append(rule)
           .append(" limit rate over ")
           .append(rate)
           .append(" kbytes/second counter name ")
           .append(counter)
           .append(" counter name peer_dropped drop\n");
+      rules.append(rule).append(" jump aggregate_").append(direction).append("\n");
       rules.append(rule).append(" accept\n");
       rules.append("add element inet fortis_wireguard peer_")
           .append(direction)
