@@ -413,6 +413,63 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.run_action('update', self.release, success=False)
         self.assertFalse((self.root / 'app/current').exists())
 
+    def test_unsigned_debug_install_requires_opt_in_and_remains_unverified_after_restart(self):
+        self.run_action('update', self.release)
+        debug = self.package('local-debug')
+        (debug / 'manifest.sig').unlink()
+        denied = self.run_action('update', '--unsigned', local=debug, success=False)
+        self.assertIn('FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1', denied.stderr)
+        original = self.config.read_text()
+        self.config.write_text(original + 'FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1\n')
+        self.run_action('update', debug, success=False)
+        self.run_action('update', '--unsigned', local='local-debug', success=False)
+        self.assertEqual(self.selected(), 'releases/one')
+        binary = debug / 'fortis-node'
+        executable = binary.read_bytes()
+        binary.write_bytes(executable + b'changed')
+        refused = self.run_action('update', '--unsigned', local=debug, success=False)
+        self.assertIn('executable hash mismatch', refused.stderr)
+        binary.write_bytes(executable)
+
+        result = self.run_action('update', '--unsigned', local=debug)
+        self.assertIn('Accepted unsigned debug release local-debug', result.stdout)
+        self.assertEqual(self.selected(), 'releases/local-debug')
+        self.run_action('stop')
+        self.run_action('start')
+        self.assertTrue(self.node_running())
+        history = json.loads((self.root / 'deployment/public/history-0.json').read_text())
+        records = [record for record in history['records'] if record['version'] == 'local-debug']
+        self.assertGreaterEqual(len(records), 2)
+        self.assertTrue(all(not record['signatureVerified'] for record in records))
+
+        self.run_action('stop')
+        installed = self.root / 'app/releases/local-debug/manifest'
+        manifest = installed.read_bytes()
+        installed.chmod(0o644)
+        installed.write_bytes(manifest.replace(b'bytes=256', b'bytes=0256'))
+        refused = self.run_action('start', success=False)
+        self.assertIn('unsigned debug manifest changed', refused.stderr)
+        installed.write_bytes(manifest)
+        installed.chmod(0o444)
+        self.config.write_text(original)
+        self.run_action('start', success=False)
+        self.assertFalse(self.node_running())
+        self.config.write_text(original + 'FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1\n')
+        self.run_action('start')
+        self.sign(debug)
+        self.run_action('update', debug, success=False)  # A signed install cannot reuse an unsigned version.
+        self.run_action('update', self.release)
+        self.assertEqual(self.selected(), 'releases/one')
+
+    def test_unsigned_debug_opt_in_keeps_the_download_signature_check(self):
+        self.release_store()
+        self.config.write_text(self.config.read_text() + 'FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1\n')
+        (self.store_tree / 'releases/one/manifest.sig').write_bytes(b'invalid')
+        result = self.run_action('fetch', 'one', success=False)
+        self.assertIn('release signature verification failed', result.stderr)
+        self.assertEqual(self.staged(), [])
+        self.assertFalse(self.node_running())
+
     def test_version_content_collision_refused(self):
         self.run_action('update', self.release)
         text = (self.release / 'manifest').read_text().replace('bytes=256', 'bytes=0256')

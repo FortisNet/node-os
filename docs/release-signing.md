@@ -30,12 +30,12 @@ drafts, commit builds and signed channel indexes go to `FortisNet/node`.
 `--repo` argument and confirm the destination before you create a draft
 or upload assets. [Release ownership and audit](releasing.md#release-ownership)
 
-1. **Never weaken a signature check.** Don't skip, stub out, or make
-   optional the checks in `fetch-node-release.sh`, `build-image.sh`,
-   `sign-node-release.yml` or the orchestrator's `Signed()`/`Verify()`. A
-   red build caused by a missing signature is the system working. A
-   "temporary" bypass would also not help: hosts check the signature
-   themselves and refuse an unsigned release anyway.
+1. **Always verify signatures on the official release path.** The image
+   builders, GitHub signing workflow, release store and ordinary installs
+   require valid signatures. A missing signature should fail the build or
+   install. The explicit [unsigned local debug command](releases.md#install-an-unsigned-local-debug-build)
+   is reserved for opted-in test hosts and records the deployment as
+   unsigned.
 2. **The real release key is never on a laptop, a server or in a chat.** It
    exists only as the GitHub secret `RELEASE_SIGNING_KEY` of the environment
    `release-signing`, plus the offline copy the maintainer keeps. Nobody

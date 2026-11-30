@@ -18,6 +18,8 @@ fortis firewall [IP [BEFORE]]  Show private source statistics or page through re
 fortis releases            The releases the store offers, and which this host can run
 fortis fetch VERSION       Download and verify a release, without installing it
 fortis update VERSION      Install a downloaded release (or: fortis update FOLDER)
+fortis update --unsigned /absolute/FOLDER
+                           Debug only. Requires FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1
 fortis update-commit SHA [FOLDER]   Install a signed release by source commit
 fortis auto-update status|on|off   Show or change automatic signed updates
 fortis cache status|on|off         Show or change the HTTPS maintenance cache (default on, 3 seconds)

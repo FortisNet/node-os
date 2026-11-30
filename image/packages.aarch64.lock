@@ -4,7 +4,7 @@ alpine-baselayout-data	3.7.2-r1
 alpine-conf	3.22.0-r0
 alpine-keys	2.6-r0
 alpine-release	3.24.4-r0
-apk-tools	3.0.9-r0
+apk-tools	3.0.11-r0
 bridge	1.5-r5
 busybox	1.37.0-r31
 busybox-binsh	1.37.0-r31
@@ -32,7 +32,7 @@ json-c	0.18-r1
 kmod	34.2-r1
 kmod-libs	34.2-r1
 lddtree	1.27-r0
-libapk	3.0.9-r0
+libapk	3.0.11-r0
 libblkid	2.42.3-r1
 libcap2	2.78-r0
 libcom_err	1.47.4-r0

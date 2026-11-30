@@ -45,7 +45,7 @@ flowchart TD
 | 6 | Each tick with no node installed: the health and first pages are written and the page server shows them on port 80 | The supervisor's tick | `PublishHealth` and `ShowPagesWhileStopped` in [orchestrator/native_update.cpp](../orchestrator/native_update.cpp); [orchestrator/pages.cpp](../orchestrator/pages.cpp); [orchestrator/page_server.cpp](../orchestrator/page_server.cpp) |
 | 7 | The release in the image is verified against the image's key. The host then waits until the clock is set and checks that its address is public | The same tick | `InstallBakedRelease` in [orchestrator/native_update.cpp](../orchestrator/native_update.cpp); `ClockSynchronised` and `PublicAddress` in [orchestrator/first_boot.cpp](../orchestrator/first_boot.cpp) |
 | 8 | A certificate for the address is requested. The page server answers the authority's check on port 80. A refusal is retried after ten minutes | `InstallBakedRelease` calls `Certificates` | [orchestrator/acme_client.cpp](../orchestrator/acme_client.cpp), `Issue` |
-| 9 | Only when a release store is set (none is by default) and automatic updates are on: the store's signed release list is fetched, and if it has a newer release than the image's that this host can run, that one is downloaded, verified and installed at once. The store gets about a minute. If it does not answer, has nothing newer, or its release does not hold, step 10 follows | `InstallBakedRelease` calls `InstallNewestFromStore` | `InstallNewestFromStore`, `CheckReleases` and `InstallCandidate` in [orchestrator/native_update.cpp](../orchestrator/native_update.cpp); [releases.md](releases.md#automatic-updates) |
+| 9 | When a release store is configured and automatic updates are on, the host checks the signed release list. The default is the stable channel in `FortisNet/node`. If the store offers a newer compatible release, Node OS downloads, verifies and tries it. If the store is unavailable or the candidate fails its checks, step 10 follows | `InstallBakedRelease` calls `InstallNewestFromStore` | `InstallNewestFromStore`, `CheckReleases` and `InstallCandidate` in [orchestrator/native_update.cpp](../orchestrator/native_update.cpp); [releases.md](releases.md#automatic-updates) |
 | 10 | The node release in the image is installed the same way any update is: verified, tried, then made current | `InstallBakedRelease` calls `Update` | `Update` in [orchestrator/native_update.cpp](../orchestrator/native_update.cpp) |
 | 11 | The node runs in its own container and serves `https://ADDRESS/`. Later ticks watch its health, renew the certificate, restart it if it stops and, with a store, install newer releases | The keeper and the supervisor's tick | [orchestrator/node_keeper.cpp](../orchestrator/node_keeper.cpp); `RenewCertificates` and `AutomaticUpdate` in [orchestrator/native_update.cpp](../orchestrator/native_update.cpp) |
 
@@ -101,3 +101,39 @@ If you start Node OS with its bundled install disabled so you can add a
 node by hand, run `fortis certificates` before the manual install. The
 manual guide shows how to configure the local authority and verify HTTPS
 with `curl --cacert`. [Manual Docker setup](https://github.com/FortisNet/node/blob/main/docs/manual-docker-test.md)
+
+## Checking a disk image on a test VM
+
+Use a disposable VM created from the exact, verified disk image you want
+to release. Add your SSH key when creating the VM and confirm the server
+key against the cloud console before saving it in `known_hosts`.
+On DigitalOcean, custom images must boot using BIOS and satisfy its
+first-boot provisioning requirements. The Node OS disk image uses
+`tiny-cloud`, so confirm provisioning on the test VM before calling that
+image supported. [DigitalOcean custom image requirements](https://docs.digitalocean.com/products/custom-images/how-to/upload/) · [Custom image limits](https://docs.digitalocean.com/products/custom-images/details/limits/)
+
+Run these commands in the Node OS checkout on your computer. Substitute
+the VM's actual public address and the full commit associated with the
+verified image. SSH and HTTPS must both be reachable.
+
+```sh
+ADDRESS=203.0.113.10
+COMMIT=0123456789abcdef0123456789abcdef01234567
+python3 tools/check-cloud-boot.py "https://$ADDRESS" --ssh "alpine@$ADDRESS" \
+  --expected-commit "$COMMIT" --report before-reboot.json
+```
+
+After confirming you are connected to the disposable test VM, reboot it
+from the cloud console. Wait for SSH and HTTPS to return, then compare
+the new boot with the original report.
+
+```sh
+python3 tools/check-cloud-boot.py "https://$ADDRESS" --ssh "alpine@$ADDRESS" \
+  --expected-commit "$COMMIT" --previous before-reboot.json --report after-reboot.json
+```
+
+The first check verifies SSH key login, the installed image commit, and
+the serving node over verified HTTPS. The second requires a different
+boot ID and the same DID and machine ID. Save both reports with the image
+test results. The script reads an existing VM, so creating and rebooting
+the VM are separate operator steps.

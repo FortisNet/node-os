@@ -217,13 +217,15 @@ jobs:
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
         run: |
+          set -o pipefail
           file=$(ls dist/image/fortis-node-os-"$ARCHITECTURE"-*.docker.tar.gz)
           tag=$(docker load -i "$file" | sed -n 's/^Loaded image: //p')
           ./image/test-container.sh "$tag"
+          FORTIS_TEST_MODE=stable ./image/test-container.sh "$tag" | tee -a "$GITHUB_STEP_SUMMARY"
 
   pull-request-gate:
     name: Node OS CI
-    if: always() && github.event_name == 'pull_request' && github.base_ref == 'main'
+    if: always() && github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'develop')
     needs: [plan, verify, orchestrator, images, test-images]
     runs-on: ubuntu-latest
     timeout-minutes: 5
