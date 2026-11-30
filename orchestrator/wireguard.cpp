@@ -329,8 +329,9 @@ class Kernel {
         "  chain vpn_in {\n"
         "    type filter hook input priority -10; policy accept;\n"
         "    udp dport " +
-        std::to_string(options_.port) + " limit rate over " + packets +
-        "/second burst 64 packets counter name udp_dropped drop\n"
+        std::to_string(options_.port) + " limit rate over " + packets + "/second burst " +
+        std::to_string(UdpBurst(options_.udp_packets)) +
+        " packets counter name udp_dropped drop\n"
         "    iifname \"fortis-wg0\" ip daddr " +
         address + " tcp dport " + https +
         " ip saddr vmap @peer_in\n"

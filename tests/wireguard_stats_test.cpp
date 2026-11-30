@@ -30,4 +30,9 @@ int main() {
   assert(restored.Json(now) == history.Json(now));
   assert(Delta(Traffic{.rx = 50, .tx = 25}, Traffic{.rx = 2, .tx = 30}).rx == 0);
   assert(Delta(Traffic{.rx = 50, .tx = 25}, Traffic{.rx = 2, .tx = 30}).tx == 5);
+
+  // The default rate leaves room for the acknowledgements of a fast download.
+  assert(UdpBurst(2000) == 1000);
+  assert(UdpBurst(120) == 64);
+  assert(UdpBurst(1) == 64);
 }

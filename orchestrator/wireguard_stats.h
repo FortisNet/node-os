@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <deque>
 #include <string>
+#include <string_view>
 
 namespace fortis::host::wireguard {
 
@@ -37,5 +38,12 @@ class History {
 };
 
 std::string RenderWireGuardPage();
+
+// Decisions of the helper that need no Linux networking, kept here so the
+// unit test covers them.
+
+// Burst of the shared limit on encrypted UDP packets. Half a second of the
+// configured rate, and at least 64 packets.
+unsigned UdpBurst(unsigned packets_per_second);
 
 }  // namespace fortis::host::wireguard

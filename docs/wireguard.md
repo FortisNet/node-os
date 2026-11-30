@@ -42,13 +42,15 @@ On a running host, you can also use `fortis wireguard set ENDPOINT node.example.
 | `FORTIS_NATIVE_WIREGUARD_PORT` | `51820` | Dedicated UDP listen port in the host namespace. |
 | `FORTIS_NATIVE_WIREGUARD_PEERS` | `32` | Maximum combined number of pending approvals and active peers. Maximum `128`. |
 | `FORTIS_NATIVE_WIREGUARD_LEASE_SECONDS` | `3600` | Seconds from operator approval to expiry, up to one day. |
-| `FORTIS_NATIVE_WIREGUARD_UDP_PACKETS` | `2000` | Total incoming encrypted UDP packets per second for the listener, with a 64-packet burst. Includes handshakes. |
+| `FORTIS_NATIVE_WIREGUARD_UDP_PACKETS` | `2000` | Total incoming encrypted UDP packets per second for the listener, shared by all senders. The burst is half a second of this rate and at least 64 packets. Includes handshakes. |
 | `FORTIS_NATIVE_WIREGUARD_PEER_KBYTES` | `256` | Per-peer decrypted traffic rate, applied independently to each direction. |
 | `FORTIS_NATIVE_WIREGUARD_TOTAL_KBYTES` | `1024` | Aggregate decrypted traffic rate, applied independently to each direction. A lower aggregate rate also bounds a single peer. |
 | `FORTIS_NATIVE_WIREGUARD_NODE_MANAGED` | `0` | Set to `1` to delegate lease creation and self-removal to the authenticated node application. |
 | `FORTIS_NATIVE_WIREGUARD_FWMARK` | `0` | Set Linux’s unsigned mark on encrypted output. Zero clears the mark. |
 
-The rates use nftables byte-rate token buckets. Burst traffic can temporarily exceed the configured rate. The kernel drops excess packets so TCP can slow down and retry. Ingress and egress have separate aggregate buckets. Both protections are specific to WireGuard traffic. Upstream bandwidth and the node’s shared HTTPS connection and processing limits still apply. Choose rate limits that leave capacity for public clients. For a stricter separation of public and tunnel requests, a later milestone can add separate listeners or request budgets.
+The rates use nftables byte-rate token buckets. Burst traffic can temporarily exceed the configured rate. The kernel drops excess packets so TCP can slow down and retry. A packet is checked against its peer's limit first, and only traffic within that limit counts against the aggregate rate. Ingress and egress have separate aggregate buckets.
+
+The UDP packet limit is one budget for the listener. It counts packets from every sender, including senders that hold no key, so a flood of junk packets to the UDP port can crowd out enrolled peers. Rising **UDP drops** while peers report stalls is the sign. Limit the source on the cloud firewall or router in front of the host. The limit does not track each sender because that needs an nftables set with expiring entries, which this pilot avoids. Both protections are specific to WireGuard traffic. Upstream bandwidth and the node’s shared HTTPS connection and processing limits still apply. Choose rate limits that leave capacity for public clients. For a stricter separation of public and tunnel requests, a later milestone can add separate listeners or request budgets.
 
 ### Turn it on and check the result
 

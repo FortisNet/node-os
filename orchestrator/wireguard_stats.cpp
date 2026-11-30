@@ -85,6 +85,8 @@ void History::Restore(uint64_t now, const std::string& data) {
   }
 }
 
+unsigned UdpBurst(unsigned packets_per_second) { return std::max(64u, packets_per_second / 2); }
+
 std::string RenderWireGuardPage() {
   return R"WG(<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
