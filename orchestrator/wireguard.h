@@ -34,6 +34,8 @@ std::string Profile(const std::map<std::string, std::string>& settings);
 void PublishDashboard(const std::filesystem::path& state, const std::filesystem::path& published, bool enabled);
 void SetOptions(const std::filesystem::path& config, int argc, char** argv, unsigned https_port);
 void ReplaceServerKey(const std::filesystem::path& state, const char* source);
+// Why the helper last stopped by itself, or empty. Cleared by an orderly stop.
+std::string LastFailure(const std::filesystem::path& state);
 std::string Request(const std::string& request);
 int Operator(int argc, char** argv);
 

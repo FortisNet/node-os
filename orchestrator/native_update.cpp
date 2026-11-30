@@ -3380,6 +3380,11 @@ int main(int argc, char** argv) {
         }
         if (fs::is_regular_file(report)) std::cout << Read(report, 512 * 1024) << '\n';
         else std::cout << "{\"enabled\":false,\"kernelAvailable\":null}\n";
+        // The helper is not answering. Say why it last stopped, if it did.
+        if (command == "status" && settings.https && settings.wireguard_enabled) {
+          const auto failure = wireguard::LastFailure(settings.root / "wireguard");
+          if (!failure.empty()) std::cerr << "WireGuard helper is not running. Last failure: " << failure << '\n';
+        }
         return 0;
       }
       if (!settings.https || !settings.wireguard_enabled) { throw std::runtime_error("WireGuard is disabled"); }

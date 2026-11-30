@@ -113,9 +113,15 @@ def counter(host, name):
     return next(line['counter']['packets'] for line in json.loads(result.stdout)['nftables'] if 'counter' in line)
 
 
+HELPER = '^/usr/libexec/fortis/native-controller /etc/fortis/orchestrator.conf wireguard-service$'
+
+
 def signal_helper(host, signal):
-    host.shell(['pkill', signal, '-f',
-                '^/usr/libexec/fortis/native-controller /etc/fortis/orchestrator.conf wireguard-service$'])
+    host.shell(['pkill', signal, '-f', HELPER])
+
+
+def helper_pid(host):
+    return host.shell(['pgrep', '-f', HELPER], ok=None).stdout.strip()
 
 
 def exercise(args, scratch, host, client):
@@ -293,10 +299,13 @@ def exercise(args, scratch, host, client):
     host.fortis('service', 'off', 'wireguard')
     until(lambda: public_stats(host).get('enabled') is False, 'disabled dashboard', 12)
     assert own_peer(host, token)[0] == 404
+    # A record the helper cannot use is set aside. The helper still starts.
+    host.shell(['sh', '-ec', 'echo "not a lease" >> /var/lib/fortis/state/wireguard/peers'])
     host.fortis('wireguard', 'set', 'NODE_MANAGED', '1')
     host.fortis('wireguard', 'set', 'LEASE_SECONDS', '50')
     host.fortis('service', 'on', 'wireguard')
     until(lambda: wireguard_status(host).get('nodeManaged'), 'delegated WireGuard mode', 20)
+    assert host.shell(['cat', '/var/lib/fortis/state/wireguard/peers.rejected']).stdout == 'not a lease\n'
     assert claim(host, keys[0], token)[0] == 200
     assert claim(host, keys[1], another_token)[0] == 409
     assert own_peer(host, token, method='DELETE')[0] == 200
@@ -313,8 +322,21 @@ def exercise(args, scratch, host, client):
     assert own_peer(host, token)[1]['hasPresharedKey'] is True
     host.fortis('wireguard', 'preshared-key', device_id, 'off')
     assert own_peer(host, token)[1]['hasPresharedKey'] is False
+    # Remove the firewall table behind the helper's back. It notices that
+    # the kernel no longer matches the leases, restarts, and rebuilds the
+    # rules with the same lease.
+    status, fresh = claim(host, keys[0], token)
+    assert status == 200 and wireguard_status(host)['lastFailure'] is None
+    before = helper_pid(host)
+    host.shell(['nft', 'delete', 'table', 'inet', 'fortis_wireguard'])
+    until(lambda: helper_pid(host) not in ('', before) and 'interface' in wireguard_status(host),
+          'firewall reconciliation', 40)
+    assert 'no longer matches' in wireguard_status(host)['lastFailure']['reason']
+    assert claim(host, keys[0], token) == (200, fresh)
+    assert fresh['address'].split('/')[0] in host.shell(['nft', 'list', 'map', 'inet', 'fortis_wireguard', 'peer_in']).stdout
     check_console(host, device_id)
-    print('Live service toggles, retained aggregate history, delegated enrollment and removal, and operator override passed',
+    print('Live service toggles, retained aggregate history, delegated enrollment and removal, operator override, '
+          'rejected lease record, and firewall reconciliation passed',
           flush=True)
     host.fortis('wireguard', 'off')
     until(lambda: host.shell(['test', '-S', '/run/fortis-wireguard/control.sock'], ok=None).returncode != 0,

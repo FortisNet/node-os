@@ -32,6 +32,8 @@ constexpr uid_t kNodeUser = 10001;
 constexpr unsigned kMaxPeers = 128;
 constexpr size_t kMaxRequest = 256;
 constexpr size_t kMaxResponse = 96 * 1024;
+// Consecutive failed readings of the kernel state, five seconds apart, before the helper rebuilds it.
+constexpr unsigned kFailedSamples = 3;
 constexpr std::string_view kSettingsPrefix = "FORTIS_NATIVE_WIREGUARD_";
 constexpr std::array<std::string_view, 10> kSettings = {"ENDPOINT",      "ADDRESS",     "PORT",        "PEERS",
                                                         "LEASE_SECONDS", "UDP_PACKETS", "PEER_KBYTES", "TOTAL_KBYTES",
@@ -176,6 +178,20 @@ void Timeout(int fd) {
   const timeval timeout{1, 0};
   Check(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)), "set WireGuard receive timeout");
   Check(setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)), "set WireGuard send timeout");
+}
+
+// The time and reason of the last helper failure, or zero when there is none.
+std::pair<uint64_t, std::string> ReadFailure(const fs::path& state) {
+  try {
+    const auto file = state / "last-failure";
+    if (!fs::is_regular_file(file)) return {};
+    const auto text = Read(file, 1024);
+    const auto space = text.find(' ');
+    if (space == std::string::npos) return {};
+    auto reason = text.substr(space + 1);
+    while (!reason.empty() && reason.back() == '\n') reason.pop_back();
+    return {Integer(std::string_view(text).substr(0, space)), reason};
+  } catch (const std::exception&) { return {}; }
 }
 
 class Kernel {
@@ -619,21 +635,37 @@ class Leases {
           ",\"txBytes\":" + std::to_string(global.tx) + ",\"udpDrops\":" + std::to_string(global.udp) +
           ",\"peerDrops\":" + std::to_string(global.peer) + ",\"aggregateDrops\":" + std::to_string(global.total) +
           ",\"buckets\":" + history_.Json(now) + "}";
-      AtomicFile(published_, report, 0644, false);
-      if (clock >= next_checkpoint_) {
-        Checkpoint();
-        next_checkpoint_ = clock + std::chrono::minutes(1);
-      }
       observed_ = now;
       sampled_ = true;
+      failed_samples_ = 0;
+      // A full disk must not look like lost kernel state. The last report
+      // carries its own timestamp and ages out in the UI.
+      try {
+        AtomicFile(published_, report, 0644, false);
+        if (clock >= next_checkpoint_) {
+          Checkpoint();
+          next_checkpoint_ = clock + std::chrono::minutes(1);
+        }
+      } catch (const std::exception&) {}
     } catch (const std::exception&) {
-      // The last good snapshot carries its own timestamp and ages out in the UI.
       sampled_ = false;
+      if (updates::interrupted) return false;
+      // The counters, or a peer that has a lease, are missing from the
+      // kernel: the firewall table was reloaded or a peer was removed by
+      // hand. Stop so the supervisor starts a helper that rebuilds the
+      // interface and the rules from the lease file.
+      Require(++failed_samples_ < kFailedSamples, "WireGuard kernel state no longer matches the leases");
     }
     return sampled_;
   }
 
   void Checkpoint() const { AtomicFile(history_file_, history_.Save()); }
+
+  // Why the previous helper stopped, for `fortis wireguard status`.
+  void PreviousFailure(const fs::path& state) {
+    const auto [at, reason] = ReadFailure(state);
+    if (at) last_failure_ = "{\"atMs\":" + std::to_string(at) + ",\"reason\":" + Quote(reason) + "}";
+  }
 
  private:
   fs::path Secret(const std::string& id) const { return file_.parent_path() / ("psk-" + id); }
@@ -794,6 +826,7 @@ class Leases {
            ",\"udpPacketsPerSecond\":" + std::to_string(options_.udp_packets) +
            ",\"peerKbytesPerSecond\":" + std::to_string(options_.peer_kbytes) +
            ",\"totalKbytesPerSecond\":" + std::to_string(options_.total_kbytes) +
+           ",\"lastFailure\":" + last_failure_ +
            ",\"nodeManaged\":" + (options_.delegated ? "true}" : "false}");
   }
 
@@ -851,8 +884,18 @@ class Leases {
   SteadyClock::time_point next_sample_{};
   SteadyClock::time_point next_checkpoint_{};
   bool sampled_ = false;
+  unsigned failed_samples_ = 0;
   uint64_t observed_ = 0;
+  std::string last_failure_ = "null";
 };
+
+// Keep the reason a helper stopped where the administrator can read it. The
+// messages are fixed texts of this program and contain no key or token.
+void RecordFailure(const fs::path& state, std::string_view reason) noexcept {
+  try {
+    AtomicFile(state / "last-failure", std::to_string(NowMs()) + ' ' + std::string(reason.substr(0, 512)) + '\n');
+  } catch (const std::exception&) {}
+}
 
 void Reply(int client, std::string_view message) { (void)send(client, message.data(), message.size(), MSG_NOSIGNAL); }
 
@@ -919,6 +962,7 @@ int Serve(const fs::path& state, const fs::path& published, const std::map<std::
     Kernel kernel(state, options, machine);
     kernel.Start();
     Leases leases(state, published, options, kernel);
+    leases.PreviousFailure(state);
     leases.Restore();
     kernel.Up();
     AtomicFile(state / "kernel-available", "true");
@@ -961,15 +1005,26 @@ int Serve(const fs::path& state, const fs::path& published, const std::map<std::
     }
     (void)unlink(kSocketPath);
     leases.Checkpoint();
+    // An orderly stop is the operator's doing. Earlier failures are history.
+    fs::remove(state / "last-failure");
     return 0;
-  } catch (const UnsupportedKernel&) {
+  } catch (const UnsupportedKernel& error) {
+    RecordFailure(state, error.what());
     AtomicFile(state / "kernel-available", "false");
     AtomicFile(published / "wireguard.json",
                "{\"enabled\":true,\"available\":false,\"kernelAvailable\":false,\"observedAtMs\":" +
                    std::to_string(NowMs()) + ",\"bucketMs\":300000,\"historyBuckets\":864,\"buckets\":[]}",
                0644, false);
     throw;
+  } catch (const std::exception& error) {
+    if (!updates::interrupted) RecordFailure(state, error.what());
+    throw;
   }
+}
+
+std::string LastFailure(const fs::path& state) {
+  const auto [at, reason] = ReadFailure(state);
+  return at ? reason : std::string();
 }
 
 void PublishDashboard(const fs::path& state, const fs::path& published, bool enabled) {

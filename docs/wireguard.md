@@ -63,7 +63,7 @@ Run these commands as the host administrator. In a Docker lab, use `docker exec 
    fortis service on wireguard
    ```
 
-2. Check the state. When the helper is ready, the JSON includes `interface`, `kernelAvailable`, `listenPort`, and `nodeManaged`. `enabled` describes the service preference. `kernelAvailable: null` means the helper has yet to establish kernel support. `kernelAvailable: false` means Linux rejected the WireGuard interface type.
+2. Check the state. When the helper is ready, the JSON includes `interface`, `kernelAvailable`, `listenPort`, `nodeManaged` and `lastFailure`. `lastFailure` is `null`, or the time and reason the previous helper stopped by itself. When the helper is not running, the command prints the public report and writes the reason of the last failure to standard error. `enabled` describes the service preference. `kernelAvailable: null` means the helper has yet to establish kernel support. `kernelAvailable: false` means Linux rejected the WireGuard interface type.
 
    ```sh
    fortis wireguard status
@@ -196,7 +196,9 @@ The managed interface derives allowed addresses from leases and permits HTTPS to
 
 The server key and lease records are root-only under `/var/lib/fortis/state/wireguard`. A node update or restart leaves the helper running. On a helper restart it rebuilds the interface from unexpired records and reuses the same server key. Clients establish a fresh handshake, and per-peer counters start over. The kernel checks each packet against the lease deadline even when the helper is paused. Keep the host clock synchronized. The helper removes the expired peer and frees its slot. Revoke the WireGuard lease explicitly when removing a device’s access immediately. Rotating or revoking an API bearer token changes API authentication, while a previously approved WireGuard lease has its own expiry.
 
-Forwarding through the tunnel is blocked. There is no default route, NAT, internal network routing, or IPv6 tunnel addressing in this pilot. Keep `/etc/nftables.nft` and the dedicated WireGuard table under host control. On a disk image, reloads of the full firewall close tunnel access until the Node OS service restarts and reinstalls its scoped rules. `fortis wireguard status` reports configuration and lease counts. Use a tunnel HTTPS request and the firewall counters to check reachability.
+Forwarding through the tunnel is blocked. There is no default route, NAT, internal network routing, or IPv6 tunnel addressing in this pilot. Keep `/etc/nftables.nft` and the dedicated WireGuard table under host control. A reload of the full firewall removes the WireGuard table. On a disk image this closes tunnel access. The helper reads the kernel state every five seconds. After three failed readings in a row it stops, and the supervisor starts a helper that rebuilds the interface and the rules from the saved leases. Expect about 20 seconds without the tunnel, and clients establish a fresh handshake.
+
+The helper handles a problem with one peer without disconnecting the others. If the kernel or the firewall refuses a peer during enrollment, the request returns `503` and the lease stays an unclaimed approval with its deadline unchanged, so the client can retry. If a saved lease record is malformed at start, the helper writes it to `/var/lib/fortis/state/wireguard/peers.rejected`, names that file in the log and restores the other leases. `fortis wireguard status` reports configuration and lease counts. Use a tunnel HTTPS request and the firewall counters to check reachability.
 
 ## Debug an installation
 
@@ -215,7 +217,7 @@ Then use the symptom to choose the next check.
 | The HTTPS landing page works but `/wireguard` returns 404 | Compare the installed node version in `fortis status` with the build you intended to deploy. Both the Node OS image and the node binary need the WireGuard dashboard support. |
 | The dashboard says disabled | Run `fortis wireguard status`. Set a valid endpoint and enable the service. On Docker, confirm you targeted the Node OS container with `docker exec`. |
 | The dashboard reports unsupported kernel | Run `uname -r` to identify the Linux kernel seen by Node OS. The Linux host or Docker Desktop VM must support the WireGuard interface type. Installing `wg` supplies the control tool. A missing `NET_ADMIN` capability is a different failure: the orchestrator log says that Linux refused to create the interface, and the dashboard reports unavailable statistics. |
-| Enabled but statistics are unavailable or stale | Inspect the orchestrator log, then check `ip link show dev fortis-wg0` and `nft list table inet fortis_wireguard` as root. Look for a subnet collision, missing `NET_ADMIN`, a port conflict, or firewall rules that were reloaded. |
+| Enabled but statistics are unavailable or stale | Run `fortis wireguard status` and read `lastFailure` or the message on standard error. Inspect the orchestrator log, then check `ip link show dev fortis-wg0` and `nft list table inet fortis_wireguard` as root. Look for a subnet collision, missing `NET_ADMIN`, a port conflict, or firewall rules that were reloaded. |
 | Peer entry has a null address | The approval is waiting for a successful HTTPS claim. Compare the device identity and public key used for approval with the values the client is submitting. |
 | Claim returns 401 or 429 | Refresh the normal device token for 401. For 429, wait for the device quota to recover using the response's retry information where provided. |
 | Claim returns 403 | Check whether this device and key need operator approval, whether its prior approval expired, or whether the device is blocked. The client can inspect the HTTPS response even when its tunnel has yet to connect. |
