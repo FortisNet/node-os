@@ -294,6 +294,14 @@ class Kernel {
     Tool({"/usr/bin/wg", "set", kInterface, "peer", key, "remove"});
   }
 
+  // Forget a peer whose installation did not complete. The firewall part is
+  // one transaction, so only the WireGuard entry can be left over.
+  void Discard(const std::string& key) noexcept {
+    try {
+      (void)Command({"/usr/bin/wg", "set", kInterface, "peer", key, "remove"}, 3, kMaxResponse);
+    } catch (const std::exception&) {}
+  }
+
   const std::string& Key() const { return public_key_; }
 
   void Keepalive(const std::string& key, unsigned seconds) {
@@ -435,28 +443,45 @@ class Leases {
         if (Device(id) && blocked_.size() < 1024) blocked_.insert(id);
     }
     if (!fs::exists(file_)) return;
-    std::istringstream stream(Read(file_, 16384));
+    // 128 leases with a keepalive and an IPv6 endpoint each need about 21 KB.
+    std::istringstream stream(Read(file_, 64 * 1024));
     const auto now = NowMs();
+    std::string rejected;
     for (std::string line; std::getline(stream, line);) {
       const auto fields = Words(line);
-      Require((fields.size() >= 4 && fields.size() <= 6) && Device(fields[0]) && PublicKey(fields[1]),
-              "invalid WireGuard lease file");
-      const auto expiry = Integer(fields[2]);
-      const auto address = static_cast<unsigned>(Integer(fields[3], kMaxPeers + 1));
-      const auto keepalive = fields.size() >= 5 ? static_cast<unsigned>(Integer(fields[4], 65535)) : 0;
-      const auto endpoint = fields.size() == 6 ? fields[5] : "";
-      Require(endpoint.empty() || NumericEndpoint(endpoint), "invalid WireGuard peer endpoint");
-      Require(address != 1, "WireGuard lease uses the server address");
-      if (expiry <= now) {
-        fs::remove(Secret(fields[0]));
+      if (fields.empty()) continue;
+      // One record that cannot be used must not keep every other peer offline.
+      Lease lease;
+      try {
+        Require((fields.size() >= 4 && fields.size() <= 6) && Device(fields[0]) && PublicKey(fields[1]),
+                "invalid WireGuard lease file");
+        lease.key = fields[1];
+        lease.expiry = Integer(fields[2]);
+        lease.address = static_cast<unsigned>(Integer(fields[3], kMaxPeers + 1));
+        if (fields.size() >= 5) lease.keepalive = static_cast<unsigned>(Integer(fields[4], 65535));
+        if (fields.size() == 6) lease.endpoint = fields[5];
+        Require(lease.endpoint.empty() || NumericEndpoint(lease.endpoint), "invalid WireGuard peer endpoint");
+        Require(lease.address != 1, "WireGuard lease uses the server address");
+        // A block also ends the lease. This covers a helper that stopped
+        // after saving the block and before removing the lease.
+        if (lease.expiry <= now || blocked_.contains(fields[0])) {
+          fs::remove(Secret(fields[0]));
+          continue;
+        }
+        Require(peers_.size() < kMaxPeers && !peers_.contains(fields[0]) && !KeyUsed(lease.key) &&
+                    (!lease.address || AddressFree(lease.address)),
+                "conflicting WireGuard leases");
+      } catch (const std::exception&) {
+        if (updates::interrupted) throw;
+        rejected.append(line).append("\n");
         continue;
       }
-      Require(peers_.size() < kMaxPeers && !peers_.contains(fields[0]) && !KeyUsed(fields[1]) &&
-                  (!address || AddressFree(address)),
-              "conflicting WireGuard leases");
-      if (address && !kernel_.Add(fields[1], address, expiry)) continue;
-      const auto peer = peers_.emplace(fields[0], Lease{fields[1], expiry, address, keepalive, endpoint}).first;
-      if (address) ApplyPeerSettings(peer->first, peer->second);
+      const auto peer = peers_.emplace(fields[0], std::move(lease)).first;
+      if (peer->second.address && Install(peer->first, peer->second) == Installed::kExpired) peers_.erase(peer);
+    }
+    if (!rejected.empty()) {
+      AtomicFile(fs::path(file_.string() + ".rejected"), rejected);
+      std::cerr << "WireGuard lease records that could not be used were moved to " << file_.string() << ".rejected\n";
     }
     Save();
   }
@@ -613,6 +638,28 @@ class Leases {
  private:
   fs::path Secret(const std::string& id) const { return file_.parent_path() / ("psk-" + id); }
 
+  enum class Installed { kYes, kExpired, kFailed };
+
+  // Put a claimed lease into the kernel and the firewall. When either
+  // refuses, undo this one peer and turn the lease back into an unclaimed
+  // approval with its deadline unchanged. The same key can claim it again,
+  // and the other peers stay connected.
+  Installed Install(const std::string& id, Lease& lease) {
+    try {
+      if (!kernel_.Add(lease.key, lease.address, lease.expiry)) return Installed::kExpired;
+      ApplyPeerSettings(id, lease);
+      return Installed::kYes;
+    } catch (const std::exception& error) {
+      if (updates::interrupted) throw;
+      std::cerr << "WireGuard peer was not installed: " << error.what() << '\n';
+      try {
+        kernel_.Remove(lease.key, lease.address);
+      } catch (const std::exception&) { kernel_.Discard(lease.key); }
+      lease.address = 0;
+      return Installed::kFailed;
+    }
+  }
+
   void ApplyPeerSettings(const std::string& id, const Lease& lease) {
     if (lease.keepalive) kernel_.Keepalive(lease.key, lease.keepalive);
     if (!lease.endpoint.empty()) kernel_.Endpoint(lease.key, lease.endpoint);
@@ -692,12 +739,16 @@ class Leases {
       }
       Require(lease.address != 0, "WireGuard address pool exhausted");
       Save();
-      if (!kernel_.Add(key, lease.address, lease.expiry)) {
+      const auto installed = Install(id, lease);
+      if (installed == Installed::kExpired) {
         peers_.erase(found);
         Save();
         return "DENIED";
       }
-      ApplyPeerSettings(id, lease);
+      if (installed == Installed::kFailed) {
+        Save();
+        return "UNAVAILABLE";
+      }
     }
     return "{\"serverPublicKey\":" + Quote(kernel_.Key()) + ",\"endpoint\":" + Quote(options_.endpoint) +
            ",\"address\":" + Quote(options_.prefix + std::to_string(lease.address) + "/32") + ",\"allowedIps\":[" +
