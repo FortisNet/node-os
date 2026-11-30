@@ -294,10 +294,16 @@ def exercise(args, scratch, host, client):
         until(lambda: time.time() * 1000 > lease['expiresAtMs'] + 250, 'kernel lease deadline', 12)
         assert host.shell(['wg', 'show', 'fortis-wg0', 'peers']).stdout.strip() == keys[0]
         assert tunnel(ok=False).returncode == 28
+        # The node waits once for the stopped helper, then answers at once
+        # for a while so that its HTTP workers stay free.
+        assert own_peer(host, token)[0] == 503
+        started = time.monotonic()
+        assert own_peer(host, token)[0] == 503
+        assert time.monotonic() - started < 0.4
     finally:
         signal_helper(host, '-CONT')
     until(lambda: not json.loads(host.fortis('wireguard', 'peers').stdout), 'expired peer removal', 12)
-    assert claim(host, keys[0], token)[0] == 403
+    until(lambda: claim(host, keys[0], token)[0] == 403, 'node asking the helper again', 6)
     assert host.request('/healthz')[0] == 200
     print(f'Aggregate policer dropped {total_drops} packets; kernel blocked expired lease while helper paused; '
           'expired peer removed; public HTTPS still healthy', flush=True)
