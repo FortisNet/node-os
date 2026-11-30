@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <limits>
 #include <sstream>
 
@@ -83,6 +84,20 @@ void History::Restore(uint64_t now, const std::string& data) {
     if (row.start <= current && row.start % kBucketMs == 0 && current - row.start < kHistoryBuckets * kBucketMs)
       Record(row.start, row.traffic, row.configured, row.recent, row.reserved, row.sampled);
   }
+}
+
+unsigned UdpBurst(unsigned packets_per_second) { return std::max(64u, packets_per_second / 2); }
+
+LinkFailure ClassifyLinkFailure(std::string_view output) {
+  // The wording and its capitals depend on the tool and the C library:
+  // BusyBox on musl prints "RTNETLINK answers: Not supported", iproute2
+  // prints "Error: Unknown device type." and glibc "Operation not supported".
+  std::string text(output);
+  std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+  const auto has = [&](const char* words) { return text.find(words) != std::string::npos; };
+  if (has("not supported") || has("unknown device type")) return LinkFailure::kUnsupported;
+  if (has("not permitted") || has("permission denied")) return LinkFailure::kPermission;
+  return LinkFailure::kOther;
 }
 
 std::string RenderWireGuardPage() {

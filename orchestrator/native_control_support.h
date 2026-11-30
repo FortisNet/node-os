@@ -139,6 +139,10 @@ inline void SyncDirectory(const fs::path& directory) {
 // after a crash and readers only need atomic replacement.
 inline void AtomicFile(const fs::path& path, std::string_view bytes, mode_t mode = 0600, bool durable = true) {
   const auto temporary = path.string() + ".tmp-" + std::to_string(getpid());
+  // A process that was killed between creating and renaming leaves this
+  // name behind. Process IDs repeat, quickly so in a container, and no live
+  // process shares ours, so a file with this name is always stale.
+  (void)::unlink(temporary.c_str());
   FileDescriptor file(
       Check(::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode), "create snapshot"));
   try {

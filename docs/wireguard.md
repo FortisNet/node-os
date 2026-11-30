@@ -13,7 +13,7 @@ An operator can give an enrolled Fortis device an expiring WireGuard peer lease 
 
 For application-managed peers, enable host delegation with `fortis wireguard set NODE_MANAGED 1`. With delegation off, the application can claim an operator-approved lease. With delegation on, the authenticated application flow can provision the peer and request its removal. The current node endpoint applies the existing device authentication, attestation configuration and quota. Additional eligibility rules belong in the node application. In both modes, Node OS checks its slot cap, block list, lease deadline and tunnel routing policy.
 
-The node worker calls the host helper through a Unix socket at `/run/fortis-wireguard/control.sock`. This is a local file used for communication between processes on the same host. Node OS mounts the socket directory read-only into the worker and Linux supplies the caller's identity to the helper. The worker forwards a verified device ID and its public key. Node OS keeps the server private key, preshared keys, Linux networking capabilities and privileged CLI commands on the host.
+The node worker calls the host helper through a Unix socket at `/run/fortis-wireguard/control.sock`. This is a local file used for communication between processes on the same host. Node OS mounts the socket directory read-only into the worker and Linux supplies the caller's identity to the helper. The worker forwards a verified device ID and its public key. Node OS keeps the server private key, preshared keys, Linux networking capabilities and privileged CLI commands on the host. The helper starts as root to create the interface and the socket. Before it accepts a request it gives up every Linux capability except `CAP_NET_ADMIN`, for itself and for the `ip`, `wg` and `nft` tools it runs, and it runs with a fixed environment of `PATH` and `TZ`. In a container started without `CAP_SETPCAP` the helper cannot limit the tools it runs in the same way and says so in the log.
 
 ## How it works
 
@@ -42,13 +42,15 @@ On a running host, you can also use `fortis wireguard set ENDPOINT node.example.
 | `FORTIS_NATIVE_WIREGUARD_PORT` | `51820` | Dedicated UDP listen port in the host namespace. |
 | `FORTIS_NATIVE_WIREGUARD_PEERS` | `32` | Maximum combined number of pending approvals and active peers. Maximum `128`. |
 | `FORTIS_NATIVE_WIREGUARD_LEASE_SECONDS` | `3600` | Seconds from operator approval to expiry, up to one day. |
-| `FORTIS_NATIVE_WIREGUARD_UDP_PACKETS` | `2000` | Total incoming encrypted UDP packets per second for the listener, with a 64-packet burst. Includes handshakes. |
+| `FORTIS_NATIVE_WIREGUARD_UDP_PACKETS` | `2000` | Total incoming encrypted UDP packets per second for the listener, shared by all senders. The burst is half a second of this rate and at least 64 packets. Includes handshakes. |
 | `FORTIS_NATIVE_WIREGUARD_PEER_KBYTES` | `256` | Per-peer decrypted traffic rate, applied independently to each direction. |
 | `FORTIS_NATIVE_WIREGUARD_TOTAL_KBYTES` | `1024` | Aggregate decrypted traffic rate, applied independently to each direction. A lower aggregate rate also bounds a single peer. |
 | `FORTIS_NATIVE_WIREGUARD_NODE_MANAGED` | `0` | Set to `1` to delegate lease creation and self-removal to the authenticated node application. |
 | `FORTIS_NATIVE_WIREGUARD_FWMARK` | `0` | Set Linux’s unsigned mark on encrypted output. Zero clears the mark. |
 
-The rates use nftables byte-rate token buckets. Burst traffic can temporarily exceed the configured rate. The kernel drops excess packets so TCP can slow down and retry. Ingress and egress have separate aggregate buckets. Both protections are specific to WireGuard traffic. Upstream bandwidth and the node’s shared HTTPS connection and processing limits still apply. Choose rate limits that leave capacity for public clients. For a stricter separation of public and tunnel requests, a later milestone can add separate listeners or request budgets.
+The rates use nftables byte-rate token buckets. Burst traffic can temporarily exceed the configured rate. The kernel drops excess packets so TCP can slow down and retry. A packet is checked against its peer's limit first, and only traffic within that limit counts against the aggregate rate. Ingress and egress have separate aggregate buckets.
+
+The UDP packet limit is one budget for the listener. It counts packets from every sender, including senders that hold no key, so a flood of junk packets to the UDP port can crowd out enrolled peers. Rising **UDP drops** while peers report stalls is the sign. Limit the source on the cloud firewall or router in front of the host. The limit does not track each sender because that needs an nftables set with expiring entries, which this pilot avoids. Both protections are specific to WireGuard traffic. Upstream bandwidth and the node’s shared HTTPS connection and processing limits still apply. Choose rate limits that leave capacity for public clients. For a stricter separation of public and tunnel requests, a later milestone can add separate listeners or request budgets.
 
 ### Turn it on and check the result
 
@@ -61,7 +63,7 @@ Run these commands as the host administrator. In a Docker lab, use `docker exec 
    fortis service on wireguard
    ```
 
-2. Check the state. When the helper is ready, the JSON includes `interface`, `kernelAvailable`, `listenPort`, and `nodeManaged`. `enabled` describes the service preference. `kernelAvailable: null` means the helper has yet to establish kernel support. `kernelAvailable: false` means Linux rejected the WireGuard interface type.
+2. Check the state. When the helper is ready, the JSON includes `interface`, `kernelAvailable`, `listenPort`, `nodeManaged` and `lastFailure`. `lastFailure` is `null`, or the time and reason the previous helper stopped by itself. When the helper is not running, the command prints the public report and writes the reason of the last failure to standard error. `enabled` describes the service preference. `kernelAvailable: null` means the helper has yet to establish kernel support. `kernelAvailable: false` means Linux rejected the WireGuard interface type.
 
    ```sh
    fortis wireguard status
@@ -194,7 +196,9 @@ The managed interface derives allowed addresses from leases and permits HTTPS to
 
 The server key and lease records are root-only under `/var/lib/fortis/state/wireguard`. A node update or restart leaves the helper running. On a helper restart it rebuilds the interface from unexpired records and reuses the same server key. Clients establish a fresh handshake, and per-peer counters start over. The kernel checks each packet against the lease deadline even when the helper is paused. Keep the host clock synchronized. The helper removes the expired peer and frees its slot. Revoke the WireGuard lease explicitly when removing a device’s access immediately. Rotating or revoking an API bearer token changes API authentication, while a previously approved WireGuard lease has its own expiry.
 
-Forwarding through the tunnel is blocked. There is no default route, NAT, internal network routing, or IPv6 tunnel addressing in this pilot. Keep `/etc/nftables.nft` and the dedicated WireGuard table under host control. On a disk image, reloads of the full firewall close tunnel access until the Node OS service restarts and reinstalls its scoped rules. `fortis wireguard status` reports configuration and lease counts. Use a tunnel HTTPS request and the firewall counters to check reachability.
+Forwarding through the tunnel is blocked. There is no default route, NAT, internal network routing, or IPv6 tunnel addressing in this pilot. Keep `/etc/nftables.nft` and the dedicated WireGuard table under host control. A reload of the full firewall removes the WireGuard table. On a disk image this closes tunnel access. The helper reads the kernel state every five seconds. After three failed readings in a row it stops, and the supervisor starts a helper that rebuilds the interface and the rules from the saved leases. Expect about 20 seconds without the tunnel, and clients establish a fresh handshake.
+
+The helper handles a problem with one peer without disconnecting the others. If the kernel or the firewall refuses a peer during enrollment, the request returns `503` and the lease stays an unclaimed approval with its deadline unchanged, so the client can retry. If a saved lease record is malformed at start, the helper writes it to `/var/lib/fortis/state/wireguard/peers.rejected`, names that file in the log and restores the other leases. `fortis wireguard status` reports configuration and lease counts. Use a tunnel HTTPS request and the firewall counters to check reachability.
 
 ## Debug an installation
 
@@ -212,8 +216,8 @@ Then use the symptom to choose the next check.
 | --- | --- |
 | The HTTPS landing page works but `/wireguard` returns 404 | Compare the installed node version in `fortis status` with the build you intended to deploy. Both the Node OS image and the node binary need the WireGuard dashboard support. |
 | The dashboard says disabled | Run `fortis wireguard status`. Set a valid endpoint and enable the service. On Docker, confirm you targeted the Node OS container with `docker exec`. |
-| The dashboard reports unsupported kernel | Run `uname -r` to identify the Linux kernel seen by Node OS. The Linux host or Docker Desktop VM must support the WireGuard interface type. Installing `wg` supplies the control tool. Check the Docker service capabilities and the orchestrator log separately for permission or configuration failures. |
-| Enabled but statistics are unavailable or stale | Inspect the orchestrator log, then check `ip link show dev fortis-wg0` and `nft list table inet fortis_wireguard` as root. Look for a subnet collision, missing `NET_ADMIN`, a port conflict, or firewall rules that were reloaded. |
+| The dashboard reports unsupported kernel | Run `uname -r` to identify the Linux kernel seen by Node OS. The Linux host or Docker Desktop VM must support the WireGuard interface type. Installing `wg` supplies the control tool. A missing `NET_ADMIN` capability is a different failure: the orchestrator log says that Linux refused to create the interface, and the dashboard reports unavailable statistics. |
+| Enabled but statistics are unavailable or stale | Run `fortis wireguard status` and read `lastFailure` or the message on standard error. Inspect the orchestrator log, then check `ip link show dev fortis-wg0` and `nft list table inet fortis_wireguard` as root. Look for a subnet collision, missing `NET_ADMIN`, a port conflict, or firewall rules that were reloaded. |
 | Peer entry has a null address | The approval is waiting for a successful HTTPS claim. Compare the device identity and public key used for approval with the values the client is submitting. |
 | Claim returns 401 or 429 | Refresh the normal device token for 401. For 429, wait for the device quota to recover using the response's retry information where provided. |
 | Claim returns 403 | Check whether this device and key need operator approval, whether its prior approval expired, or whether the device is blocked. The client can inspect the HTTPS response even when its tunnel has yet to connect. |

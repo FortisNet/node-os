@@ -7,10 +7,12 @@
 #include <ctime>
 #include <fstream>
 #include <iostream>
+#include <linux/capability.h>
 #include <optional>
 #include <set>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 
 namespace fortis::host::wireguard {
@@ -32,6 +34,8 @@ constexpr uid_t kNodeUser = 10001;
 constexpr unsigned kMaxPeers = 128;
 constexpr size_t kMaxRequest = 256;
 constexpr size_t kMaxResponse = 96 * 1024;
+// Consecutive failed readings of the kernel state, five seconds apart, before the helper rebuilds it.
+constexpr unsigned kFailedSamples = 3;
 constexpr std::string_view kSettingsPrefix = "FORTIS_NATIVE_WIREGUARD_";
 constexpr std::array<std::string_view, 10> kSettings = {"ENDPOINT",      "ADDRESS",     "PORT",        "PEERS",
                                                         "LEASE_SECONDS", "UDP_PACKETS", "PEER_KBYTES", "TOTAL_KBYTES",
@@ -178,6 +182,20 @@ void Timeout(int fd) {
   Check(setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)), "set WireGuard send timeout");
 }
 
+// The time and reason of the last helper failure, or zero when there is none.
+std::pair<uint64_t, std::string> ReadFailure(const fs::path& state) {
+  try {
+    const auto file = state / "last-failure";
+    if (!fs::is_regular_file(file)) return {};
+    const auto text = Read(file, 1024);
+    const auto space = text.find(' ');
+    if (space == std::string::npos) return {};
+    auto reason = text.substr(space + 1);
+    while (!reason.empty() && reason.back() == '\n') reason.pop_back();
+    return {Integer(std::string_view(text).substr(0, space)), reason};
+  } catch (const std::exception&) { return {}; }
+}
+
 class Kernel {
  public:
   Kernel(const fs::path& state, const Options& options, bool machine)
@@ -216,11 +234,13 @@ class Kernel {
         Require(!OverlappingRoute(fields[0], ntohl(subnet.s_addr)), "WireGuard subnet overlaps an existing route");
     }
     const auto link = Command({"/sbin/ip", "link", "add", kInterface, "type", "wireguard"}, 3, 1024, {}, true);
-    if (link.exit && (link.output.find("not supported") != std::string::npos ||
-                      link.output.find("Unknown device type") != std::string::npos ||
-                      link.output.find("Protocol not supported") != std::string::npos))
-      throw UnsupportedKernel();
-    Require(link.exit == 0, "could not create WireGuard interface; check CAP_NET_ADMIN and network settings");
+    if (link.exit) {
+      const auto failure = ClassifyLinkFailure(link.output);
+      if (failure == LinkFailure::kUnsupported) throw UnsupportedKernel();
+      Require(failure != LinkFailure::kPermission,
+              "Linux refused to create the WireGuard interface; the host needs CAP_NET_ADMIN");
+    }
+    Require(link.exit == 0, "could not create WireGuard interface; check the network settings");
     owns_interface_ = true;
     Tool({"/sbin/ip", "-4", "addr", "add", options_.prefix + "1/24", "dev", kInterface});
     Tool({"/usr/bin/wg", "set", kInterface, "listen-port", std::to_string(options_.port), "fwmark",
@@ -255,13 +275,16 @@ class Kernel {
       const auto rule = "add rule inet fortis_wireguard " + chain;
       rules.append("add chain inet fortis_wireguard ").append(chain).append("\n");
       rules.append(rule).append(" meta time >= ").append(deadline).append(" drop\n");
-      rules.append(rule).append(" jump aggregate_").append(direction).append("\n");
+      // The peer's own limit comes first. Only traffic within it may spend
+      // the budget all peers share, so one peer over its limit cannot use up
+      // the aggregate rate.
       rules.append(rule)
           .append(" limit rate over ")
           .append(rate)
           .append(" kbytes/second counter name ")
           .append(counter)
           .append(" counter name peer_dropped drop\n");
+      rules.append(rule).append(" jump aggregate_").append(direction).append("\n");
       rules.append(rule).append(" accept\n");
       rules.append("add element inet fortis_wireguard peer_")
           .append(direction)
@@ -287,6 +310,17 @@ class Kernel {
     rules.append("delete counter inet fortis_wireguard drops_").append(std::to_string(address)).append("\n");
     Nft(rules);
     Tool({"/usr/bin/wg", "set", kInterface, "peer", key, "remove"});
+  }
+
+  // Forget a peer whose installation did not complete. The firewall part is
+  // one transaction, so only the WireGuard entry can be left over.
+  void Discard(const std::string& key) noexcept {
+    try {
+      (void)Command({"/usr/bin/wg", "set", kInterface, "peer", key, "remove"}, 3, kMaxResponse);
+    } catch (const std::exception& error) {
+      // Without a firewall entry the leftover peer can pass no traffic.
+      std::cerr << "WireGuard peer entry was not removed: " << error.what() << '\n';
+    }
   }
 
   const std::string& Key() const { return public_key_; }
@@ -318,7 +352,9 @@ class Kernel {
     const auto https = std::to_string(options_.https_port);
     const auto address = options_.prefix + "1";
     std::string rules =
-        "destroy table inet fortis_wireguard\n"
+        // Start from an empty table whether or not one exists. `destroy table`
+        // would say the same in one line but needs Linux 6.3.
+        "add table inet fortis_wireguard\ndelete table inet fortis_wireguard\n"
         "table inet fortis_wireguard {\n"
         "  map peer_in { type ipv4_addr : verdict; size 128; }\n"
         "  map peer_out { type ipv4_addr : verdict; size 128; }\n"
@@ -326,8 +362,9 @@ class Kernel {
         "  chain vpn_in {\n"
         "    type filter hook input priority -10; policy accept;\n"
         "    udp dport " +
-        std::to_string(options_.port) + " limit rate over " + packets +
-        "/second burst 64 packets counter name udp_dropped drop\n"
+        std::to_string(options_.port) + " limit rate over " + packets + "/second burst " +
+        std::to_string(UdpBurst(options_.udp_packets)) +
+        " packets counter name udp_dropped drop\n"
         "    iifname \"fortis-wg0\" ip daddr " +
         address + " tcp dport " + https +
         " ip saddr vmap @peer_in\n"
@@ -427,28 +464,45 @@ class Leases {
         if (Device(id) && blocked_.size() < 1024) blocked_.insert(id);
     }
     if (!fs::exists(file_)) return;
-    std::istringstream stream(Read(file_, 16384));
+    // 128 leases with a keepalive and an IPv6 endpoint each need about 21 KB.
+    std::istringstream stream(Read(file_, 64 * 1024));
     const auto now = NowMs();
+    std::string rejected;
     for (std::string line; std::getline(stream, line);) {
       const auto fields = Words(line);
-      Require((fields.size() >= 4 && fields.size() <= 6) && Device(fields[0]) && PublicKey(fields[1]),
-              "invalid WireGuard lease file");
-      const auto expiry = Integer(fields[2]);
-      const auto address = static_cast<unsigned>(Integer(fields[3], kMaxPeers + 1));
-      const auto keepalive = fields.size() >= 5 ? static_cast<unsigned>(Integer(fields[4], 65535)) : 0;
-      const auto endpoint = fields.size() == 6 ? fields[5] : "";
-      Require(endpoint.empty() || NumericEndpoint(endpoint), "invalid WireGuard peer endpoint");
-      Require(address != 1, "WireGuard lease uses the server address");
-      if (expiry <= now) {
-        fs::remove(Secret(fields[0]));
+      if (fields.empty()) continue;
+      // One record that cannot be used must not keep every other peer offline.
+      Lease lease;
+      try {
+        Require((fields.size() >= 4 && fields.size() <= 6) && Device(fields[0]) && PublicKey(fields[1]),
+                "invalid WireGuard lease file");
+        lease.key = fields[1];
+        lease.expiry = Integer(fields[2]);
+        lease.address = static_cast<unsigned>(Integer(fields[3], kMaxPeers + 1));
+        if (fields.size() >= 5) lease.keepalive = static_cast<unsigned>(Integer(fields[4], 65535));
+        if (fields.size() == 6) lease.endpoint = fields[5];
+        Require(lease.endpoint.empty() || NumericEndpoint(lease.endpoint), "invalid WireGuard peer endpoint");
+        Require(lease.address != 1, "WireGuard lease uses the server address");
+        // A block also ends the lease. This covers a helper that stopped
+        // after saving the block and before removing the lease.
+        if (lease.expiry <= now || blocked_.contains(fields[0])) {
+          fs::remove(Secret(fields[0]));
+          continue;
+        }
+        Require(peers_.size() < kMaxPeers && !peers_.contains(fields[0]) && !KeyUsed(lease.key) &&
+                    (!lease.address || AddressFree(lease.address)),
+                "conflicting WireGuard leases");
+      } catch (const std::exception&) {
+        if (updates::interrupted) throw;
+        rejected.append(line).append("\n");
         continue;
       }
-      Require(peers_.size() < kMaxPeers && !peers_.contains(fields[0]) && !KeyUsed(fields[1]) &&
-                  (!address || AddressFree(address)),
-              "conflicting WireGuard leases");
-      if (address && !kernel_.Add(fields[1], address, expiry)) continue;
-      const auto peer = peers_.emplace(fields[0], Lease{fields[1], expiry, address, keepalive, endpoint}).first;
-      if (address) ApplyPeerSettings(peer->first, peer->second);
+      const auto peer = peers_.emplace(fields[0], std::move(lease)).first;
+      if (peer->second.address && Install(peer->first, peer->second) == Installed::kExpired) peers_.erase(peer);
+    }
+    if (!rejected.empty()) {
+      AtomicFile(fs::path(file_.string() + ".rejected"), rejected);
+      std::cerr << "WireGuard lease records that could not be used were moved to " << file_.string() << ".rejected\n";
     }
     Save();
   }
@@ -586,24 +640,66 @@ class Leases {
           ",\"txBytes\":" + std::to_string(global.tx) + ",\"udpDrops\":" + std::to_string(global.udp) +
           ",\"peerDrops\":" + std::to_string(global.peer) + ",\"aggregateDrops\":" + std::to_string(global.total) +
           ",\"buckets\":" + history_.Json(now) + "}";
-      AtomicFile(published_, report, 0644, false);
-      if (clock >= next_checkpoint_) {
-        Checkpoint();
-        next_checkpoint_ = clock + std::chrono::minutes(1);
-      }
       observed_ = now;
       sampled_ = true;
+      failed_samples_ = 0;
+      // A full disk must not look like lost kernel state. The last report
+      // carries its own timestamp and ages out in the UI.
+      try {
+        AtomicFile(published_, report, 0644, false);
+        if (clock >= next_checkpoint_) {
+          Checkpoint();
+          next_checkpoint_ = clock + std::chrono::minutes(1);
+        }
+        unpublished_ = false;
+      } catch (const std::exception& error) {
+        if (!unpublished_) std::cerr << "WireGuard report was not written: " << error.what() << '\n';
+        unpublished_ = true;  // Say it once, not every five seconds.
+      }
     } catch (const std::exception&) {
-      // The last good snapshot carries its own timestamp and ages out in the UI.
       sampled_ = false;
+      if (updates::interrupted) return false;
+      // The counters, or a peer that has a lease, are missing from the
+      // kernel: the firewall table was reloaded or a peer was removed by
+      // hand. Stop so the supervisor starts a helper that rebuilds the
+      // interface and the rules from the lease file.
+      Require(++failed_samples_ < kFailedSamples, "WireGuard kernel state no longer matches the leases");
     }
     return sampled_;
   }
 
   void Checkpoint() const { AtomicFile(history_file_, history_.Save()); }
 
+  // Why the previous helper stopped, for `fortis wireguard status`.
+  void PreviousFailure(const fs::path& state) {
+    const auto [at, reason] = ReadFailure(state);
+    if (at) last_failure_ = "{\"atMs\":" + std::to_string(at) + ",\"reason\":" + Quote(reason) + "}";
+  }
+
  private:
   fs::path Secret(const std::string& id) const { return file_.parent_path() / ("psk-" + id); }
+
+  enum class Installed { kYes, kExpired, kFailed };
+
+  // Put a claimed lease into the kernel and the firewall. When either
+  // refuses, undo this one peer and turn the lease back into an unclaimed
+  // approval with its deadline unchanged. The same key can claim it again,
+  // and the other peers stay connected.
+  Installed Install(const std::string& id, Lease& lease) {
+    try {
+      if (!kernel_.Add(lease.key, lease.address, lease.expiry)) return Installed::kExpired;
+      ApplyPeerSettings(id, lease);
+      return Installed::kYes;
+    } catch (const std::exception& error) {
+      if (updates::interrupted) throw;
+      std::cerr << "WireGuard peer was not installed: " << error.what() << '\n';
+      try {
+        kernel_.Remove(lease.key, lease.address);
+      } catch (const std::exception&) { kernel_.Discard(lease.key); }
+      lease.address = 0;
+      return Installed::kFailed;
+    }
+  }
 
   void ApplyPeerSettings(const std::string& id, const Lease& lease) {
     if (lease.keepalive) kernel_.Keepalive(lease.key, lease.keepalive);
@@ -684,12 +780,16 @@ class Leases {
       }
       Require(lease.address != 0, "WireGuard address pool exhausted");
       Save();
-      if (!kernel_.Add(key, lease.address, lease.expiry)) {
+      const auto installed = Install(id, lease);
+      if (installed == Installed::kExpired) {
         peers_.erase(found);
         Save();
         return "DENIED";
       }
-      ApplyPeerSettings(id, lease);
+      if (installed == Installed::kFailed) {
+        Save();
+        return "UNAVAILABLE";
+      }
     }
     return "{\"serverPublicKey\":" + Quote(kernel_.Key()) + ",\"endpoint\":" + Quote(options_.endpoint) +
            ",\"address\":" + Quote(options_.prefix + std::to_string(lease.address) + "/32") + ",\"allowedIps\":[" +
@@ -734,7 +834,7 @@ class Leases {
            ",\"peerLimit\":" + std::to_string(options_.peer_limit) +
            ",\"udpPacketsPerSecond\":" + std::to_string(options_.udp_packets) +
            ",\"peerKbytesPerSecond\":" + std::to_string(options_.peer_kbytes) +
-           ",\"totalKbytesPerSecond\":" + std::to_string(options_.total_kbytes) +
+           ",\"totalKbytesPerSecond\":" + std::to_string(options_.total_kbytes) + ",\"lastFailure\":" + last_failure_ +
            ",\"nodeManaged\":" + (options_.delegated ? "true}" : "false}");
   }
 
@@ -792,8 +892,42 @@ class Leases {
   SteadyClock::time_point next_sample_{};
   SteadyClock::time_point next_checkpoint_{};
   bool sampled_ = false;
+  bool unpublished_ = false;
+  unsigned failed_samples_ = 0;
   uint64_t observed_ = 0;
+  std::string last_failure_ = "null";
 };
+
+// From here on the helper only changes the interface, the firewall and files
+// that root owns, so CAP_NET_ADMIN is the one capability it and the tools it
+// runs still need. Root's other powers (reading any file, loading modules,
+// tracing processes, mounting) are given up for good.
+void DropPrivileges() {
+  Check(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), "forbid new WireGuard helper privileges");
+  // The bounding set is what a tool started as root gets back when it is
+  // executed. Shrinking it needs CAP_SETPCAP, which a container may lack.
+  bool bounded = true;
+  for (int capability = 0; capability < 64; ++capability)
+    if (capability != CAP_NET_ADMIN && prctl(PR_CAPBSET_READ, capability, 0, 0, 0) == 1 &&
+        prctl(PR_CAPBSET_DROP, capability, 0, 0, 0) != 0)
+      bounded = false;
+  if (!bounded) std::cerr << "WireGuard helper could not shrink its capability bounding set\n";
+  __user_cap_header_struct header{_LINUX_CAPABILITY_VERSION_3, 0};
+  __user_cap_data_struct data[2]{};
+  data[0].effective = data[0].permitted = 1u << CAP_NET_ADMIN;
+  Check(static_cast<int>(syscall(SYS_capset, &header, data)), "reduce WireGuard helper capabilities");
+}
+
+// Keep the reason a helper stopped where the administrator can read it. The
+// messages are fixed texts of this program and contain no key or token.
+void RecordFailure(const fs::path& state, std::string_view reason) noexcept {
+  try {
+    AtomicFile(state / "last-failure", std::to_string(NowMs()) + ' ' + std::string(reason.substr(0, 512)) + '\n');
+  } catch (const std::exception& error) {
+    // The caller rethrows the failure itself, which reaches the log.
+    std::cerr << "WireGuard failure was not recorded: " << error.what() << '\n';
+  }
+}
 
 void Reply(int client, std::string_view message) { (void)send(client, message.data(), message.size(), MSG_NOSIGNAL); }
 
@@ -838,8 +972,14 @@ void Service::Tick(bool enabled, const std::string& executable, const fs::path& 
   }
   if (pid_ == 0) {
     (void)signal(SIGTERM, SIG_DFL);
+    // The helper reads its settings from the configuration file. It gets a
+    // fixed environment and none of the supervisor's variables.
+    static char path[] = "PATH=/usr/sbin:/usr/bin:/sbin:/bin";
+    static char zone[] = "TZ=UTC0";
+    char* const environment[] = {path, zone, nullptr};
     if (prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) == 0 && getppid() == parent)
-      execl(executable.c_str(), executable.c_str(), config.c_str(), "wireguard-service", static_cast<char*>(nullptr));
+      execle(executable.c_str(), executable.c_str(), config.c_str(), "wireguard-service", static_cast<char*>(nullptr),
+             environment);
     _exit(1);
   }
 }
@@ -860,6 +1000,7 @@ int Serve(const fs::path& state, const fs::path& published, const std::map<std::
     Kernel kernel(state, options, machine);
     kernel.Start();
     Leases leases(state, published, options, kernel);
+    leases.PreviousFailure(state);
     leases.Restore();
     kernel.Up();
     AtomicFile(state / "kernel-available", "true");
@@ -872,6 +1013,9 @@ int Serve(const fs::path& state, const fs::path& published, const std::map<std::
     Check(chown(kSocketPath, 0, kNodeUser), "set WireGuard socket group");
     Check(chmod(kSocketPath, 0660), "set WireGuard socket permissions");
     Check(listen(listener.get(), 8), "listen on WireGuard socket");
+    // Setup needed root's ownership change on the socket. Requests are
+    // handled with less.
+    DropPrivileges();
     while (!updates::interrupted) {
       leases.Expire();
       leases.Sample();
@@ -902,15 +1046,26 @@ int Serve(const fs::path& state, const fs::path& published, const std::map<std::
     }
     (void)unlink(kSocketPath);
     leases.Checkpoint();
+    // An orderly stop is the operator's doing. Earlier failures are history.
+    fs::remove(state / "last-failure");
     return 0;
-  } catch (const UnsupportedKernel&) {
+  } catch (const UnsupportedKernel& error) {
+    RecordFailure(state, error.what());
     AtomicFile(state / "kernel-available", "false");
     AtomicFile(published / "wireguard.json",
                "{\"enabled\":true,\"available\":false,\"kernelAvailable\":false,\"observedAtMs\":" +
                    std::to_string(NowMs()) + ",\"bucketMs\":300000,\"historyBuckets\":864,\"buckets\":[]}",
                0644, false);
     throw;
+  } catch (const std::exception& error) {
+    if (!updates::interrupted) RecordFailure(state, error.what());
+    throw;
   }
+}
+
+std::string LastFailure(const fs::path& state) {
+  const auto [at, reason] = ReadFailure(state);
+  return at ? reason : std::string();
 }
 
 void PublishDashboard(const fs::path& state, const fs::path& published, bool enabled) {
