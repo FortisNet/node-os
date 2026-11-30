@@ -112,6 +112,7 @@ struct HostFacts {
   std::string did, machine_id;
   // Services from the running node, empty while no report is available.
   std::vector<NodeService> services;
+  bool wireguard_ready = false;
 };
 
 /** A date as the pages show it: "25 November 2026, 04:40 UTC". */

@@ -6,7 +6,8 @@
 crun	Starts the node, the page server and the certificate and download helpers, each in its own container. There is no container daemon
 
 # Firewall
-nftables	The firewall: from outside, only ports 22, 80 and 443 are reachable
+nftables	The firewall for public ports and the optional WireGuard HTTPS tunnel
+wireguard-tools-wg	Configures the Linux WireGuard interface and reads peer counters for the optional tunnel
 nftables-openrc	Loads the firewall rules at boot
 libnftnl	Required by nftables
 libmnl	Required by nftables

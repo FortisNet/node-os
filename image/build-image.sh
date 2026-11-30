@@ -152,7 +152,8 @@ docker run --rm --privileged \
     # them needs their install scripts, and nothing from the image is run.
     held=$(sed -n "s/^P://p" /mnt/root/lib/apk/db/installed | grep -E "^(linux-|limine-|mkinitfs$)" | tr "\n" " ")
     $root upgrade --ignore $held >/dev/null
-    $root add crun nftables openssh-server >/dev/null
+    # Node OS owns the interface. Block the automatic Alpine ifupdown hook.
+    $root add crun nftables openssh-server wireguard-tools-wg "!ifupdown-ng-wireguard" >/dev/null
     $root del $(sed -n "s/^\([a-z0-9+._-]*\).*/\1/p" /image/packages.remove | grep -v "^+" | grep -v "^$") >/dev/null
     [ "$(cat /mnt/root/etc/apk/arch)" = "$ARCHITECTURE" ] || { echo "Base image is not $ARCHITECTURE" >&2; exit 1; }
     # Reasons: the base, what the host adds, and what differs on this
@@ -203,7 +204,7 @@ docker run --rm --privileged \
       "$ORCHESTRATOR_VERSION" "$ORCHESTRATOR_SHA256" "$KEYD_SHA256" "$NODE_VERSION" "$NODE_SHA256" \
       "${NODE_SOURCE_COMMIT:-unknown}" "$KEY_SHA256" > /mnt/root/etc/fortis-image
     chmod 644 /mnt/root/etc/fortis-image
-    for path in /usr/bin/crun /usr/sbin/nft /usr/sbin/sshd /usr/libexec/fortis/native-controller \
+    for path in /usr/bin/crun /usr/bin/wg /usr/sbin/nft /usr/sbin/sshd /usr/libexec/fortis/native-controller \
       /usr/libexec/fortis/fortis-keyd /usr/sbin/fortis \
       /usr/share/fortis/node-release/fortis-node /etc/runlevels/default/fortis-native /etc/runlevels/boot/nftables; do
       [ -e "/mnt/root$path" ] || [ -L "/mnt/root$path" ] || { echo "Missing $path in image" >&2; exit 1; }

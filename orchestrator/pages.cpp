@@ -223,9 +223,11 @@ std::string NodeServices(const HostFacts& facts) {
   std::string items;
   for (const auto& service : facts.services) {
     if (service.enabled) ++on;
-    const char* dot = !service.enabled ? "off" : serving ? "ok" : "idle";
+    const bool answering = service.id == "wireguard" ? facts.wireguard_ready : serving;
+    const char* dot = !service.enabled ? "off" : answering ? "ok" : "idle";
     // Current nodes serve service information pages even when a service is off.
-    const bool linked = serving && !service.link.empty() && (service.enabled || !service.id.empty());
+    const bool linked =
+        service.id == "wireguard" || (serving && !service.link.empty() && (service.enabled || !service.id.empty()));
     const std::string open =
         linked ? "<a class=\"service\" href=\"" + Escape(service.link) + "\">" : std::string("<div class=\"service\">");
     items += std::string("<li class=\"") + (service.enabled ? "on" : "off") + "\">" + open + "<span class=\"dot " +

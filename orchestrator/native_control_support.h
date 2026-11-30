@@ -171,7 +171,7 @@ struct CommandResult {
  * something fresh; if it throws, the command is killed like on a timeout.
  */
 inline CommandResult Command(std::vector<std::string> command, unsigned timeout = 30, size_t output_limit = 1024 * 1024,
-                             const std::function<void()>& while_waiting = {}) {
+                             const std::function<void()>& while_waiting = {}, bool capture_stderr = false) {
   Require(!command.empty(), "empty command");
   Require(command.size() <= 128, "command argument count exceeded");
   std::vector<char*> argv;
@@ -191,7 +191,7 @@ inline CommandResult Command(std::vector<std::string> command, unsigned timeout 
     (void)dup2(output.get(), STDOUT_FILENO);
     const int null = ::open("/dev/null", O_RDWR);
     if (null >= 0) {
-      (void)dup2(null, STDERR_FILENO);
+      (void)dup2(capture_stderr ? output.get() : null, STDERR_FILENO);
       (void)dup2(null, STDIN_FILENO);
     }
     ::execvp(argv.front(), argv.data());

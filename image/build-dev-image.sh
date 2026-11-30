@@ -51,6 +51,7 @@ docker run --rm --platform "$platform" -v "$root:/input:ro" -v "$out:/output" fo
 # The published image, with them on top.
 docker pull -q --platform "$platform" "$base" >/dev/null
 cp "$root/image/files/fortis" "$out/fortis"
+cp "$root/image/files/nftables.nft" "$out/nftables.nft"
 digest() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1
 }
@@ -59,6 +60,8 @@ printf 'image=fortis-node-os\narchitecture=%s\ncommit=%s\nmodified=%s\nbuilt=%s\
   "$(digest "$out/native-controller")" "$(digest "$out/fortis-keyd")" > "$out/build-info"
 cat > "$out/Dockerfile" <<EOF
 FROM $base
+RUN apk add --no-cache wireguard-tools-wg=1.0.20260223-r0 '!ifupdown-ng-wireguard'
+COPY --chmod=644 nftables.nft /etc/nftables.nft
 COPY --chmod=755 native-controller /usr/libexec/fortis/native-controller
 COPY --chmod=755 fortis-keyd /usr/libexec/fortis/fortis-keyd
 COPY --chmod=755 fortis /usr/sbin/fortis

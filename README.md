@@ -44,8 +44,9 @@ everything around it.
 Inside each: stock [Alpine Linux](https://alpinelinux.org) with the packages
 a node host does not need taken out, the **orchestrator** (one small C++
 program), one signed **node release**, and the public key future releases
-must be signed with. The disk image adds a firewall that leaves only ports
-22, 80 and 443 reachable. [image/README.md](image/README.md) lists every
+must be signed with. The disk image firewall opens ports 22, 80 and 443 by
+default. The optional [WireGuard pilot](docs/wireguard.md) opens one
+configured UDP port. [image/README.md](image/README.md) lists every
 package and file, with the reason it is there.
 
 ## Quick start
@@ -359,6 +360,7 @@ After `ssh alpine@ADDRESS`, as `doas fortis COMMAND` (in a container:
 | `fortis` | The console, above |
 | `fortis status` | The full health report and the running release, as JSON |
 | `fortis firewall [IP [BEFORE]]` | Show administrator-only source statistics and request history. The public page at `/firewall` uses rotating source hashes. [Firewall guide](docs/firewall.md) |
+| `fortis wireguard on\|off\|status\|counters\|peers` | Manage the optional WireGuard service, inspect its peers and view its traffic history. The interactive console has a WireGuard tab. [WireGuard commands and dashboard](docs/wireguard.md#administrator-commands) |
 | `fortis releases` | The releases the store offers, and which this host can run |
 | `fortis fetch VERSION` | Download and verify a release, without installing it |
 | `fortis update VERSION` | Install a downloaded release; `fortis update FOLDER` installs a release folder |
@@ -466,6 +468,7 @@ of the image pin.
 | [docs/first-boot.md](docs/first-boot.md) | From a new machine to a running node, step by step, and the settings you can give at creation |
 | [docs/images.md](docs/images.md) | The three images, how a disk image differs from a container image, and why Docker cannot boot a disk |
 | [docs/operating.md](docs/operating.md) | Host access, service controls, logs, identity, and status reports |
+| [docs/wireguard.md](docs/wireguard.md) | Operate the WireGuard service and dashboard, manage or delegate peer changes, debug connectivity, and test in Docker |
 | [docs/releases.md](docs/releases.md) | Publishing node releases, how hosts fetch them, automatic updates and their settings, and which releases a host can run |
 | [docs/automatic-rollback.md](docs/automatic-rollback.md) | Crash-loop recovery, preserving writes, and a local signed-update Docker walkthrough |
 | [docs/maintenance-cache.md](docs/maintenance-cache.md) | HTTPS handover and rollback, cache eligibility, memory and connection budgets, diagnostics, and a Docker test |
