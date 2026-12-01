@@ -61,13 +61,30 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Version \`$version\`, channel \`$channel\`, images: $images" >> "$GITHUB_STEP_SUMMARY"
 
+  # The gate runs in a toolchain image that the "Gate image" workflow
+  # publishes. A run pulls it from ghcr.io; it installs nothing from Ubuntu's
+  # servers unless that image is missing. Steps that use the network have
+  # their own time limit, so one that stalls fails in minutes, not at the end
+  # of the job's hour.
   verify:
     name: Verify
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read        # pull the gate's toolchain image
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sign in to ghcr.io for the gate's image
+        # Without it the image is built here instead, as a fork's pull request does.
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
       - name: Build with two compilers, run every test, analyse and lint
+        timeout-minutes: 40
         run: make verify
       - name: Keep the report and logs
         if: always()
@@ -84,6 +101,9 @@ jobs:
     needs: [plan, verify]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read        # pull the gate's toolchain image
     strategy:
       fail-fast: false
       matrix:
@@ -97,9 +117,17 @@ jobs:
       ARCHITECTURE: ${{ matrix.architecture }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sign in to ghcr.io for the gate's image
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
       # A release is built only from files with a passing report in the same
       # checkout, so the gate runs here too, on this processor architecture.
       - name: Verify on this architecture
+        timeout-minutes: 40
         run: make verify
       - name: Hardened static release
         run: ./build-release.sh "$VERSION" "$ARCHITECTURE"
@@ -138,9 +166,11 @@ jobs:
             tar -C "dist/$VERSION" -xzf "$PACKED/fortis-node-os-orchestrator-$architecture-$VERSION.tar.gz"
           done
       - name: Fetch the pinned, signed node release
+        timeout-minutes: 10
         run: ./image/fetch-node-release.sh
       - name: Build the disk image and both container images
         id: build
+        timeout-minutes: 30
         run: |
           ./image/build-image.sh dist/node-release image/release-public.pem "dist/$VERSION"
           echo "commit=$(git rev-parse HEAD | cut -c1-12)" >> "$GITHUB_OUTPUT"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The gate: `make verify`.
 
-It builds a small toolchain image (tools/Dockerfile.verify), mounts this
+It takes a small toolchain image (tools/Dockerfile.verify), mounts this
 repository into it with the network switched off, and runs:
 
   clang      build with Clang and libc++, then every test
@@ -18,6 +18,13 @@ of every input file, and whether any of them changed while the gate ran. A
 release of the orchestrator is built only from a tree whose report is
 complete, passing and still matches (see `--check-inputs`).
 
+The toolchain image is named after the hash of its recipe. One that is
+already on this machine is used as it is. Otherwise the published copy is
+pulled from ghcr.io (the "Gate image" workflow builds it whenever the recipe
+changes), and only when there is none, or it cannot be had, is the image
+built here, which downloads Ubuntu packages. FORTIS_VERIFY_BUILD_IMAGE=1
+always builds it here.
+
   verify.py                 run every stage
   verify.py --stage NAME    run one stage; the report is then not complete
   verify.py --check-inputs  exit 0 only if the report passes and matches
@@ -29,6 +36,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shlex
 import subprocess
 import sys
@@ -41,6 +49,13 @@ STAGES = ('clang', 'gcc', 'sanitizers', 'analyzer', 'lint', 'cppcheck', 'python'
 # Tries to build the gate's own image, and the wait between them.
 GATE_IMAGE_BUILDS = 3
 GATE_IMAGE_WAIT_SECONDS = 60
+# Where the "Gate image" workflow publishes that image, one tag for each
+# recipe and processor architecture.
+GATE_IMAGE_PUBLISHED = 'ghcr.io/fortisnet/node-os-verify'
+# A download that has stalled is given up after this long, not waited for:
+# a mirror that stops answering once held a run for its whole hour.
+GATE_IMAGE_PULL_SECONDS = 300
+GATE_IMAGE_BUILD_SECONDS = 900
 SKIPPED = {'.git', 'build', 'build-verify', 'build-release', 'dist', '__pycache__', '.DS_Store'}
 COMPILERS = {'clang': ('clang-18', 'clang++-18', ' -stdlib=libc++'), 'gcc': ('gcc-13', 'g++-13', ''),
              # With the GNU standard library: the fuzzing runtime Ubuntu ships is built for it.
@@ -187,11 +202,35 @@ def inside(selected):
     return 0 if report['inputs_unchanged'] and not any(s['returncode'] for s in report['stages'].values()) else 1
 
 
+def gate_image_names(recipe):
+    """The image's name on this machine, and the name it is published under."""
+    version = hashlib.sha256(recipe.read_bytes()).hexdigest()[:12]
+    architecture = {'arm64': 'aarch64', 'amd64': 'x86_64'}.get(platform.machine().lower(), platform.machine().lower())
+    return f'fortis-node-os-verify:{version}', f'{GATE_IMAGE_PUBLISHED}:{version}-{architecture}'
+
+
+def finished(command, seconds, **options):
+    """Whether the command ended with success within the time it was given."""
+    try:
+        return subprocess.run(command, timeout=seconds, **options).returncode == 0
+    except subprocess.TimeoutExpired:
+        print(f'verify: gave up on `{" ".join(command[:2])}` after {seconds} seconds', flush=True)
+        return False
+
+
+def pull_gate_image(tag, published):
+    """Take the published image instead of building one. False if it cannot be had."""
+    if not finished(['docker', 'pull', published], GATE_IMAGE_PULL_SECONDS):
+        print('verify: no published gate image for this recipe; building it here', flush=True)
+        return False
+    return finished(['docker', 'tag', published, tag], 60)
+
+
 def build_gate_image(recipe, tag):
     # The build downloads Ubuntu packages. A mirror that does not answer fails
     # the whole step and leaves nothing cached, so a later try starts clean.
     for attempt in range(1, GATE_IMAGE_BUILDS + 1):
-        if subprocess.run(['docker', 'build', '-t', tag, '-'], input=recipe.read_bytes()).returncode == 0:
+        if finished(['docker', 'build', '-t', tag, '-'], GATE_IMAGE_BUILD_SECONDS, input=recipe.read_bytes()):
             return
         if attempt < GATE_IMAGE_BUILDS:
             print(f'verify: the gate image did not build (try {attempt} of {GATE_IMAGE_BUILDS}); '
@@ -202,9 +241,10 @@ def build_gate_image(recipe, tag):
 
 def outside(arguments):
     recipe = HERE / 'tools/Dockerfile.verify'
-    tag = 'fortis-node-os-verify:' + hashlib.sha256(recipe.read_bytes()).hexdigest()[:12]
+    tag, published = gate_image_names(recipe)
     if subprocess.run(['docker', 'image', 'inspect', tag], capture_output=True).returncode:
-        build_gate_image(recipe, tag)
+        if os.environ.get('FORTIS_VERIFY_BUILD_IMAGE') == '1' or not pull_gate_image(tag, published):
+            build_gate_image(recipe, tag)
     # The archive is fetched here: the gate's container needs no network.
     subprocess.run([str(HERE / 'tools/fetch-mbedtls.sh')], check=True)
     command = ['docker', 'run', '--rm', '--init', '--network', 'none', '-v', f'{HERE}:/work', '-w', '/work',
