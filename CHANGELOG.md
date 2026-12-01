@@ -58,6 +58,14 @@ their own history in the node repository.
 
 ### Changed
 
+- The image build no longer pins the version of every Alpine package. The
+  lock files `image/packages.*.lock` and the setting
+  `FORTIS_UPDATE_PACKAGE_LOCK` are gone. A build installs Alpine's current
+  packages, and an image's SBOM lists the exact versions it holds. Before,
+  every Alpine update stopped the image build until the lock was refreshed
+  by hand. [docs/next-steps.md](docs/next-steps.md) describes what replaces
+  it.
+
 - On a host that updates itself, the health check "Releases" no longer
   reports the host as waiting when the store has not answered: an
   unreachable store is said, but does not make a host unhealthy. Without

@@ -36,8 +36,8 @@ flowchart LR
    each built on a runner of that family. The gate runs again there first: a
    release is only built from files with a passing report.
 3. **Images.** The disk image and the two container images, from those
-   releases, the pinned node release and the pinned Alpine packages
-   (`image/packages.*.lock`). Then a list of the software in each (an SBOM,
+   releases, the pinned node release and Alpine's current packages. Then a
+   list of the software in each, with exact versions (an SBOM,
    in SPDX format) and a report of known vulnerabilities in it.
 4. **Test.** Each container image is started on a runner of its own
    processor family, beside a stand-in certificate authority, and must reach
@@ -197,9 +197,8 @@ on its own day, not by a commit.
 [scan.yml](../.github/workflows/scan.yml) therefore scans the published
 `edge` and `latest` images every week. It fails when a package has a high or
 critical vulnerability that Alpine has already fixed. The answer is to
-update the package lock (`FORTIS_UPDATE_PACKAGE_LOCK=1`, see
-[development.md](development.md#building-the-images)) and publish new
-images. Findings are listed under **Security**, **Code scanning**, together
+build and publish new images: a build installs Alpine's current packages,
+so the fix is in them. Findings are listed under **Security**, **Code scanning**, together
 with those of [CodeQL](../.github/workflows/codeql.yml) and the
 [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/FortisNet/node-os).
 

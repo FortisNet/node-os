@@ -198,10 +198,10 @@ matters, and what to do.
     in the gate. The license notices in
     [third_party/native-runtime/](../third_party/native-runtime) are the
     same kind of copy.
-  - **The images' Alpine packages** are pinned in
-    `image/packages.x86_64.lock` and `image/packages.aarch64.lock`. When
-    Alpine publishes an update, the image build stops until someone reviews
-    it ([Building the images](#building-the-images)).
+  - **The images' Alpine packages are not pinned.** Which packages are in
+    an image, and why, is fixed by `image/packages.why` and
+    `image/packages.remove`; their versions are Alpine's newest at the time
+    of the build ([Building the images](#building-the-images)).
   - **The build's flags stamp** rebuilds every object when `CC`, `CXX`,
     `CXXFLAGS`, `DEPENDENCY_CFLAGS` or `ORCHESTRATOR_VERSION` change, and
     for nothing else. Changing `CPPFLAGS`, or another variable in the
@@ -282,12 +282,12 @@ shared library, no writable and executable segment.
 ```
 
 `NODE_RELEASE` is a signed release of the FortisNet node holding `x86_64/`
-and `aarch64/`. The exact version of every Alpine package is pinned in
-`image/packages.x86_64.lock` and `image/packages.aarch64.lock`; when Alpine
-publishes an update the build stops and shows the difference. (The build
-installs Alpine's newest packages over the base image, except the kernel
-and the bootloader, whose replacement needs scripts the build does not run.) Review it,
-rebuild with `FORTIS_UPDATE_PACKAGE_LOCK=1` and commit the two files. See [image/README.md](../image/README.md) for the arguments
+and `aarch64/`. The build installs Alpine's newest packages over the base image, except the
+kernel and the bootloader, whose replacement needs scripts the build does not
+run. Package versions are not pinned in this repository, so two builds of one
+commit can differ when Alpine has published an update in between. The exact
+versions in an image are in its SBOM. [next-steps.md](next-steps.md) explains
+the choice and what replaces it. See [image/README.md](../image/README.md) for the arguments
 and [images.md](images.md) for what comes out.
 
 ### Seeing the pages while you change them

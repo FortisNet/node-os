@@ -215,9 +215,10 @@ flowchart TD
 3. **The orchestrator is compiled** on GitHub's own machines, separately on
    an Intel/AMD machine and on an ARM machine. The build checks that every
    source file was compiled with the hardening options.
-4. **The images are assembled.** The exact version of every Alpine package
-   is written down in the repository
-   (for example, [image/packages.x86_64.lock](image/packages.x86_64.lock)).
+4. **The images are assembled.** The Alpine packages are the newest at the
+   time of the build; the exact version of each is listed in the image's
+   SBOM, not pinned in the repository
+   ([why, and what comes next](docs/next-steps.md)).
    The node release that goes inside
    is named by its hash in [image/node-release.conf](image/node-release.conf)
    and its signature is checked before it is used.

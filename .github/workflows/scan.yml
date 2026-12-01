@@ -3,7 +3,7 @@
 # A vulnerability is published on its own day, not by a commit, so this runs
 # every week against what is on ghcr.io. It fails when a package in an image
 # has a high or critical vulnerability that Alpine has already fixed: that is
-# the signal to update image/packages.*.lock and publish new images.
+# the signal to build and publish new images, which take Alpine's fix.
 # Everything found, fixed or not, is listed under Security, Code scanning.
 name: Scan images
 on:
