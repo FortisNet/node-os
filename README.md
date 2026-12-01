@@ -389,7 +389,7 @@ After `ssh alpine@ADDRESS`, as `doas fortis COMMAND` (in a container:
 | `fortis console snapshot` | Every console screen once, as plain text |
 | `fortis help` | The list of commands |
 
-The current node enables all eight services by default. Use
+The current node enables all nine services by default. Use
 `fortis service on ai` to turn AI back on, or `fortis help` to see all
 service IDs. The node reports its service state through `/node-services.json`.
 Node OS publishes that state in `/node.json`, on the first page, and on

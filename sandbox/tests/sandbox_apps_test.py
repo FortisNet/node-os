@@ -147,13 +147,13 @@ def main():
             time.sleep(.2)
 
         # ---- The user rents two sandboxes. The grant token stands in for a payment.
-        assert request('POST', '/sandbox', b'{"owner":"alice","seconds":600}', kind='application/json')[0] == 401
-        assert request('POST', '/sandbox', b'{"owner":"alice","seconds":600}', 'wrong-token-of-enough-length',
+        assert request('POST', '/api/v1/sandbox/sandboxes', b'{"owner":"alice","seconds":600}', kind='application/json')[0] == 401
+        assert request('POST', '/api/v1/sandbox/sandboxes', b'{"owner":"alice","seconds":600}', 'wrong-token-of-enough-length',
                        'application/json')[0] == 401
-        assert request('POST', '/sandbox', b'{"owner":"alice","seconds":5}', GRANT, 'application/json')[0] == 400
+        assert request('POST', '/api/v1/sandbox/sandboxes', b'{"owner":"alice","seconds":5}', GRANT, 'application/json')[0] == 400
         boxes = []
         for _ in range(2):
-            status, box, _ = request('POST', '/sandbox', b'{"owner":"alice","seconds":600}', GRANT, 'application/json')
+            status, box, _ = request('POST', '/api/v1/sandbox/sandboxes', b'{"owner":"alice","seconds":600}', GRANT, 'application/json')
             assert status == 201 and box['owner'] == 'alice' and len(box['ownerToken']) == 64, (status, box)
             assert box['url'] == '/sandbox/' + box['sandbox']
             boxes.append(box)
@@ -164,8 +164,8 @@ def main():
 
         # ---- The user uploads Python applications.
         def upload(box, app, program, settings='', token=None):
-            return request('PUT', f"{box['url']}/{app}{settings}", program, token or box['ownerToken'],
-                           'application/octet-stream')
+            return request('PUT', f"/api/v1/sandbox/sandboxes/{box['sandbox']}/applications/{app}{settings}", program,
+                           token or box['ownerToken'], 'application/octet-stream')
 
         def ready(url, token=None):
             end = time.monotonic() + 60
@@ -236,6 +236,7 @@ def main():
         assert 'ownerToken' not in json.dumps(page) and first['ownerToken'] not in json.dumps(page)
         assert request('GET', offered['calc']['url'] + 'sum?a=20&b=22')[1]['sum'] == 42
         assert request('GET', '/sandbox/s-0000000000000000000a')[0] == 404
+        assert request('GET', '/api/v1/sandbox/sandboxes/' + first['sandbox'])[1] == page
         checks.append('sandbox-page-lists-applications')
 
         # ---- The owner replaces a program; the address stays, the old job ends.
@@ -252,12 +253,70 @@ def main():
         checks.append('program-replaced-in-place')
 
         # ---- The owner removes an application.
-        assert request('DELETE', first['url'] + '/notes', token=second['ownerToken'])[0] == 401
-        assert request('DELETE', first['url'] + '/notes', token=first['ownerToken'])[1] == {'removed': True}
+        managed = f"/api/v1/sandbox/sandboxes/{first['sandbox']}/applications/notes"
+        assert request('DELETE', managed, token=second['ownerToken'])[0] == 401
+        assert request('DELETE', managed, token=first['ownerToken'])[1] == {'removed': True}
         assert request('GET', notes, token=first['ownerToken'])[0] == 404
         assert [app['id'] for app in request('GET', first['url'])[1]['applications']] == ['calc']
         assert json.loads(subprocess.check_output([manager, str(policy), 'summary']))['used']['jobs'] == 2
         checks.append('application-removed')
+
+        # ---- The sandboxes are one of the node's services: listed, with operations, and with
+        # ---- statistics of their traffic on the service's page.
+        services = {entry['id']: entry for entry in request('GET', '/node-services.json')[1]['services']}
+        assert services['sandbox']['enabled'] and services['sandbox']['page'] == '/sandbox'
+        index = request('GET', '/api/v1/sandbox')[1]
+        operations = {(operation['method'], operation['path']) for operation in index['operations']}
+        assert index['enabled'] and ('POST', '/api/v1/sandbox/sandboxes') in operations, index
+        assert ('PUT', '/api/v1/sandbox/sandboxes/{sandbox}/applications/{app}') in operations
+        status, body, response = request('GET', '/sandbox')
+        assert status == 200 and b'data-service-traffic="sandbox"' in body and b'rents a sandbox' in body
+        traffic = request('GET', '/api/v1/sandbox/traffic?minutes=15')[1]
+        assert traffic['retentionHours'] == 72 and traffic['bucketMinutes'] == 5
+        routes = {(route['method'], route['path']): route['id'] for route in traffic['routes']}
+
+        def answered(method, path):
+            one = request('GET', f'/api/v1/sandbox/traffic?minutes=15&route={routes[method, path]}')[1]
+            return sum(bucket['ok'] + bucket['error'] + bucket['other'] for bucket in one['buckets'])
+        calls, created = answered('GET', '/sandbox/{sandbox}/{app}/*'), answered('POST', '/api/v1/sandbox/sandboxes')
+        assert calls >= 10 and created >= 5, (calls, created, traffic['buckets'][-1])
+        assert answered('PUT', '/api/v1/sandbox/sandboxes/{sandbox}/applications/{app}') >= 6
+        # The host's own report, passed on by the node, is absent here: nothing publishes one in this test.
+        assert request('GET', '/sandbox.json')[0] == 503
+        checks.append('service-directory-and-traffic-statistics')
+
+        # ---- The operator switches the service off from the command line: its routes are gone.
+        server.terminate(); server.wait(20)
+        server = subprocess.Popen([node, '--disable-service', 'sandbox', str(PORT)],
+                                  env={k: v for k, v in environment.items() if k != 'FORTIS_NATIVE_SANDBOX_CANARY'},
+                                  user=10001, group=10001, extra_groups=[], stdout=log, stderr=log)
+        end = time.monotonic() + 30
+        while True:
+            try:
+                if request('GET', '/node-services.json')[0] == 200: break
+            except OSError:
+                pass
+            assert server.poll() is None and time.monotonic() < end
+            time.sleep(.2)
+        services = {entry['id']: entry for entry in request('GET', '/node-services.json')[1]['services']}
+        assert services['sandbox']['enabled'] is False
+        assert request('GET', base + '/sum?a=2&b=40')[0] == 404 and request('GET', first['url'])[0] == 404
+        assert request('POST', '/api/v1/sandbox/sandboxes', b'{"owner":"alice","seconds":600}', GRANT, 'application/json')[0] == 404
+        assert request('GET', '/sandbox')[0] == 200  # The page stays, and says the service is off.
+        # On again, as the default is: the sandboxes and their applications are still there.
+        server.terminate(); server.wait(20)
+        server = subprocess.Popen([node, str(PORT)], env={k: v for k, v in environment.items() if k != 'FORTIS_NATIVE_SANDBOX_CANARY'},
+                                  user=10001, group=10001, extra_groups=[], stdout=log, stderr=log)
+        end = time.monotonic() + 30
+        while True:
+            try:
+                if request('GET', base + '/sum?a=2&b=40')[0] == 200: break
+            except OSError:
+                pass
+            assert server.poll() is None and time.monotonic() < end
+            time.sleep(.2)
+        assert request('GET', base + '/sum?a=2&b=40')[1] == {'sum': 42, 'version': 2}
+        checks.append('service-switched-off-and-on-from-the-command-line')
     finally:
         server.terminate(); server.wait(20)
         broker.terminate(); broker.wait(30)

@@ -38,7 +38,7 @@ fortis cache purge                 Clear the cached public response
 fortis cache stats                 Read current cache counters and bytes
 fortis cache connections [COUNT]   Read or save the HTTPS maintenance ceiling (default 10240)
 fortis service on|off ID   Persist a service setting and restart a running node if needed
-                           IDs: prices news ai networks wallet cross-chain stocks dash-payments wireguard
+                           IDs: prices news ai networks wallet cross-chain stocks dash-payments sandbox wireguard
 fortis env list             List node environment names, without values
 fortis env get NAME         Print one effective value, including a secret if requested
 fortis env set NAME         Read one value from stdin, save it, and restart a running node
