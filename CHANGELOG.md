@@ -23,6 +23,12 @@ their own history in the node repository.
   limit, remove a finished job, and report its features and limits. A
   job's record says why it ended (`reason`). Version 1 requests and older
   nodes work as before.
+- A sandbox job can answer HTTP requests without having a network
+  (`httpEndpoint`): it listens on a Unix socket in a directory that only the
+  node can enter. Program files are kept under their hash
+  (`programStoreMiB`), so an application is started again without another
+  upload. The broker's `features` lists the approved images and the
+  processor architecture.
 - `fortis sandbox` inspects and manages jobs, and the host's page
   `/sandbox` shows limits and totals. **The sandbox is not in the images
   yet.**

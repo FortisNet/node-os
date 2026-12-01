@@ -18,5 +18,7 @@
   "maxBundleMiB": 64,
   "maxWorkMiB": 1024,
   "diskBudgetMiB": 8192,
-  "retainJobs": 64
+  "retainJobs": 64,
+  "endpointRoot": "/run/fortis-sandbox/apps",
+  "programStoreMiB": 1024
 }

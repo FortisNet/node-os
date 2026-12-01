@@ -29,13 +29,17 @@ def main():
             pass
     (cg / 'cgroup.subtree_control').write_text('+cpu +memory +pids')
     root = Path('/opt/fortis-sandboxes/images/fixture/rootfs')
-    for directory in ('', 'bin', 'proc', 'tmp', 'dev', 'work'):
+    for directory in ('', 'bin', 'proc', 'tmp', 'dev', 'work', 'run/app'):
         (root / directory).mkdir(parents=True, exist_ok=True)
     # The mount targets of a job's bundle and work disk are part of an approved image.
     (root / 'bundle').write_bytes(b'')
     (root / 'bundle').chmod(0o444)
     spool = Path('/var/lib/fortis-sandbox-spool')
     spool.mkdir(mode=0o700)
+    # Where jobs with an HTTP endpoint get their socket: root's, and open to the node's group only.
+    endpoints = Path('/run/fortis-sandbox/apps')
+    endpoints.mkdir(parents=True, mode=0o750)
+    os.chown(endpoints, 0, 10001)
     shutil.copyfile('/bin/busybox', root / 'bin/busybox')
     shutil.copyfile('/sandbox-payload', root / 'bin/probe')
     for name in ('busybox', 'probe'):
@@ -49,7 +53,7 @@ def main():
                 'runtimeSha256': hashlib.sha256(Path(runtime).read_bytes()).hexdigest(),
                 'maxJobs': 2, 'cpuBudgetMillicores': 2000, 'memoryBudgetMiB': 1024,
                 'spoolRoot': str(spool), 'maxBundleMiB': 1, 'maxWorkMiB': 32, 'diskBudgetMiB': 40,
-                'maxOutputBytes': 16 * 1024 * 1024}
+                'maxOutputBytes': 16 * 1024 * 1024, 'endpointRoot': str(endpoints), 'programStoreMiB': 1}
     for registry in ('/etc/subuid', '/etc/subgid'):
         Path(registry).write_text('fortis-sandbox:1048576:131072\n')
     policy = Path('/root/sandbox-policy.json')
@@ -175,7 +179,9 @@ def main():
         assert output('bundle-direct').splitlines()[::2] == ['bundle-ran', 'bundle-read-only'], output('bundle-direct')
         # A file that is not what the request names is never run, and neither is a missing one.
         (spool / 'bundle-forged').write_bytes(script + b'echo forged\n')
-        forged = finish(launch('bundle-forged', '', args=['/bundle'], schemaVersion=2, bundleSha256=digest, bundleMiB=1),
+        # (A hash the store already holds would be served from the store, whatever is in the spool.)
+        unseen = hashlib.sha256(script + b'# another program\n').hexdigest()
+        forged = finish(launch('bundle-forged', '', args=['/bundle'], schemaVersion=2, bundleSha256=unseen, bundleMiB=1),
                         'bundle-forged', 'failed', 2)
         assert forged['reason'] == 'bundle_mismatch' and not (jobs / 'bundle-forged/output.log').exists()
         (spool / 'bundle-link').symlink_to('/host-secret')
@@ -184,9 +190,50 @@ def main():
                         'bundle-link', 'failed', 2)
         assert linked['reason'] == 'bundle_missing'
         (spool / 'bundle-link').unlink()
-        missing = finish(launch('bundle-absent', '', args=['/bundle'], schemaVersion=2, bundleSha256=digest, bundleMiB=1),
+        missing = finish(launch('bundle-absent', '', args=['/bundle'], schemaVersion=2, bundleSha256=unseen, bundleMiB=1),
                          'bundle-absent', 'failed', 2)
         assert missing['reason'] == 'bundle_missing'
+        # A program that was brought once is kept under its hash: a later job names the hash and brings nothing.
+        programs = jobs.parent / 'programs'
+        assert [p.name for p in programs.iterdir()] == [digest] and (programs / digest).stat().st_nlink == 1
+        finish(launch('bundle-stored', '', args=['/bundle'], schemaVersion=2, bundleSha256=digest, bundleMiB=1),
+               'bundle-stored', 'succeeded', 0)
+        assert 'bundle-ran' in output('bundle-stored')
+        # The store is bounded: the file not used for longest goes when a new one needs its room.
+        padded = [script + b'#' * 600_000 + bytes([65 + i]) + b'\n' for i in range(2)]
+        for i, program in enumerate(padded):
+            (spool / f'bundle-large-{i}').write_bytes(program)
+            finish(launch(f'bundle-large-{i}', '', args=['/bundle'], schemaVersion=2,
+                          bundleSha256=hashlib.sha256(program).hexdigest(), bundleMiB=1), f'bundle-large-{i}', 'succeeded', 0)
+        kept = {p.name for p in programs.iterdir()}
+        assert hashlib.sha256(padded[1]).hexdigest() in kept and hashlib.sha256(padded[0]).hexdigest() not in kept, kept
+        assert sum(p.stat().st_size for p in programs.iterdir()) <= 1024 * 1024
+        checks += ['program-store-by-hash', 'program-store-bounded']
+        # An application that answers HTTP on a Unix socket. The node's user reaches it; nobody else does.
+        client = ('import socket,sys\ns=socket.socket(socket.AF_UNIX);s.settimeout(5);s.connect(sys.argv[1])\n'
+                  's.sendall(b"GET /sum?a=2 HTTP/1.1\\r\\nHost: app\\r\\n\\r\\n")\nprint(s.recv(4096).decode().splitlines()[-1])')
+
+        def ask(uid):
+            return subprocess.run([sys.executable, '-c', client, str(endpoints / 'served/http.sock')], user=uid, group=uid,
+                                  extra_groups=[], capture_output=True, text=True, timeout=10)
+        served = launch('served', 'serve', schemaVersion=2, httpEndpoint=True, timeoutSeconds=30)
+        end = time.monotonic() + 10
+        while not (endpoints / 'served/http.sock').exists() and time.monotonic() < end:
+            time.sleep(.05)
+        assert record('served')['httpEndpoint'] and (endpoints / 'served/http.sock').is_socket(), output('served')
+        answered = ask(10001)
+        assert answered.stdout.strip() == 'pong 1 GET /sum?a=2 HTTP/1.1', answered
+        assert ask(10001).stdout.strip() == 'pong 2 GET /sum?a=2 HTTP/1.1'
+        assert 'PermissionError' in ask(10002).stderr
+        assert f'{endpoints}/served' in Path('/proc/mounts').read_text()
+        subprocess.run([binary, str(policy), 'stop', 'served'], check=True, capture_output=True)
+        finish(served, 'served', 'cancelled', 1)
+        assert not (endpoints / 'served').exists() and str(endpoints) not in Path('/proc/mounts').read_text()
+        assert 'serving' in output('served')
+        refused = launch('endpoint-v1', 'serve', httpEndpoint=True)
+        refused.communicate(timeout=10)
+        assert refused.returncode == 2 and not (jobs / 'endpoint-v1').exists()
+        checks += ['http-endpoint-socket', 'http-endpoint-only-for-node', 'http-endpoint-removed']
         refused = launch('disk-budget', 'inspect', schemaVersion=2, workMiB=32, outputLimitBytes=16 * 1024 * 1024)
         refused.communicate(timeout=10)
         assert refused.returncode == 2 and not (jobs / 'disk-budget').exists()

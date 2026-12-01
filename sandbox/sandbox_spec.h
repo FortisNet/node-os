@@ -41,6 +41,8 @@ struct Spec {
   OutputMode output_mode = OutputMode::kCapped;
   /// Output above this rate blocks the job's writes. Zero: no limit.
   uint64_t output_rate = 0;
+  /// The job may listen on the Unix socket /run/app/http.sock, which the authorized caller can connect to.
+  bool http_endpoint = false;
 };
 
 /** Operator ceilings. Accounting reserves each job's maximum, not observed use.
@@ -59,6 +61,8 @@ struct Limits {
   uint64_t work_mib = 0;
   /// Disk reserved by all unfinished jobs together: bundle, /work and output.
   uint64_t disk_mib = 0;
+  /// Whether a job may have an HTTP endpoint: the policy names a directory for the sockets.
+  bool endpoints = false;
 };
 
 /// The smallest /work, and the smallest and largest output rate limit.
@@ -84,6 +88,15 @@ struct Policy {
   std::string spool_root;
   /// Finished jobs kept for status and output; older ones are deleted when a job is admitted.
   uint64_t retain_jobs = 64;
+  /** Where each job with an HTTP endpoint gets a directory for its socket. Root
+   * owns it and only the authorized caller's group may enter it. Empty: endpoints are off.
+   */
+  std::string endpoint_root;
+  /** Program files are kept under their hash after the job that brought them,
+   * up to this many MiB, so a later job that names a stored hash needs no
+   * upload. Zero: a file is deleted when no job uses it any more.
+   */
+  uint64_t program_store_mib = 0;
   Limits limits;
 };
 
@@ -116,8 +129,10 @@ std::string OciConfig(const Spec& spec, std::string_view rootfs, std::string_vie
 /** The same, with the host files this job mounts: `bundle` (a regular file,
  * read-only at /bundle) and `work` (a directory, read-write at /work). An
  * empty path leaves that mount out. Both must be absolute, host-created paths.
+ * `endpoint`, a directory the job's user owns, is mounted read-write at
+ * /run/app for a job with an HTTP endpoint; nothing in it can be executed.
  */
 std::string OciConfig(const Spec& spec, std::string_view rootfs, std::string_view cgroup, uint32_t uid_base,
-                      std::string_view bundle, std::string_view work);
+                      std::string_view bundle, std::string_view work, std::string_view endpoint = {});
 
 }  // namespace fortis::host::sandbox
