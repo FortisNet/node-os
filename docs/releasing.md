@@ -10,6 +10,7 @@ FortisNet Node release from the separate node repository.
 | Event | Verify | Build and test | Published as |
 | --- | --- | --- | --- |
 | Pull request into `main` | Full Docker gate | Both architectures and image smoke tests | CI reports |
+| Pull request into `develop` | Full Docker gate | Both orchestrator builds, no images | CI reports |
 | Push to `main` | yes | yes | the rolling pre-release **edge**, replaced by every push |
 | Tag `vX.Y.Z` | yes | yes | release **vX.Y.Z** |
 
@@ -62,6 +63,14 @@ which stages succeeded, failed, were cancelled or were skipped. The
 check requires a signed node image pin and both image tests, so a skipped
 job cannot stand in for a test. CodeQL is reported separately under
 **Security → Code scanning**.
+
+A pull request into `develop` is checked less: **Node OS CI** requires
+**Plan**, **Verify** and both **Orchestrator** jobs, and the image jobs
+are skipped. The image build downloads from Alpine, GitHub and the
+scanner's servers, and a failure there says nothing about the change.
+The images are built and tested when `develop` goes into `main`. To
+build them for a branch before that, open **Actions → Build → Run
+workflow** and choose the branch.
 
 To reproduce verification locally from the root of the Node OS checkout,
 start Docker and run:

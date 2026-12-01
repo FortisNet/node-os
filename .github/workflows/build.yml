@@ -1,6 +1,8 @@
 # Verify, build, test and publish.
 #
-#   pull request      verify, build and test; nothing is published
+#   pull request      into main: verify, build and test, images included
+#                     elsewhere: verify and build the orchestrator, no images
+#                     nothing is published
 #   push to main      the same, then published as the rolling "edge" pre-release
 #   tag vX.Y.Z        the same, then published as release vX.Y.Z
 #
@@ -36,6 +38,7 @@ jobs:
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
         run: |
           short=$(git rev-parse HEAD | cut -c1-12)
           case "$REF" in
@@ -46,6 +49,11 @@ jobs:
           # Images need a node release to put inside. Until one is pinned in
           # image/node-release.conf, only the orchestrator is built.
           if [ -f image/node-release.conf ] && [ -f image/release-public.pem ]; then images=yes; else images=no; fi
+          # A pull request builds images only on its way into main. The image
+          # build downloads from Alpine, GitHub and the scanner's servers, and
+          # a failure there says nothing about a change on its way to develop.
+          # To build images for any branch, start this workflow by hand.
+          if [ "$EVENT" = pull_request ] && [ "$BASE" != main ]; then images=no; fi
           {
             echo "version=$version"
             echo "channel=$channel"
@@ -300,12 +308,22 @@ jobs:
       IMAGES_PLANNED: ${{ needs.plan.outputs.images }}
       IMAGE_BUILD_RESULT: ${{ needs.images.result }}
       IMAGE_TEST_RESULT: ${{ needs.test-images.result }}
+      BASE: ${{ github.base_ref }}
     steps:
-      - name: Require verification and both architecture builds and image tests
+      - name: Require verification and both architecture builds, and for main the image tests
         run: |
-          printf 'Plan: %s\nVerify: %s\nOrchestrators: %s\nImages planned: %s\nImage build: %s\nImage tests: %s\n' \
-            "$PLAN_RESULT" "$VERIFY_RESULT" "$ORCHESTRATOR_RESULT" "$IMAGES_PLANNED" \
+          printf 'Into: %s\nPlan: %s\nVerify: %s\nOrchestrators: %s\nImages planned: %s\nImage build: %s\nImage tests: %s\n' \
+            "$BASE" "$PLAN_RESULT" "$VERIFY_RESULT" "$ORCHESTRATOR_RESULT" "$IMAGES_PLANNED" \
             "$IMAGE_BUILD_RESULT" "$IMAGE_TEST_RESULT"
+          if [[ "$BASE" != main ]]; then
+            if [[ "$PLAN_RESULT" != success || "$VERIFY_RESULT" != success ||
+                  "$ORCHESTRATOR_RESULT" != success ]]; then
+              echo '::error::Node OS verification and both orchestrator builds must pass.'
+              exit 1
+            fi
+            echo 'Images are built and tested when this change goes into main.'
+            exit 0
+          fi
           if [[ "$IMAGES_PLANNED" != yes ]]; then
             echo '::error::A PR to main must test images built with a signed node release pin.'
             exit 1
