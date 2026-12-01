@@ -75,6 +75,7 @@ A request is one JSON object of at most 16 KiB. Unknown and duplicate fields are
 | `workMiB` (2) | Size of the `/work` disk | none | from 8 |
 | `outputMode` (2) | `capped` or `rolling` | `capped` | |
 | `outputRateBytesPerSecond` (2) | Output rate above which the job's writes block | none | 1024 to 16 MiB |
+| `httpEndpoint` (2) | `true`: the job may answer HTTP on a Unix socket ([below](#an-application-that-answers-requests)) | `false` | the policy must allow it |
 
 Every upper bound comes from the policy. A request cannot set environment variables, mount host paths, enable a network, add devices or choose the runtime. The environment is `PATH=/usr/bin:/bin`, `HOME=/tmp`, `LANG=C` and the working directory is `/tmp`.
 
@@ -86,7 +87,23 @@ The caller's program is one file. Nothing on the host interprets it: it is hashe
 - `"args": ["/bin/sh", "/bundle"]` runs it as a shell script.
 - An archive is unpacked by the job itself, into `/work`, with a tool from the image.
 
-An image that is used with a program file must contain an empty regular file `/bundle`; one used with a work disk an empty directory `/work`. They are the places the mounts go.
+An image that is used with a program file must contain an empty regular file `/bundle`; one used with a work disk an empty directory `/work`; one used with an HTTP endpoint an empty directory `/run/app`. They are the places the mounts go.
+
+A program file is kept on the host under its hash after the job that brought it. A later request that names a stored hash gets that file and needs nothing in the spool: the same application can be started again, or many times, from one upload. A request that names a stored hash always gets the stored file, whatever is in the spool. The store is bounded by the policy's `programStoreMiB`; when it is full, the file that has gone unused for longest and that no job is using is deleted. With `programStoreMiB` 0 a file is deleted as soon as its last job has ended.
+
+### An application that answers requests
+
+A job has no network. With `httpEndpoint` it gets one way to be called: the directory `/run/app`, in which it creates the Unix socket `http.sock` and answers HTTP/1.1 on it.
+
+- On the host the socket is `ENDPOINT_ROOT/JOB_ID/http.sock`. `ENDPOINT_ROOT` (the policy's `endpointRoot`, `/run/fortis-sandbox/apps`) belongs to root and can be entered by the node's group only, so the node is the only caller. No other user on the host can reach an application.
+- The job's directory is a memory file system of its own: 64 KiB and 16 entries. It holds a socket; a job cannot fill the host's runtime directory through it. Nothing in it can be executed.
+- Such a job's files are created without a permission mask (umask 0), because a socket can be connected to by another user only if that user may write it. The job is alone in its sandbox; the directory above decides who gets in.
+- The job still cannot open any socket of the host, and cannot call out.
+- The directory is removed with the job.
+
+Whoever calls the socket must not trust what is there: the job owns its directory and can put a link in place of the socket. The node opens the object without following links, requires a socket owned by the job's user, and connects to that opened object ([the node's documentation](https://github.com/FortisNet/node/blob/main/docs/sandbox-control.md)).
+
+A runtime image gives applications a language without their bringing it: the image holds the interpreter and its libraries, read-only and shared by all jobs. **features** lists the images a host offers and its processor architecture.
 
 ### Memory and disk
 
@@ -118,6 +135,7 @@ Output is not interpreted and may hold any byte.
 | `exitCode` | The program's exit status, or -1 |
 | `timeoutSeconds` | The current time limit, after extensions |
 | `outputBytes`, `outputDroppedBytes`, `outputMode` | Bytes written by the job, and how many of them are no longer kept |
+| `httpEndpoint` | Whether the job has a socket directory |
 | `cpuUsageUsec`, `memoryPeakBytes`, `oomKills`, `taskLimitHits` | What the job used |
 | `cpuLimitMillicores`, `memoryLimitMiB`, `diskMiB` | What it reserved |
 | `createdAtMs`, `finishedAtMs` | Wall-clock times |
@@ -133,6 +151,7 @@ Output is not interpreted and may hold any byte.
 | `failed` | `bundle_missing` | No usable file was in the spool: absent, not a regular file, or larger than `bundleMiB` |
 | `failed` | `bundle_mismatch` | The file's hash is not the one in the request. Nothing was run |
 | `failed` | `work_setup` | The work disk could not be created |
+| `failed` | `endpoint_setup` | The socket directory could not be created |
 | `failed` | empty | The program exited with a status other than 0 |
 
 A caller who paid for a job can tell from `state` and `reason` whether the job ended by its own doing or the host's.
@@ -151,7 +170,7 @@ The node talks to the broker over a Unix socket, `/run/fortis-sandbox/node.sock`
 | 4 | output | `ID POSITION` | One JSON line `{"from","to","skipped","total","state"}`, a newline, then at most 64 KiB of output |
 | 5 | extend | `ID TOTAL_SECONDS` | The record |
 | 6 | remove | Job ID | `{"removed":true}` |
-| 7 | features | `features` | Protocol, operations, request versions, the policy's limits and what is reserved now |
+| 7 | features | `features` | Protocol, operations, request versions, whether program files and endpoints are on, the processor architecture, the approved images, the policy's limits and what is reserved now |
 
 - **extend** takes the job's whole time limit, counted from its start, not an addition. Repeating a request changes nothing. A limit cannot be shortened, and a finished job cannot be extended (`conflict`).
 - **remove** deletes a finished job's record and output. A running job is refused (`conflict`).
@@ -167,7 +186,7 @@ A host needs Linux with cgroup v2, the gVisor package built by [`sandbox/package
    `fortis-sandbox:1048576:524288` for eight jobs.
 3. Write the policy as `/etc/fortis-sandbox.json`, owned by root with mode `0600`, from [`sandbox/config/policy.example.json`](../sandbox/config/policy.example.json). Set `runtimeSha256` to the SHA-256 of `runsc`.
 4. Put approved images under `/opt/fortis-sandboxes/images/NAME/rootfs`, owned by root and not writable. Each needs empty directories `proc`, `tmp` and `dev`, and `work` and an empty file `bundle` as described above.
-5. Create the spool, owned by the node's user: `install -d -o 10001 -g 10001 -m 0700 /var/lib/fortis-sandbox-spool`.
+5. Create the spool, owned by the node's user: `install -d -o 10001 -g 10001 -m 0700 /var/lib/fortis-sandbox-spool`. The broker's service creates the endpoint directory, `/run/fortis-sandbox/apps`, at each start.
 6. Install [`fortis-sandbox.openrc`](../sandbox/config/fortis-sandbox.openrc) and [`fortis-sandbox-broker.openrc`](../sandbox/config/fortis-sandbox-broker.openrc) as services and start them.
 7. Give the node the socket and the spool: in `/etc/fortis/orchestrator.conf`,
 
@@ -191,6 +210,8 @@ A host needs Linux with cgroup v2, the gVisor package built by [`sandbox/package
 | `maxWorkMiB` | Largest work disk | off |
 | `diskBudgetMiB` | Disk all unfinished jobs together may reserve: program file, work disk and output | off |
 | `retainJobs` | Finished jobs kept | 64 (at most 96) |
+| `endpointRoot` | Where jobs with an HTTP endpoint get their socket directory | off |
+| `programStoreMiB` | Program files kept under their hash for later jobs. Not part of `diskBudgetMiB` | 0 |
 
 The policy of an installation cannot change while its state exists: the manager refuses a policy that differs from the one it first saw. To change limits, stop both services, remove `/var/lib/fortis-sandboxes/policy.json`, and start them again.
 
@@ -226,4 +247,4 @@ Logs are `/var/log/fortis-sandbox.log` and `/var/log/fortis-sandbox-broker.log`.
 |---|---|
 | `build/sandbox_spec_test`, `sandbox/tests/sandbox_cli_test.py` | The request, the policy and the generated runtime configuration. Part of `make test` |
 | `make sandbox-runtime-test` | Real jobs under gVisor and under the plain runtime, in a disposable privileged container: limits, the program file, the work disk, output modes, deadlines, recovery |
-| `make sandbox-runtime-test NODE=path/to/fortis_node` | Also the real node, unprivileged, against a root broker: every operation of the protocol |
+| `make sandbox-runtime-test NODE=path/to/fortis_node` | Also the real node, unprivileged, against a root broker: every operation of the protocol, a Python application called through its socket, and a user who rents two sandboxes from the node, uploads applications and calls them by URL |

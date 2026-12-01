@@ -1,8 +1,9 @@
 {
   "schemaVersion": 2,
   "id": "example-job",
-  "image": "base-v1",
+  "image": "python-v1",
   "args": [
+    "/usr/bin/python3",
     "/bundle"
   ],
   "cpuLimitMillicores": 100,
@@ -15,5 +16,6 @@
   "bundleMiB": 16,
   "workMiB": 100,
   "outputMode": "rolling",
-  "outputRateBytesPerSecond": 65536
+  "outputRateBytesPerSecond": 65536,
+  "httpEndpoint": true
 }

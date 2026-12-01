@@ -86,6 +86,33 @@ int main() try {
       R"(,"spoolRoot":"/var/lib/spool","maxBundleMiB":8,"maxWorkMiB":64,"diskBudgetMiB":128,"retainJobs":10})");
   assert(disks.spool_root == "/var/lib/spool" && disks.limits.work_mib == 64 && disks.retain_jobs == 10);
   assert(PolicyIdentity(ParsePolicy(PolicyIdentity(disks))) == PolicyIdentity(disks));
+  // An HTTP endpoint: a version 2 field that the host must allow, with a
+  // socket directory mounted where nothing can be executed.
+  const auto served = ParseSpec(second("\"httpEndpoint\":true"));
+  assert(served.http_endpoint && !ParseSpec(second("\"httpEndpoint\":false")).http_endpoint);
+  assert(SpecIdentity(ParseSpec(second("\"httpEndpoint\":false"))) == SpecIdentity(ParseSpec(second(""))));
+  assert(SpecIdentity(served) != SpecIdentity(ParseSpec(second(""))) &&
+         SpecIdentity(ParseSpec(SpecIdentity(served))) == SpecIdentity(served));
+  Refused([&] { Validate(served, roomy); });
+  roomy.endpoints = true;
+  Validate(served, roomy);
+  for (const auto* extra : {"\"httpEndpoint\":1", "\"httpEndpoint\":\"true\"", "\"httpEndpoint\":null"})
+    Refused([&] { (void)ParseSpec(second(extra)); });
+  Refused([&] { (void)ParseSpec(Field("\"httpEndpoint\":true")); });
+  const auto socket = OciConfig(served, "/approved/rootfs", "/fortis-sandboxes/job/payload", policy.uid_base, "", "",
+                                "/run/fortis-sandbox/apps/job-b");
+  assert(socket.find(R"({"destination":"/run/app","type":"bind","source":"/run/fortis-sandbox/apps/job-b",)"
+                     R"("options":["bind","rw","nosuid","nodev","noexec"]})") != std::string::npos);
+  assert(socket.find(R"("user":{"uid":1000,"gid":1000,"umask":0})") != std::string::npos);
+  assert(mounted.find("umask") == std::string::npos && mounted.find("/run/app") == std::string::npos);
+  Refused([&] { (void)OciConfig(served, "/approved/rootfs", "/a", policy.uid_base, "", "", ""); });
+  Refused([&] { (void)OciConfig(moved, "/approved/rootfs", "/a", policy.uid_base, "", "", "/run/apps/x"); });
+  const auto endpoints = ParsePolicy(kPolicy.substr(0, kPolicy.size() - 1) +
+                                     R"(,"spoolRoot":"/var/lib/spool","maxBundleMiB":8,"diskBudgetMiB":64,)"
+                                     R"("endpointRoot":"/run/fortis-sandbox/apps","programStoreMiB":256})");
+  assert(endpoints.limits.endpoints && endpoints.endpoint_root == "/run/fortis-sandbox/apps" &&
+         endpoints.program_store_mib == 256 && !policy.limits.endpoints);
+  assert(PolicyIdentity(ParsePolicy(PolicyIdentity(endpoints))) == PolicyIdentity(endpoints));
   for (const auto* value : {"", "../escape", "Upper", "a/b", "a.b", "1a", "a_b"}) assert(!Identifier(value));
   assert(Identifier("a") && Identifier(std::string(48, 'a')) && !Identifier(std::string(49, 'a')));
   for (const auto* json : {"", "[]", "{}", "{", "null", "true", "1", "{\"schemaVersion\":2}"})
@@ -136,8 +163,8 @@ int main() try {
        {"\"runtime\":\"relative\"", "\"runtime\":\"/a/../b\"", "\"runtime\":\"/a//b\"", "\"runtime\":\"/a/.\"",
         "\"isolation\":\"unsafe\"", "\"maxJobs\":33", "\"uidBase\":4294967295", "\"uidBase\":0", "\"unexpected\":0",
         "\"maxBundleMiB\":8", "\"spoolRoot\":\"/var/lib/spool\"", "\"spoolRoot\":\"relative\",\"maxBundleMiB\":8",
-        "\"maxWorkMiB\":64", "\"maxWorkMiB\":4,\"diskBudgetMiB\":64", "\"retainJobs\":97",
-        "\"diskBudgetMiB\":1048577"}) {
+        "\"maxWorkMiB\":64", "\"maxWorkMiB\":4,\"diskBudgetMiB\":64", "\"retainJobs\":97", "\"diskBudgetMiB\":1048577",
+        "\"endpointRoot\":\"apps\"", "\"programStoreMiB\":64", "\"programStoreMiB\":1048577"}) {
     const auto json = kPolicy.substr(0, kPolicy.size() - 1) + ',' + extra + '}';
     Refused([&] { (void)ParsePolicy(json); });
   }

@@ -15,7 +15,7 @@ void Require(bool condition, const char* message) {
   if (!condition) throw std::runtime_error(message);
 }
 
-Limits AbsoluteLimits() { return {32, 64000, 65536, 1024, 86400, 4096, 16 * 1024 * 1024, 1024, 16384, 1048576}; }
+Limits AbsoluteLimits() { return {32, 64000, 65536, 1024, 86400, 4096, 16 * 1024 * 1024, 1024, 16384, 1048576, true}; }
 
 bool Sha256Hex(std::string_view value) {
   return value.size() == 64 && std::all_of(value.begin(), value.end(),
@@ -41,6 +41,12 @@ class Reader {
                 bytes.begin() + static_cast<ptrdiff_t>(length),
             "NUL in sandbox string");
     return {bytes.data(), length};
+  }
+  bool Boolean(uint32_t index) const {
+    const auto* token = document_.token(index);
+    Require(token && (token->type == codec::BoundedJsonType::kTrue || token->type == codec::BoundedJsonType::kFalse),
+            "expected sandbox boolean");
+    return token->type == codec::BoundedJsonType::kTrue;
   }
   uint64_t Number(uint32_t index) const {
     const auto* token = document_.token(index);
@@ -154,6 +160,9 @@ Spec ParseSpec(std::string_view json) {
     } else if (field == "outputRateBytesPerSecond") {
       spec.output_rate = reader.Number(index);
       extended = true;
+    } else if (field == "httpEndpoint") {
+      spec.http_endpoint = reader.Boolean(index);
+      extended = true;
     } else Require(false, "unknown sandbox field");
     key = value->next_sibling;
   }
@@ -205,6 +214,8 @@ Policy ParsePolicy(std::string_view json) {
     else if (field == "maxWorkMiB") policy.limits.work_mib = reader.Number(index);
     else if (field == "diskBudgetMiB") policy.limits.disk_mib = reader.Number(index);
     else if (field == "retainJobs") policy.retain_jobs = reader.Number(index);
+    else if (field == "endpointRoot") policy.endpoint_root = reader.String(index);
+    else if (field == "programStoreMiB") policy.program_store_mib = reader.Number(index);
     else Require(false, "unknown sandbox policy field");
     key = value->next_sibling;
   }
@@ -215,6 +226,10 @@ Policy ParsePolicy(std::string_view json) {
   Require(policy.isolation == "gvisor" || policy.isolation == "process", "unsupported sandbox isolation");
   std::vector<const std::string*> paths{&policy.state_root, &policy.image_root, &policy.runtime, &policy.cgroup_parent};
   if (!policy.spool_root.empty()) paths.push_back(&policy.spool_root);
+  if (!policy.endpoint_root.empty()) paths.push_back(&policy.endpoint_root);
+  policy.limits.endpoints = !policy.endpoint_root.empty();
+  Require(policy.program_store_mib <= 1048576 && (policy.program_store_mib == 0 || !policy.spool_root.empty()),
+          "a program store needs bundles and a bounded size");
   for (const auto* path : paths) {
     Require(path->size() > 1 && path->size() <= 512 && path->front() == '/' && path->back() != '/' &&
                 path->find("//") == std::string::npos && path->find("/../") == std::string::npos &&
@@ -260,6 +275,8 @@ std::string SpecIdentity(const Spec& spec) {
     out += ",\"workMiB\":" + std::to_string(spec.work_mib) +
            ",\"outputMode\":" + (spec.output_mode == OutputMode::kRolling ? "\"rolling\"" : "\"capped\"") +
            ",\"outputRateBytesPerSecond\":" + std::to_string(spec.output_rate);
+    // Added after the others: absent when false, so earlier version 2 requests keep their hash.
+    if (spec.http_endpoint) out += ",\"httpEndpoint\":true";
   }
   return out + '}';
 }
@@ -279,7 +296,9 @@ std::string PolicyIdentity(const Policy& p) {
          ",\"maxBundleMiB\":" + std::to_string(p.limits.bundle_mib) +
          ",\"maxWorkMiB\":" + std::to_string(p.limits.work_mib) +
          ",\"diskBudgetMiB\":" + std::to_string(p.limits.disk_mib) +
-         ",\"retainJobs\":" + std::to_string(p.retain_jobs) + "}";
+         ",\"retainJobs\":" + std::to_string(p.retain_jobs) +
+         (p.endpoint_root.empty() ? std::string() : ",\"endpointRoot\":" + Quote(p.endpoint_root)) +
+         ",\"programStoreMiB\":" + std::to_string(p.program_store_mib) + "}";
 }
 
 uint64_t DiskReservation(const Spec& spec) {
@@ -320,25 +339,27 @@ void Validate(const Spec& spec, const Limits& limits) {
           "invalid sandbox work size");
   Require(spec.output_rate == 0 || (spec.output_rate >= kMinOutputRate && spec.output_rate <= kMaxOutputRate),
           "invalid sandbox output rate");
+  Require(!spec.http_endpoint || limits.endpoints, "this host gives jobs no HTTP endpoint");
   Require(spec.schema == 2 || (spec.bundle_sha256.empty() && spec.work_mib == 0 && spec.output_rate == 0 &&
-                               spec.output_mode == OutputMode::kCapped),
+                               spec.output_mode == OutputMode::kCapped && !spec.http_endpoint),
           "sandbox field requires schema version 2");
 }
 
 std::string OciConfig(const Spec& spec, std::string_view rootfs, std::string_view cgroup, uint32_t uid_base) {
   // The plan of a request, without host files: the mounts name the paths a host would use.
   return OciConfig(spec, rootfs, cgroup, uid_base, spec.bundle_sha256.empty() ? "" : "/job/bundle",
-                   spec.work_mib == 0 ? "" : "/job/work");
+                   spec.work_mib == 0 ? "" : "/job/work", spec.http_endpoint ? "/job/endpoint" : "");
 }
 
 std::string OciConfig(const Spec& spec, std::string_view rootfs, std::string_view cgroup, uint32_t uid_base,
-                      std::string_view bundle, std::string_view work) {
+                      std::string_view bundle, std::string_view work, std::string_view endpoint) {
   Validate(spec, AbsoluteLimits());
   Require(!rootfs.empty() && rootfs.front() == '/' && !cgroup.empty() && cgroup.front() == '/' && cgroup != "/" &&
               uid_base >= 65536 && uid_base <= std::numeric_limits<uint32_t>::max() - 65536,
           "invalid host sandbox placement");
   Require((bundle.empty() || bundle.front() == '/') && (work.empty() || work.front() == '/') &&
-              bundle.empty() == spec.bundle_sha256.empty() && work.empty() == (spec.work_mib == 0),
+              (endpoint.empty() || endpoint.front() == '/') && bundle.empty() == spec.bundle_sha256.empty() &&
+              work.empty() == (spec.work_mib == 0) && endpoint.empty() != spec.http_endpoint,
           "invalid host sandbox mounts");
   // Bind mounts of host objects this job alone uses. The bundle cannot be
   // written; /work can, and neither grants devices or set-user-ID.
@@ -349,11 +370,18 @@ std::string OciConfig(const Spec& spec, std::string_view rootfs, std::string_vie
   if (!work.empty())
     binds += ",{\"destination\":\"/work\",\"type\":\"bind\",\"source\":" + Quote(work) +
              ",\"options\":[\"bind\",\"rw\",\"nosuid\",\"nodev\"]}";
+  // The one place where the job and the host's caller meet: a socket, never a program.
+  if (!endpoint.empty())
+    binds += ",{\"destination\":\"/run/app\",\"type\":\"bind\",\"source\":" + Quote(endpoint) +
+             ",\"options\":[\"bind\",\"rw\",\"nosuid\",\"nodev\",\"noexec\"]}";
   const auto memory = std::to_string(spec.memory_mib * 1024 * 1024);
   std::string out =
       "{\"ociVersion\":\"1.0.2\",\"hostname\":\"fortis-sandbox\",\"root\":{\"path\":" + Quote(rootfs) +
-      ",\"readonly\":true},\"process\":{\"terminal\":false,\"user\":{\"uid\":1000,\"gid\":1000},\"args\":" +
-      Strings(spec.args) +
+      ",\"readonly\":true},\"process\":{\"terminal\":false,\"user\":{\"uid\":1000,\"gid\":1000" +
+      // A socket is connected to by a user other than its owner only if that
+      // user may write it. The job is alone in its sandbox, so nothing is lost
+      // by creating its files open; the socket's directory decides who gets in.
+      std::string(endpoint.empty() ? "" : ",\"umask\":0") + "},\"args\":" + Strings(spec.args) +
       ",\"env\":[\"PATH=/usr/bin:/bin\",\"HOME=/tmp\",\"LANG=C\"],\"cwd\":\"/tmp\",\"noNewPrivileges\":true,"
       "\"capabilities\":{\"bounding\":[],\"effective\":[],\"inheritable\":[],\"permitted\":[],\"ambient\":[]},"
       "\"rlimits\":[{\"type\":\"RLIMIT_NOFILE\",\"hard\":256,\"soft\":256},{\"type\":\"RLIMIT_CORE\",\"hard\":0,"

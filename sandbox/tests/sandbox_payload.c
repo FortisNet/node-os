@@ -14,6 +14,7 @@
 #include <sys/statvfs.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <netinet/in.h>
 #include <time.h>
@@ -74,6 +75,28 @@ int main(int argc, char **argv) {
   } else if (!strcmp(argv[1], "chatty")) {
     /* A program that reports in a loop for ever. Every line is 16 bytes, so byte k of the stream is in line k/16. */
     for (unsigned i = 0;; ++i) printf("line %010u\n", i);
+  } else if (!strcmp(argv[1], "serve")) {
+    /* An application with an HTTP endpoint: it answers on a Unix socket and has no network. */
+    struct sockaddr_un name = {.sun_family = AF_UNIX, .sun_path = "/run/app/http.sock"};
+    int listener = socket(AF_UNIX, SOCK_STREAM, 0); assert(listener >= 0);
+    assert(bind(listener, (struct sockaddr *)&name, sizeof(name)) == 0 && listen(listener, 8) == 0);
+    /* The socket's directory holds a socket and little else. */
+    int big = open("/run/app/fill", O_CREAT | O_WRONLY, 0600); assert(big >= 0);
+    static char block[65536]; size_t total = 0; ssize_t n;
+    while ((n=write(big, block, sizeof(block))) > 0) { total += (size_t)n; assert(total <= 65536); }
+    assert(errno == ENOSPC); close(big); unlink("/run/app/fill");
+    puts("serving"); fflush(stdout);
+    for (unsigned served = 1;; ++served) {
+      int peer = accept(listener, NULL, NULL); assert(peer >= 0);
+      char request[1024] = {0}, reply[160];
+      if (read(peer, request, sizeof(request) - 1) > 0) {
+        char *end = strstr(request, "\r\n"); if (end) *end = 0;
+        int length = snprintf(reply, sizeof(reply), "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\npong %u %s",
+                              strlen(request) + 7 + (served > 9), served, request);
+        assert(write(peer, reply, (size_t)length) == length);
+      }
+      close(peer);
+    }
   } else if (!strcmp(argv[1], "tail")) {
     for (unsigned i=0;i<2000;++i) puts("tail-line");
   } else if (!strcmp(argv[1], "fail")) return 17;

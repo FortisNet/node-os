@@ -136,6 +136,8 @@ struct Record {
   /// Rolling output only: bytes from the start of the stream that are no longer kept.
   uint64_t output_dropped = 0;
   bool rolling = false;
+  /// The job has a socket directory under the policy's endpointRoot.
+  bool endpoint = false;
   /// Why a job ended as it did, where the state alone does not say. See docs/sandbox.md.
   std::string reason;
 };
@@ -167,7 +169,8 @@ std::string RecordJson(const Record& r) {
          ",\"metricsSampled\":" + std::string(r.metrics_sampled ? "true" : "false") +
          ",\"timeoutSeconds\":" + std::to_string(r.timeout) + ",\"diskMiB\":" + std::to_string(r.disk) +
          ",\"outputMode\":" + (r.rolling ? "\"rolling\"" : "\"capped\"") +
-         ",\"outputDroppedBytes\":" + std::to_string(r.output_dropped) + ",\"reason\":" + Quote(r.reason) +
+         ",\"outputDroppedBytes\":" + std::to_string(r.output_dropped) +
+         ",\"httpEndpoint\":" + (r.endpoint ? "true" : "false") + ",\"reason\":" + Quote(r.reason) +
          ",\"exitCode\":" + std::to_string(r.exit_code) + "}";
 }
 
@@ -219,6 +222,7 @@ Record Load(const fs::path& job, const Policy& policy) {
     r.reason = json.String(field("reason"));
     Require(ReasonText(r.reason) && r.timeout <= policy.limits.timeout_seconds, "invalid sandbox record");
   }
+  r.endpoint = json.Is(field("httpEndpoint"), codec::BoundedJsonType::kTrue);
   const auto code = json.Get().token(field("exitCode"));
   Require(code != nullptr, "missing sandbox exit code");
   const auto literal = std::string_view(bytes).substr(code->start, code->length);
@@ -312,8 +316,8 @@ void ReservedIds(const Policy& policy) {
 void Installation(const Policy& policy) {
   Require(geteuid() == 0, "sandbox host operations require root");
   ReservedIds(policy);
-  for (const auto& path :
-       {fs::path(policy.state_root), fs::path(policy.state_root) / "jobs", fs::path(policy.state_root) / "runtime"}) {
+  for (const auto& path : {fs::path(policy.state_root), fs::path(policy.state_root) / "jobs",
+                           fs::path(policy.state_root) / "runtime", fs::path(policy.state_root) / "programs"}) {
     TrustedPath(path, true);
     struct stat permissions {};
     Check(stat(path.c_str(), &permissions), "inspect private sandbox directory");
@@ -327,6 +331,14 @@ void Installation(const Policy& policy) {
     struct stat spool {};
     Check(lstat(policy.spool_root.c_str(), &spool), "inspect sandbox spool");
     Require(S_ISDIR(spool.st_mode) && !(spool.st_mode & 0022), "sandbox spool must be a private directory");
+  }
+  if (!policy.endpoint_root.empty()) {
+    // Root's directory, which only the authorized caller's group may enter:
+    // each job's socket directory is made inside it.
+    TrustedPath(policy.endpoint_root, true);
+    struct stat endpoints {};
+    Check(stat(policy.endpoint_root.c_str(), &endpoints), "inspect sandbox endpoint directory");
+    Require(!(endpoints.st_mode & 0007), "sandbox endpoint directory must be closed to other users");
   }
   if (policy.limits.work_mib)
     Require(io::Command({"mkfs.ext4", "-V"}, 5, 4096, {}, true).exit == 0,
@@ -384,6 +396,10 @@ void MountTargets(const fs::path& root, const Spec& spec) {
     TrustedPath(root / "work", true);
     Require(fs::is_empty(root / "work"), "image has no empty /work directory for a work disk");
   }
+  if (spec.http_endpoint) {
+    TrustedPath(root / "run" / "app", true);
+    Require(fs::is_empty(root / "run" / "app"), "image has no empty /run/app directory for an HTTP endpoint");
+  }
 }
 
 class Sha256 {
@@ -420,8 +436,67 @@ class Sha256 {
  * must be a regular file within the reserved size, and only the bytes that
  * were hashed are kept. On failure `record.reason` says which step refused.
  */
+/** The program store: files that jobs brought, kept under their SHA-256 in
+ * `programs/`. A job's `bundle` is a hard link to the stored file, so a file
+ * in use has more than one link. Files no job uses are deleted, least
+ * recently used first, until the store fits the policy's size; with a size of
+ * zero that is as soon as their last job ends. Callers hold `programs.lock`.
+ */
+void TrimPrograms(const Policy& policy) {
+  struct Kept {
+    int64_t used = 0;
+    uint64_t bytes = 0;
+    fs::path path;
+    bool idle = false;
+  };
+  std::vector<Kept> files;
+  uint64_t total = 0;
+  for (const auto& entry : fs::directory_iterator(fs::path(policy.state_root) / "programs")) {
+    struct stat info {};
+    if (!io::Hex(entry.path().filename().string(), 64) || lstat(entry.path().c_str(), &info) != 0 ||
+        !S_ISREG(info.st_mode))
+      continue;
+    Require(files.size() < 4096, "sandbox program store entry bound exceeded");
+    files.push_back({info.st_mtime, static_cast<uint64_t>(info.st_size), entry.path(), info.st_nlink == 1});
+    total += static_cast<uint64_t>(info.st_size);
+  }
+  std::sort(files.begin(), files.end(), [](const Kept& a, const Kept& b) { return a.used < b.used; });
+  for (const auto& file : files) {
+    if (total <= policy.program_store_mib * 1024 * 1024) break;
+    if (!file.idle) continue;
+    Check(unlink(file.path.c_str()), "delete stored sandbox program");
+    total -= file.bytes;
+  }
+}
+
+void TrimProgramsLocked(const Policy& policy) noexcept {
+  try {
+    auto store = Lock(fs::path(policy.state_root) / "programs.lock");
+    TrimPrograms(policy);
+  } catch (...) { return; }
+}
+
+/// Link a stored program into the job, if the store has this hash. The file was hashed when it was stored.
+bool StoredBundle(const Policy& policy, const Spec& spec, const fs::path& job) {
+  const auto kept = fs::path(policy.state_root) / "programs" / spec.bundle_sha256;
+  auto store = Lock(fs::path(policy.state_root) / "programs.lock");
+  struct stat info {};
+  if (lstat(kept.c_str(), &info) != 0) return false;
+  Require(S_ISREG(info.st_mode) && info.st_uid == 0 && !(info.st_mode & 0222) &&
+              static_cast<uint64_t>(info.st_size) <= spec.bundle_mib * 1024 * 1024,
+          "stored sandbox program does not fit the request");
+  Check(link(kept.c_str(), (job / "bundle").c_str()), "link stored sandbox program");
+  // Its use is what keeps it: the least recently used file goes first.
+  Check(utimensat(AT_FDCWD, kept.c_str(), nullptr, AT_SYMLINK_NOFOLLOW), "mark stored sandbox program used");
+  return true;
+}
+
 void TakeBundle(const Policy& policy, const Spec& spec, const fs::path& job, uint32_t owner_uid, Record& record) {
   record.reason = "bundle_missing";
+  if (StoredBundle(policy, spec, job)) {
+    record.reason.clear();
+    return;
+  }
   TrustedPath(fs::path(policy.spool_root).parent_path(), true);
   FileDescriptor spool(
       Check(open(policy.spool_root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC), "open sandbox spool"));
@@ -460,6 +535,13 @@ void TakeBundle(const Policy& policy, const Spec& spec, const fs::path& job, uin
   Check(fchmod(target.get(), 0555), "sandbox bundle permissions");
   Check(fsync(target.get()), "sync sandbox bundle");
   (void)unlinkat(spool.get(), spec.id.c_str(), 0);
+  {
+    // Keep it under its hash for later jobs. Another job may have stored the same bytes meanwhile.
+    auto store = Lock(fs::path(policy.state_root) / "programs.lock");
+    const auto kept = fs::path(policy.state_root) / "programs" / spec.bundle_sha256;
+    if (link((job / "bundle").c_str(), kept.c_str()) != 0 && errno != EEXIST) Check(-1, "store sandbox program");
+    TrimPrograms(policy);
+  }
   record.reason.clear();
 }
 
@@ -491,27 +573,62 @@ void MakeWork(const fs::path& job, const Spec& spec, uint32_t uid_base, Record& 
   record.reason.clear();
 }
 
+/// Unmount what is mounted on `directory`, if anything, and remove the directory. False when the mount would not go
+/// away.
+bool Unmounted(const fs::path& directory) {
+  struct stat inside {
+  }, outside{};
+  if (lstat(directory.c_str(), &inside) != 0) return true;
+  Require(S_ISDIR(inside.st_mode), "sandbox mount point is not a directory");
+  Check(lstat(directory.parent_path().c_str(), &outside), "inspect sandbox mount parent");
+  // The runtime's file server may hold the mount for a moment after it is killed.
+  for (unsigned attempt = 0; attempt < 40 && inside.st_dev != outside.st_dev; ++attempt) {
+    (void)io::Command({"umount", directory.string()}, 10, 8192);
+    Check(lstat(directory.c_str(), &inside), "inspect sandbox mount point");
+    if (inside.st_dev != outside.st_dev) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  if (inside.st_dev != outside.st_dev) return false;
+  (void)rmdir(directory.c_str());
+  return true;
+}
+
 /// Unmount and delete what MakeWork and TakeBundle left. False when the mount would not go away.
 bool ReleaseDisk(const fs::path& job) noexcept {
   try {
-    const auto work = job / "work";
-    struct stat inside {
-    }, outside{};
-    if (lstat(work.c_str(), &inside) == 0) {
-      Check(lstat(job.c_str(), &outside), "inspect sandbox job");
-      // The runtime's file server may hold the mount for a moment after it is killed.
-      for (unsigned attempt = 0; attempt < 40 && inside.st_dev != outside.st_dev; ++attempt) {
-        (void)io::Command({"umount", work.string()}, 10, 8192);
-        Check(lstat(work.c_str(), &inside), "inspect sandbox work directory");
-        if (inside.st_dev != outside.st_dev) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-      }
-      if (inside.st_dev != outside.st_dev) return false;
-      (void)rmdir(work.c_str());
-    }
+    if (!Unmounted(job / "work")) return false;
     (void)unlink((job / "work.img").c_str());
     (void)unlink((job / "bundle").c_str());
     return true;
   } catch (...) { return false; }
+}
+
+/// Remove a job's socket directory. False when its mount would not go away.
+bool ReleaseEndpoint(const Policy& policy, std::string_view id) noexcept {
+  try {
+    return policy.endpoint_root.empty() || Unmounted(fs::path(policy.endpoint_root) / std::string(id));
+  } catch (...) { return false; }
+}
+
+/** Give the job the directory in which it creates its socket,
+ * `endpointRoot/ID`, mounted at /run/app. It is a memory file system of its
+ * own, a few kilobytes and a few entries large and owned by the job's user,
+ * so that a job cannot fill the host's runtime directory through it.
+ */
+fs::path MakeEndpoint(const Policy& policy, const Spec& spec, uint32_t uid_base, Record& record) {
+  record.reason = "endpoint_setup";
+  TrustedPath(policy.endpoint_root, true);
+  const auto directory = fs::path(policy.endpoint_root) / spec.id;
+  Require(ReleaseEndpoint(policy, spec.id), "an earlier sandbox endpoint is still mounted");
+  if (mkdir(directory.c_str(), 0755) < 0) Check(-1, "create sandbox endpoint");
+  const auto owner = std::to_string(uid_base + 1000);
+  Require(io::Command({"mount", "-t", "tmpfs", "-o",
+                       "size=64k,nr_inodes=16,mode=0755,uid=" + owner + ",gid=" + owner + ",nosuid,nodev,noexec",
+                       "tmpfs", directory.string()},
+                      30, 8192)
+                  .exit == 0,
+          "cannot mount sandbox endpoint");
+  record.reason.clear();
+  return directory;
 }
 
 /// Delete a finished job's record, output and disk. The caller holds the admission lock.
@@ -841,6 +958,7 @@ int Run(const Policy& policy, const Spec& spec, uint32_t owner_uid = 0) {
   record.timeout = spec.timeout_seconds;
   record.disk = DiskReservation(spec);
   record.rolling = spec.output_mode == OutputMode::kRolling;
+  record.endpoint = spec.http_endpoint;
   record.created = io::NowMs();
   record.deadline_mono_ms =
       static_cast<uint64_t>(
@@ -903,10 +1021,11 @@ int Run(const Policy& policy, const Spec& spec, uint32_t owner_uid = 0) {
     // A failure in either step is recorded with its reason by the handler below.
     if (!spec.bundle_sha256.empty()) TakeBundle(policy, spec, job, owner_uid, record);
     if (spec.work_mib) MakeWork(job, spec, uid_base, record);
+    const auto endpoint = spec.http_endpoint ? MakeEndpoint(policy, spec, uid_base, record).string() : std::string();
     io::AtomicFile(job / "config.json",
                    OciConfig(spec, image.string(), policy.cgroup_parent + '/' + spec.id + "/payload", uid_base,
                              spec.bundle_sha256.empty() ? "" : (job / "bundle").string(),
-                             spec.work_mib ? (job / "work").string() : ""));
+                             spec.work_mib ? (job / "work").string() : "", endpoint));
     int descriptors[2]{};
     Check(pipe(descriptors), "sandbox output pipe");
     FileDescriptor input(descriptors[0]), output(descriptors[1]);
@@ -915,6 +1034,9 @@ int Run(const Policy& policy, const Spec& spec, uint32_t owner_uid = 0) {
     Check(fcntl(input.get(), F_SETFL, O_NONBLOCK), "sandbox pipe nonblocking");
     OutputLog log(job, record.rolling, spec.output_bytes);
     auto command = RuntimeArgs(policy);
+    // Only a job with an endpoint may create a socket that the host can see,
+    // and only in the one directory mounted for it. It can open none of the host's.
+    if (spec.http_endpoint && policy.isolation == "gvisor") command.emplace_back("--host-uds=create");
     command.insert(command.end(), {"run", "--bundle", job.string(), spec.id});
     const auto started = io::SteadyClock::now();
     Child child(command, output.get(), Cgroup(policy, spec.id) / "launcher");
@@ -1022,12 +1144,17 @@ int Run(const Policy& policy, const Spec& spec, uint32_t owner_uid = 0) {
     if (record.task_limit_hits || record.oom_kills) record.reason.clear();
     log.Sync();
     cleaned = ReleaseDisk(job) && cleaned;
+    cleaned = ReleaseEndpoint(policy, spec.id) && cleaned;
+    TrimProgramsLocked(policy);
     if (!cleaned) record.state = "cleanup_failed";
     record.finished = io::NowMs();
     Store(job, record);
   } catch (...) {
-    const bool cleaned = Cleanup(policy, record);
-    record.state = ReleaseDisk(job) && cleaned ? "failed" : "cleanup_failed";
+    bool cleaned = Cleanup(policy, record);
+    cleaned = ReleaseDisk(job) && cleaned;
+    cleaned = ReleaseEndpoint(policy, spec.id) && cleaned;
+    TrimProgramsLocked(policy);
+    record.state = cleaned ? "failed" : "cleanup_failed";
     record.finished = io::NowMs();
     Store(job, record);
     throw;
@@ -1046,6 +1173,8 @@ void Recover(const Policy& policy, std::optional<std::string_view> selected = st
     if (owner.get() < 0) continue;
     bool cleaned = Cleanup(policy, record);
     cleaned = ReleaseDisk(job) && cleaned;
+    cleaned = ReleaseEndpoint(policy, record.id) && cleaned;
+    TrimProgramsLocked(policy);
     Sample(policy, record);
     record.state = cleaned ? "interrupted" : "cleanup_failed";
     record.reason = "manager_lost";
@@ -1258,6 +1387,19 @@ std::string UsageJson(const Policy& policy, std::string* records = nullptr,
          ",\"finishedJobs\":" + std::to_string(finished) + "}";
 }
 
+/// The names of the approved images, so that a caller knows which runtimes a host offers.
+std::string ImagesJson(const Policy& policy) {
+  std::vector<std::string> names;
+  for (const auto& entry : fs::directory_iterator(policy.image_root)) {
+    const auto name = entry.path().filename().string();
+    if (names.size() < 64 && Identifier(name) && fs::is_directory(entry.path() / "rootfs")) names.push_back(name);
+  }
+  std::sort(names.begin(), names.end());
+  std::string out = "[";
+  for (const auto& name : names) out += (out.size() > 1 ? "," : "") + Quote(name);
+  return out + ']';
+}
+
 BrokerReply ExistingStart(const Policy& policy, const Spec& spec, uint32_t uid) {
   const auto record = Load(fs::path(policy.state_root) / "jobs" / spec.id, policy);
   if (record.owner_uid != uid) return BrokerError(wire::ReplyCode::Denied);
@@ -1274,8 +1416,10 @@ BrokerReply DispatchBroker(const Policy& policy, wire::Operation operation, std:
     return {wire::ReplyCode::Ok,
             "{\"protocol\":1,\"operations\":[1,2,3,4,5,6,7],\"requestVersions\":[1,2],\"outputChunkBytes\":" +
                 std::to_string(wire::kOutputChunk) + ",\"isolation\":" + Quote(policy.isolation) +
-                ",\"bundles\":" + (policy.spool_root.empty() ? "false" : "true") + ",\"limits\":" + LimitsJson(policy) +
-                ",\"used\":" + UsageJson(policy) + "}"};
+                ",\"bundles\":" + (policy.spool_root.empty() ? "false" : "true") +
+                ",\"endpoints\":" + (policy.endpoint_root.empty() ? "false" : "true") +
+                ",\"architecture\":" + Quote(io::kArchitecture) + ",\"images\":" + ImagesJson(policy) +
+                ",\"limits\":" + LimitsJson(policy) + ",\"used\":" + UsageJson(policy) + "}"};
   }
   if (operation != wire::Operation::Start) {
     // Output and Extend carry one number after the job ID.
@@ -1536,6 +1680,7 @@ int Main(int argc, char** argv) {
     MakeDirectory(policy.state_root, 0700);
     MakeDirectory(fs::path(policy.state_root) / "jobs", 0700);
     MakeDirectory(fs::path(policy.state_root) / "runtime", 0700);
+    MakeDirectory(fs::path(policy.state_root) / "programs", 0700);
     const auto parent = Cgroup(policy);
     TrustedPath(parent.parent_path(), true);
     if (mkdir(parent.c_str(), 0755) < 0 && errno != EEXIST) Check(-1, "create delegated cgroup");

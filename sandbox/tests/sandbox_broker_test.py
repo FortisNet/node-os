@@ -12,6 +12,64 @@ import sys
 import time
 
 
+APPLICATION = b'''"""An application that is its own web server: every path below its prefix is its own."""
+import json, os, socketserver
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        url = urlparse(self.path)
+        if url.path == '/sum':
+            query = parse_qs(url.query)
+            return self.reply(200, {'sum': int(query['a'][0]) + int(query['b'][0]), 'caller': self.headers.get('Fortis-Caller')})
+        if url.path == '/outside':
+            import socket
+            try: socket.create_connection(('1.1.1.1', 80), 2); return self.reply(200, {'network': True})
+            except OSError as error: return self.reply(200, {'network': False, 'error': type(error).__name__})
+        self.reply(404, {'error': 'no such page in this application'})
+    def reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status); self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
+    def address_string(self): return 'node'
+    def log_message(self, *args): pass
+
+class Server(socketserver.UnixStreamServer):
+    def get_request(self):
+        return super().get_request()[0], ('node', 0)
+
+Server('/run/app/http.sock', Handler).serve_forever()
+'''
+
+
+def python_image():
+    """A runtime image made from this container's Python: the interpreter, its library and what they load."""
+    root = Path('/opt/fortis-sandboxes/images/python-v1/rootfs')
+    for directory in ('', 'proc', 'tmp', 'dev', 'work', 'run/app', 'usr/bin', 'usr/lib'):
+        (root / directory).mkdir(parents=True, exist_ok=True)
+    for link in ('lib', 'lib64', 'bin'):
+        if os.path.islink('/' + link): (root / link).symlink_to(os.readlink('/' + link))
+    python = os.path.realpath(sys.executable)
+    shutil.copyfile(python, root / 'usr/bin/python3')
+    version = f'python{sys.version_info.major}.{sys.version_info.minor}'
+    shutil.copytree(f'/usr/lib/{version}', root / 'usr/lib' / version, symlinks=True,
+                    ignore=shutil.ignore_patterns('__pycache__', 'test', 'tests', 'idlelib', 'tkinter', 'config-*',
+                                                  'dist-packages', 'site-packages'))
+    for line in subprocess.check_output(['ldd', python], text=True).splitlines():
+        parts = line.split()
+        library = parts[2] if '=>' in parts and len(parts) > 2 else parts[0] if parts[0].startswith('/') else None
+        for name in ({os.path.realpath(library), '/usr' + library if library.startswith('/lib') else library}
+                     if library else ()):
+            target = root / name.lstrip('/'); target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists(): shutil.copyfile(os.path.realpath(library), target)
+    (root / 'bundle').write_bytes(b'')
+    # An approved image is the administrator's and cannot be written: the manager refuses any other.
+    for path in root.rglob('*'):
+        if not path.is_symlink(): path.chmod(0o555 if path.is_dir() or os.access(path, os.X_OK) or '/lib' in str(path) else 0o444)
+    (root / 'usr/bin/python3').chmod(0o555)
+
+
 def main():
     assert os.environ.get('FORTIS_DISPOSABLE_SANDBOX_TEST') == '1'
     assert Path('/.dockerenv').exists() and os.geteuid() == 0
@@ -32,13 +90,15 @@ def main():
     (root / 'bundle').write_bytes(b''); (root / 'bundle').chmod(0o444)
     # Where the node leaves an agent's program: its own directory, which the broker only reads.
     spool = Path('/var/lib/fortis-sandbox-spool'); spool.mkdir(mode=0o700); os.chown(spool, 10001, 10001)
+    python_image()
     policy = Path('/root/policy.json'); runtime = Path('/usr/local/bin/runsc')
     policy.write_text(json.dumps({'schemaVersion':1,'runtimeSha256':hashlib.sha256(runtime.read_bytes()).hexdigest(),
                                  'maxJobs':2,'cpuBudgetMillicores':2000,'memoryBudgetMiB':1024,
                                  'spoolRoot':str(spool),'maxBundleMiB':1,'maxWorkMiB':16,'diskBudgetMiB':64,
-                                 'retainJobs':3}))
+                                 'retainJobs':3,'endpointRoot':'/run/fortis-sandbox/apps','programStoreMiB':8}))
     policy.chmod(0o600)
     endpoint = Path('/run/fortis-sandbox/node.sock'); endpoint.parent.mkdir(mode=0o755)
+    apps = endpoint.parent / 'apps'; apps.mkdir(mode=0o750); os.chown(apps, 0, 10001)
     jobs = Path('/var/lib/fortis-sandboxes/jobs')
     checks = []
 
@@ -228,6 +288,54 @@ print(b.hex())'''
             checks.append('node-command-output-extend-remove-features')
         else:
             checks.append('node-command-predates-output-extend-remove-features')
+        # A Python application behind an address. It runs in a shared runtime
+        # image, listens on a Unix socket and has no network; the node calls it.
+        if b'Fortis-Caller' in Path(node).read_bytes():
+            def leave(name,data):
+                subprocess.run([sys.executable,'-c','import sys;open(sys.argv[1],"wb").write(sys.stdin.buffer.read())',
+                                str(spool/name)],input=data,user=10001,group=10001,extra_groups=[],timeout=5,check=True)
+            def call(job,method,target):
+                reply=direct('call',job,method,target)
+                if reply.returncode: return None,None
+                head,_,body=reply.stdout.partition(b'\r\n\r\n')
+                return int(head.split()[1]),json.loads(body)
+            application=dict(schemaVersion=2,image='python-v1',args=['/usr/bin/python3','/bundle'],bundleMiB=1,
+                             bundleSha256=hashlib.sha256(APPLICATION).hexdigest(),memoryLimitMiB=128,
+                             cpuLimitMillicores=500,httpEndpoint=True,timeoutSeconds=120)
+            leave('web',APPLICATION)
+            assert command('start',spec('web',**application))['httpEndpoint'] is True
+            end=time.monotonic()+40
+            while time.monotonic()<end and call('web','GET','/sum?a=2&b=40')[0]!=200: time.sleep(.25)
+            assert call('web','GET','/sum?a=2&b=40')==(200,{'sum':42,'caller':'local'})
+            assert call('web','GET','/missing')==(404,{'error':'no such page in this application'})
+            assert call('web','GET','/outside')[1]['network'] is False
+            # The same program again, by its hash alone: nothing is left in the spool for it.
+            assert not (spool/'web-two').exists()
+            command('start',spec('web-two',**application))
+            end=time.monotonic()+40
+            while time.monotonic()<end and call('web-two','GET','/sum?a=1&b=1')[0]!=200: time.sleep(.25)
+            assert call('web-two','GET','/sum?a=1&b=1')==(200,{'sum':2,'caller':'local'})
+            # An application cannot aim the node at another application or at the broker:
+            # what is at its socket's name must be a socket of its own.
+            trick=b'''import os,time
+os.symlink('../web/http.sock','/run/app/http.sock')
+time.sleep(60)
+'''
+            leave('trick',trick)
+            command('stop','web-two');wait('web-two',{'cancelled'})
+            command('start',spec('trick',**(application|{'bundleSha256':hashlib.sha256(trick).hexdigest()})))
+            end=time.monotonic()+40
+            while time.monotonic()<end and not (apps/'trick/http.sock').is_symlink(): time.sleep(.25)
+            assert (apps/'trick/http.sock').is_symlink() and os.readlink(apps/'trick/http.sock')=='../web/http.sock'
+            assert call('trick','GET','/sum?a=2&b=40')==(None,None)
+            assert call('web','GET','/sum?a=2&b=40')[0]==200
+            for job in ('web','trick'): command('stop',job);wait(job,{'cancelled'})
+            assert call('web','GET','/sum?a=2&b=40')==(None,None) and not any(apps.iterdir())
+            for job in ('web','web-two','trick'): assert raw(frame(6,job.encode()))[0]==0
+            checks += ['python-application-called-by-the-node','program-reused-by-hash','application-has-no-network',
+                       'socket-link-refused','endpoint-gone-with-the-job']
+        else:
+            checks.append('node-command-predates-call')
         # Invalid frames and attempts to request host capabilities do not start jobs.
         for packet in [b'BAD1\0\x01\0\0'+struct.pack('!I',1)+b'x',frame(9,b'x'),
                        b'FSB1\0\x01\0\0'+struct.pack('!I',2**32-1),frame(2,b'../owned'),
