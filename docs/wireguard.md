@@ -309,7 +309,33 @@ python3 tests/wireguard_smoke.py --image fortis-node-os:wireguard-dev \
 
 The test creates a local release signing key and certificate authority, installs the signed executable, then creates a client in a second Docker network namespace. It proves the full path with a real WireGuard handshake and HTTPS certificate validation. It checks peer privacy, the slot cap, HTTPS-only access, traffic limits, public HTTPS, restart recovery, expiry while the helper is paused, delegated enrollment and removal, operator overrides, the terminal console, and server-key rotation. The test removes its temporary containers and volumes when it finishes. A completed test exits with code zero. For failures, it prints the host logs and the firewall check before cleanup.
 
-### 3. Leave a dashboard and console running for manual checks
+### 3. Check a connection against a running Docker lab
+
+Use this when WireGuard is already enabled in a development lab. Pass the
+Node OS container name, its published loopback HTTPS origin, and the lab's
+CA certificate. The client container needs to reach the advertised WireGuard
+UDP endpoint. On a custom bridge, pass `--network NETWORK`. If the
+advertised address is for clients outside Docker, use `--endpoint HOST:PORT`
+with the UDP address reachable from that bridge.
+
+```sh
+python3 tools/test-wireguard.py \
+  --host fortis-wg-manual-node \
+  --url https://127.0.0.1:18443 \
+  --ca-file ./build/fortis-wg-manual-ca.pem
+```
+
+The script creates a separate client container and generates a key pair with
+`wg` inside it. It enrolls a temporary development device, approves the
+public key with `fortis wireguard approve`, and obtains the lease over HTTPS.
+It then routes an HTTPS health check through the new tunnel and checks the
+peer's successful handshake and byte counters. It revokes the temporary
+peer and device and removes its client container. Existing peers and the
+Node OS container are left running. The public dashboard may hide the
+transfer totals under its minimum-peer privacy rule. The test reads its own
+authenticated counters.
+
+### 4. Leave a dashboard and console running for manual checks
 
 The development lab is convenient for a browser walkthrough. These commands use the development-only unsigned installer on a disposable loopback host. The full test above uses a signed release.
 

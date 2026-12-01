@@ -253,32 +253,50 @@ LinkFailure ClassifyLinkFailure(std::string_view output) {
 }
 
 std::string RenderWireGuardPage() {
-  return R"WG(<!doctype html><html lang="en"><meta charset="utf-8">
+  return R"WG(<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WireGuard · FortisNet Node OS</title>
+<title>WireGuard | FortisNet Node</title>
 <style>
-:root{color-scheme:light dark;font:1rem system-ui}body{margin:0}main{margin:auto;padding:1.25rem;max-width:66rem}
-nav a{color:inherit}fieldset{border:0;padding:0;margin:1.25rem 0}select{font:inherit}
-dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:.8rem}
-dl div{border:1px solid #71809c;border-radius:.55rem;padding:.85rem}dd{margin:.4rem 0 0;font-weight:650}
-svg{display:block;width:100%;height:auto;border:1px solid #71809c;border-radius:.5rem}
-.chart{color:#367cf1}.secondary{color:#c06120}.scroll{overflow:auto;max-height:27rem}
-table{width:100%;border-collapse:collapse;text-align:right}td,th{padding:.35rem .6rem;white-space:nowrap}
-th:first-child,td:first-child{text-align:left}thead{position:sticky;top:0;background:Canvas}
-</style><main><nav><a href="/">FortisNet node</a></nav><h1>WireGuard</h1>
-<p id="state" role="status">Loading tunnel statistics…</p><dl id="summary"></dl>
-<label for="range">History</label> <select id="range"><option value="864">72 hours</option>
+.api-service-page{margin:0;color-scheme:dark;font:16px/1.6 system-ui,sans-serif;background:#0b1020;color:#e9edf7}
+.api-service-page a{color:#9ebfff}.api-service-grid{padding:clamp(.75rem,3vw,1.5rem)}
+.traffic-table{max-width:100%;overflow:auto}
+</style>
+<link rel="stylesheet" href="/assets/api-explorer.css">
+<link rel="stylesheet" href="/assets/service-traffic.css">
+<style>
+#plot{display:block;width:100%;height:175px;background:#101829;border-radius:7px}
+#history-panel thead{position:sticky;top:0;background:#151d2f}
+.wireguard-api-links{margin:.3rem 0;padding:0;list-style:none}
+.wireguard-api-links a{display:block;padding:.45rem .35rem;overflow-wrap:anywhere}
+</style></head>
+<body class="api-service-page"><div class="api-service-grid">
+<main class="api-service-content"><a href="/">&larr; FortisNet Node</a><h1>WireGuard</h1>
+<p id="state" role="status">Loading tunnel statistics…</p>
+<section id="history-panel" data-service-traffic aria-labelledby="traffic-heading">
+<h2 id="traffic-heading">Traffic per five minutes</h2>
+<div class="traffic-controls"><label>History
+<select id="range"><option value="864">72 hours</option>
 <option value="288">24 hours</option><option value="96" selected>8 hours</option>
-<option value="12">1 hour</option><option value="3">15 minutes</option></select>
-<a href="/wireguard.json">JSON report</a>
-<h2>Traffic per five minutes</h2><p><span class="chart">Received</span> · <span class="secondary">Sent</span></p>
+<option value="12">1 hour</option><option value="3">15 minutes</option></select></label></div>
+<dl id="summary" class="traffic-totals"></dl>
+<div class="traffic-legend"><span style="--series-color:#92aeeb">Received</span>
+<span style="--series-color:#65dcb3">Sent</span></div>
 <svg id="plot" viewBox="0 0 600 135" role="img" aria-label="WireGuard received and sent bytes over time"></svg>
-<p>Times are UTC. Unobserved intervals are left blank. The current interval is partial.</p>
-<div class="scroll"><table><thead><tr><th scope="col">Start (UTC)</th><th scope="col">Received</th>
+<p class="traffic-note">Times are UTC. Unobserved intervals are left blank. The current interval is partial.</p>
+<noscript>Enable JavaScript to view traffic history.</noscript>
+<div class="traffic-table" tabindex="0" role="region" aria-label="WireGuard traffic history">
+<table><thead><tr><th scope="col">Start (UTC)</th><th scope="col">Received</th>
 <th scope="col">Sent</th><th scope="col">Recent peers</th><th scope="col">UDP drops</th>
 <th scope="col">Peer drops</th><th scope="col">Aggregate drops</th><th scope="col">Approvals</th>
 <th scope="col">Refusals</th><th scope="col">Expiries</th><th scope="col">Revocations</th></tr></thead>
-<tbody id="history"></tbody></table></div></main>
+<tbody id="history"></tbody></table></div></section></main>
+<aside class="api-service-panel" aria-label="Available API">
+<details class="api-service-menu" open><summary>Available API</summary><div>
+<ul class="wireguard-api-links">
+<li><a href="/docs#tag-WireGuard">WireGuard API documentation</a></li>
+<li><a href="/wireguard.json">Current statistics (JSON)</a></li>
+<li><a href="/wireguard-history.json">Traffic history (JSON)</a></li>
+</ul></div></details></aside></div>
 <script>
 const byId=id=>document.getElementById(id), number=new Intl.NumberFormat(), fm=n=>number.format(n);
 let report, history={buckets:[]}, historyBucket=-1;
@@ -288,7 +306,7 @@ function draw(){
   const rows=report.buckets.filter(row=>row.startMs>=start);
   const max=Math.max(1,...rows.flatMap(r=>[r.rxBytes,r.txBytes]).filter(v=>v!==undefined));
   const chart=byId('plot'); chart.replaceChildren();
-  for(const [metric,color] of [['rxBytes','#367cf1'],['txBytes','#c06120']]){
+  for(const [metric,color] of [['rxBytes','#92aeeb'],['txBytes','#65dcb3']]){
     const path=document.createElementNS('http://www.w3.org/2000/svg','path'); let points='', last=-1;
     for(const row of rows){
       if(row[metric]===undefined){last=-1;continue;}
@@ -341,7 +359,7 @@ async function refresh(){
   } catch { byId('state').textContent='WireGuard statistics are unavailable.'; }
 }
 byId('range').addEventListener('change',()=>{if(report)draw();}); refresh(); setInterval(refresh,10000);
-</script></html>)WG";
+</script></body></html>)WG";
 }
 
 }  // namespace fortis::host::wireguard
