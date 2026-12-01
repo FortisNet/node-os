@@ -325,6 +325,28 @@ class Kernel final : public KernelPort {
     }
   }
 
+  void Extend(const std::string&, unsigned address, uint64_t expiry) override {
+    Nft(LeaseRules(options_.Address(address), address, expiry, false));
+  }
+
+  void Relimit(const std::vector<BatchPeer>& peers) override {
+    std::string rules =
+        "flush chain inet fortis_wireguard vpn_in\n" + Lines("add rule inet fortis_wireguard vpn_in ", InputRules());
+    for (const char* chain : {"aggregate_in", "aggregate_out"})
+      rules.append("flush chain inet fortis_wireguard ")
+          .append(chain)
+          .append("\nadd rule inet fortis_wireguard ")
+          .append(chain)
+          .append(" ")
+          .append(AggregateRule())
+          .append("\n");
+    for (const auto& peer : peers)
+      rules += LeaseRules(options_.Address(peer.address), peer.address, peer.expiry, false);
+    // One transaction: the kernel switches from the old rules to the new
+    // ones at once, and a refusal leaves the old ones in force.
+    Nft(rules, 30);
+  }
+
   std::string PolicyText() override {
     // A thousand leases print about a megabyte of chains.
     return ReadTool({"/usr/sbin/nft", "list", "table", "inet", kTable}, 16 * 1024 * 1024, 10);
@@ -421,7 +443,11 @@ class Kernel final : public KernelPort {
     }
   }
 
-  std::string LeaseRules(const std::string& ip, unsigned address, uint64_t expiry) const {
+  // The rules of one lease. For a new lease they create its counter, chains
+  // and map entries. For an installed one (`fresh` false) they empty its
+  // chains and fill them again, which is how a deadline or a rate changes
+  // without the peer leaving the maps.
+  std::string LeaseRules(const std::string& ip, unsigned address, uint64_t expiry, bool fresh = true) const {
     const auto seconds = static_cast<time_t>(expiry / 1000);
     tm utc{};
     std::array<char, 32> timestamp{};
@@ -431,11 +457,13 @@ class Kernel final : public KernelPort {
     const auto deadline = Quote(timestamp.data());
     const auto rate = std::to_string(options_.peer_kbytes);
     const auto counter = "drops_" + std::to_string(address);
-    std::string rules = "add counter inet fortis_wireguard " + counter + "\n";
+    std::string rules = fresh ? "add counter inet fortis_wireguard " + counter + "\n" : std::string();
     for (const std::string_view direction : {"in", "out"}) {
       const auto chain = PeerChain(direction, address);
       const auto rule = "add rule inet fortis_wireguard " + chain;
-      rules.append("add chain inet fortis_wireguard ").append(chain).append("\n");
+      rules.append(fresh ? "add chain inet fortis_wireguard " : "flush chain inet fortis_wireguard ")
+          .append(chain)
+          .append("\n");
       rules.append(rule).append(" meta time >= ").append(deadline).append(" drop\n");
       // The peer's own limit comes first. Only traffic within it may spend
       // the budget all peers share, so one peer over its limit cannot use up
@@ -448,6 +476,7 @@ class Kernel final : public KernelPort {
           .append(" counter name peer_dropped drop\n");
       rules.append(rule).append(" jump aggregate_").append(direction).append("\n");
       rules.append(rule).append(" accept\n");
+      if (!fresh) continue;
       rules.append("add element inet fortis_wireguard peer_")
           .append(direction)
           .append(" { ")
@@ -466,14 +495,36 @@ class Kernel final : public KernelPort {
             "nft could not configure the WireGuard firewall");
   }
 
-  void SetupFirewall() {
-    const auto total = std::to_string(options_.total_kbytes);
-    const auto packets = std::to_string(options_.udp_packets);
-    const auto https = std::to_string(options_.https_port);
-    const auto address = options_.Address(1);
+  // The rules of the input chain, in order. The per-sender limits come
+  // first, then the limit all senders share, then the lease lookup and the
+  // drop of everything else from the tunnel.
+  std::vector<std::string> InputRules() const {
     const auto port = std::to_string(options_.port);
     const auto source = std::to_string(options_.udp_source_packets);
     const auto source_burst = std::to_string(UdpBurst(options_.udp_source_packets));
+    return {"udp dport " + port + " update @udp_ipv4 { ip saddr limit rate over " + source + "/second burst " +
+                source_burst + " packets } counter name udp_dropped drop",
+            "udp dport " + port + " update @udp_ipv6 { ip6 saddr limit rate over " + source + "/second burst " +
+                source_burst + " packets } counter name udp_dropped drop",
+            "udp dport " + port + " limit rate over " + std::to_string(options_.udp_packets) + "/second burst " +
+                std::to_string(UdpBurst(options_.udp_packets)) + " packets counter name udp_dropped drop",
+            "iifname \"fortis-wg0\" ip daddr " + options_.Address(1) + " tcp dport " +
+                std::to_string(options_.https_port) + " ip saddr vmap @peer_in",
+            "iifname \"fortis-wg0\" drop"};
+  }
+  std::string AggregateRule() const {
+    return "limit rate over " + std::to_string(options_.total_kbytes) +
+           " kbytes/second counter name total_dropped drop";
+  }
+  static std::string Lines(std::string_view prefix, const std::vector<std::string>& rules) {
+    std::string text;
+    for (const auto& rule : rules) text.append(prefix).append(rule).append("\n");
+    return text;
+  }
+
+  void SetupFirewall() {
+    const auto https = std::to_string(options_.https_port);
+    const auto address = options_.Address(1);
     std::string rules =
         // Start from an empty table whether or not one exists. `destroy table`
         // would say the same in one line but needs Linux 6.3.
@@ -489,21 +540,8 @@ class Kernel final : public KernelPort {
         "  set udp_ipv6 { type ipv6_addr; flags dynamic; size 4096; }\n"
         "  counter udp_dropped {}\n  counter peer_dropped {}\n  counter total_dropped {}\n"
         "  chain vpn_in {\n"
-        "    type filter hook input priority -10; policy accept;\n"
-        "    udp dport " +
-        port + " update @udp_ipv4 { ip saddr limit rate over " + source + "/second burst " + source_burst +
-        " packets } counter name udp_dropped drop\n"
-        "    udp dport " +
-        port + " update @udp_ipv6 { ip6 saddr limit rate over " + source + "/second burst " + source_burst +
-        " packets } counter name udp_dropped drop\n"
-        "    udp dport " +
-        std::to_string(options_.port) + " limit rate over " + packets + "/second burst " +
-        std::to_string(UdpBurst(options_.udp_packets)) +
-        " packets counter name udp_dropped drop\n"
-        "    iifname \"fortis-wg0\" ip daddr " +
-        address + " tcp dport " + https +
-        " ip saddr vmap @peer_in\n"
-        "    iifname \"fortis-wg0\" drop\n"
+        "    type filter hook input priority -10; policy accept;\n" +
+        Lines("    ", InputRules()) +
         "  }\n  chain vpn_out {\n"
         "    type filter hook output priority -10; policy accept;\n"
         "    oifname \"fortis-wg0\" ip saddr " +
@@ -513,15 +551,8 @@ class Kernel final : public KernelPort {
         "  }\n  chain vpn_forward {\n"
         "    type filter hook forward priority -10; policy accept;\n"
         "    iifname \"fortis-wg0\" drop\n    oifname \"fortis-wg0\" drop\n"
-        "  }\n  chain aggregate_in {\n"
-        "    limit rate over " +
-        total +
-        " kbytes/second counter name total_dropped drop\n"
-        "  }\n  chain aggregate_out {\n"
-        "    limit rate over " +
-        total +
-        " kbytes/second counter name total_dropped drop\n"
-        "  }\n}\n";
+        "  }\n  chain aggregate_in {\n    " +
+        AggregateRule() + "\n  }\n  chain aggregate_out {\n    " + AggregateRule() + "\n" + "  }\n}\n";
     if (machine_) {
       rules +=
           "flush chain inet fortis wireguard_input\nflush chain inet fortis wireguard_output\n"
@@ -713,9 +744,13 @@ int Serve(const fs::path& state, const fs::path& published, const fs::path& conf
           // or firewall rules take effect here, and the peers stay connected.
           bool applied = false;
           try {
-            applied = ApplySoftOptions(read_options(), &options);
+            const auto change = ApplySoftOptions(read_options(), &options);
+            // New rate limits are written into the rules that hold them.
+            if (change == Applied::kLimits) kernel.Relimit(leases.ClaimedPeers());
+            applied = change != Applied::kRestart;
           } catch (const std::exception& error) {
-            std::cerr << "WireGuard settings were not read: " << error.what() << '\n';
+            // The settings may be half applied. A restart applies all of them.
+            std::cerr << "WireGuard settings were not applied in place: " << error.what() << '\n';
           }
           Reply(client.get(), applied ? "OK" : "RESTART");
           continue;
@@ -798,8 +833,10 @@ int Operator(int argc, char** argv) {
               (action == "peer-endpoint" && argc == 3 && Device(argv[1]) && NumericEndpoint(argv[2])) ||
               (action == "preshared-key" && argc == 3 && Device(argv[1])) ||
               (action == "peer" && (argc == 2 || argc == 3) && Device(argv[1])) ||
-              ((action == "revoke" || action == "block" || action == "unblock") && argc == 2 && Device(argv[1])),
-          "usage: fortis wireguard status|peers|peer DEVICE [PAGE]|approve DEVICE PUBLIC_KEY|revoke DEVICE|"
+              ((action == "revoke" || action == "block" || action == "unblock" || action == "renew") && argc == 2 &&
+               Device(argv[1])),
+          "usage: fortis wireguard status|peers [PAGE]|peer DEVICE [PAGE]|approve DEVICE PUBLIC_KEY|revoke DEVICE|"
+          "renew DEVICE|"
           "keepalive DEVICE SECONDS|peer-endpoint DEVICE IP:PORT|preshared-key DEVICE FILE|off|"
           "show FIELD|blocked|block DEVICE|unblock DEVICE|reload");
   std::string request(action);

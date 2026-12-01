@@ -66,6 +66,16 @@ struct FakeKernel final : KernelPort {
     }
     return true;
   }
+  bool fail_extend = false;
+  unsigned extended = 0, relimited = 0;
+  uint64_t extended_to = 0;
+  void Extend(const std::string& key, unsigned address, uint64_t expiry) override {
+    if (fail_extend) throw std::runtime_error("firewall refused the new deadline");
+    CHECK(peers.at(key) == address);  // Only an installed peer is extended, and it is not reinstalled.
+    ++extended;
+    extended_to = expiry;
+  }
+  void Relimit(const std::vector<BatchPeer>& batch) override { relimited += static_cast<unsigned>(batch.size()) + 1; }
   std::string CountersText() override { return PolicyText(); }
   std::string MapsText() override { return PolicyText(); }
   HostReading ReadHost() override { return {.cpu_total = 1000, .cpu_softirq = 50, .rx_packets = 7}; }
@@ -512,17 +522,67 @@ void SettingsThatNeedNoRestart() {
   wanted.enroll_cooldown_seconds = 5;
   wanted.public_min_peers = 1;
   wanted.endpoint = "b.test:2";
-  CHECK(ApplySoftOptions(wanted, &current));
+  CHECK(ApplySoftOptions(wanted, &current) == Applied::kInPlace);
   CHECK(current.peer_limit == 1000 && current.lease_seconds == 600 && current.delegated &&
         current.endpoint == "b.test:2");
-  // A rate limit is written into firewall rules, a port into the interface.
-  for (const auto change : {&Options::peer_kbytes, &Options::total_kbytes, &Options::udp_packets, &Options::port,
-                            &Options::subnet_bits, &Options::https_port}) {
+  // A rate limit is written into firewall rules: it is copied, and the caller rewrites the rules.
+  for (const auto change :
+       {&Options::peer_kbytes, &Options::total_kbytes, &Options::udp_packets, &Options::udp_source_packets}) {
+    auto other = current;
+    other.*change += 1;
+    CHECK(ApplySoftOptions(other, &current) == Applied::kLimits && current.*change == other.*change);
+  }
+  // The port, the subnet and the node's HTTPS port belong to the interface: nothing is copied.
+  for (const auto change : {&Options::port, &Options::subnet_bits, &Options::https_port}) {
     auto other = current;
     other.*change += 1;
     other.peer_limit = 5;
-    CHECK(!ApplySoftOptions(other, &current) && current.peer_limit == 1000);
+    CHECK(ApplySoftOptions(other, &current) == Applied::kRestart && current.peer_limit == 1000);
   }
+}
+
+void RenewalKeepsTheSession() {
+  Fixture f;
+  f.options.delegated = true;
+  const auto a = Id('a');
+  const auto first = f.Node("enroll " + a + " " + K('k'));
+  const auto deadline = f.wall + 100'000;
+  // More than half of the term is left: nothing changes, however often the device asks.
+  f.Advance(30);
+  CHECK(f.Node("renew " + a + " " + K('k')) == first && f.kernel.extended == 0);
+  // Less than half is left: a full term from now, on the same peer and address.
+  f.Advance(30);
+  const auto renewed = f.Node("renew " + a + " " + K('k'));
+  CHECK(Has(renewed, "\"address\":\"10.9.8.2/32\"") &&
+        Has(renewed, "\"expiresAtMs\":" + std::to_string(f.wall + 100'000)));
+  CHECK(f.kernel.extended == 1 && f.kernel.extended_to == f.wall + 100'000 && f.kernel.peers.size() == 1);
+  CHECK(Has(f.File("state/peers"), a + " " + K('k') + " " + std::to_string(f.wall + 100'000) + " 2 "));
+  CHECK(f.Node("enroll " + a + " " + K('k')) == renewed);
+  // The lease outlives its first deadline, and ends at the new one on both clocks.
+  f.Advance(60);
+  CHECK(f.wall > deadline);
+  f.leases->Expire();
+  CHECK(f.kernel.peers.size() == 1);
+  f.Advance(40);
+  f.leases->Expire();
+  CHECK(f.kernel.peers.empty() && f.Node("renew " + a + " " + K('k')) == "MISSING");
+  // Refusals: another key, a lease that was never claimed, a blocked device, an unknown device.
+  const auto b = Id('b');
+  CHECK(f.Node("enroll " + a + " " + K('k')).starts_with('{'));
+  f.Advance(70);
+  CHECK(f.Node("renew " + a + " " + K('x')) == "DENIED" && f.Node("renew " + b + " " + K('m')) == "MISSING");
+  // The firewall refuses the new rules: the old deadline stands and the peer stays.
+  f.kernel.fail_extend = true;
+  const auto before = f.File("state/peers");
+  CHECK(f.Node("renew " + a + " " + K('k')) == "UNAVAILABLE" && f.File("state/peers") == before);
+  CHECK(f.kernel.peers.size() == 1 && !f.kernel.closed);
+  f.kernel.fail_extend = false;
+  // Operator-managed: the device cannot extend its own lease, the administrator can.
+  f.options.delegated = false;
+  CHECK(f.Node("renew " + a + " " + K('k')) == "DENIED");
+  CHECK(f.Root("renew " + a).starts_with('{') && f.kernel.extended == 2);
+  CHECK(f.Root("approve " + b + " " + K('m')) == "OK" && f.Root("renew " + b) == "DENIED");  // not claimed
+  CHECK(f.Root("block " + a) == "OK" && f.Root("renew " + a) == "MISSING");
 }
 
 void Validators() {
@@ -549,6 +609,7 @@ int main() {
     LeasesWhileTheServiceIsOff();
     AThousandLeases();
     SettingsThatNeedNoRestart();
+    RenewalKeepsTheSession();
     Validators();
   } catch (const std::exception& error) {
     std::cerr << "wireguard_leases_test: unexpected exception: " << error.what() << '\n';

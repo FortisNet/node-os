@@ -369,6 +369,23 @@ def exercise(args, scratch, host, client):
     assert 'firewall policy is missing' in wireguard_status(host)['lastFailure']['reason']
     assert claim(host, keys[0], token) == (200, fresh)
     assert fresh['address'].split('/')[0] in host.shell(['nft', 'list', 'map', 'inet', 'fortis_wireguard', 'peer_in']).stdout
+    # A longer lease term and a new peer rate take effect in the running
+    # helper. The administrator then renews the lease: the peer keeps its
+    # WireGuard entry and address, and its firewall chain gets the new
+    # deadline and the new rate.
+    helper = helper_pid(host)
+    number = fresh['address'].split('/')[0].rsplit('.', 1)[1]
+    host.fortis('wireguard', 'set', 'LEASE_SECONDS', '3600')
+    host.fortis('wireguard', 'set', 'PEER_KBYTES', '512')
+    until(lambda: wireguard_status(host).get('peerKbytesPerSecond') == 512 and
+          wireguard_status(host).get('leaseSeconds') == 3600, 'settings applied in place', 20)
+    assert '512 kbytes/second' in host.shell(['nft', 'list', 'chain', 'inet', 'fortis_wireguard', f'lease_in_{number}']).stdout
+    renewed = json.loads(host.fortis('wireguard', 'renew', device_id).stdout)
+    assert renewed['address'] == fresh['address'] and renewed['expiresAtMs'] > fresh['expiresAtMs'] + 1000 * 1000
+    assert claim(host, keys[0], token) == (200, renewed)
+    assert helper_pid(host) == helper
+    assert host.shell(['wg', 'show', 'fortis-wg0', 'peers']).stdout.strip() == keys[0]
+    assert fresh['address'].split('/')[0] in host.shell(['nft', 'list', 'map', 'inet', 'fortis_wireguard', 'peer_out']).stdout
     check_console(host, device_id)
     # A device that leaves and enrolls again waits before its next fresh lease.
     host.fortis('wireguard', 'set', 'ENROLL_COOLDOWN', '30')
@@ -378,7 +395,8 @@ def exercise(args, scratch, host, client):
     assert own_peer(host, token, method='DELETE')[0] == 200
     assert claim(host, keys[0], token)[0] == 429
     print('Live service toggles, retained aggregate history, delegated enrollment and removal, operator override, '
-          'rejected lease record, offline lease commands, fail-closed firewall reconciliation and enrollment pause passed',
+          'rejected lease record, offline lease commands, fail-closed firewall reconciliation, settings and renewal '
+          'in place, and enrollment pause passed',
           flush=True)
     host.fortis('wireguard', 'off')
     until(lambda: host.shell(['test', '-S', '/run/fortis-wireguard/control.sock'], ok=None).returncode != 0,

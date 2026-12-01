@@ -98,6 +98,13 @@ class KernelPort {
   // batch is left then, and the caller installs the peers one by one to find
   // the one that cannot be installed.
   virtual bool AddAll(const std::vector<BatchPeer>& peers) = 0;
+  // Give an installed peer a later deadline. Its firewall rules are replaced
+  // in one transaction and its WireGuard entry is not touched, so the
+  // session goes on. Throws when the firewall refuses: nothing changed then.
+  virtual void Extend(const std::string& key, unsigned address, uint64_t expiry) = 0;
+  // Write the current rate limits into the rules of the input chain, the
+  // aggregate chains and every installed peer, in one transaction.
+  virtual void Relimit(const std::vector<BatchPeer>& peers) = 0;
   // Remove the firewall entries and then the peer. Throws when either fails.
   virtual void Remove(const std::string& key, unsigned address) = 0;
   virtual void Keepalive(const std::string& key, unsigned seconds) = 0;
@@ -156,6 +163,8 @@ class Leases {
   void Guard();
   void Checkpoint() const;
   void PreviousFailure(uint64_t at_ms, const std::string& reason);
+  // The claimed leases, as the kernel needs them to install or rewrite them.
+  std::vector<BatchPeer> ClaimedPeers() const;
 
  private:
   enum class Installed { kYes, kExpired, kFailed };
@@ -172,6 +181,8 @@ class Leases {
   bool AddressFree(unsigned address) const;
   std::string Approve(const std::string& id, const std::string& key);
   std::string Enroll(const std::string& id, const std::string& key);
+  std::string Renew(const std::string& id, const std::string* key);
+  std::string LeaseJson(const Lease& lease) const;
   std::string Revoke(const std::string& id);
   std::string SetKeepalive(const std::string& id, std::string_view value);
   std::string Status() const;
@@ -202,11 +213,16 @@ class Leases {
   std::string last_failure_ = "null";
 };
 
-// Copy the settings that take effect without rebuilding the interface: the
-// slot limit, lease length, delegation, the enrollment pause, the public
-// minimum and the advertised endpoint. False when another setting differs,
-// which needs a new interface or new firewall rules.
-bool ApplySoftOptions(const Options& wanted, Options* current);
+// What a change of settings needs from a running helper.
+enum class Applied {
+  kRestart,  // The address, subnet, ports or mark changed: a new interface. Nothing was copied.
+  kInPlace,  // Only settings the helper reads at each request changed. They were copied.
+  kLimits,   // Rate limits changed as well. All were copied, and the firewall rules must be rewritten.
+};
+// Copy the settings that take effect without a new interface: the slot
+// limit, lease length, delegation, the enrollment pause, the public minimum,
+// the advertised endpoint, and the rate limits.
+Applied ApplySoftOptions(const Options& wanted, Options* current);
 
 // A key file the administrator names: absolute, root-owned, mode 0600.
 std::optional<std::string> KeyMaterial(const std::filesystem::path& file);

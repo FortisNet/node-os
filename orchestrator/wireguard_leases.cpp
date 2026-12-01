@@ -80,7 +80,7 @@ unsigned Options::LastAddress() const {
   return static_cast<unsigned>(std::min<uint64_t>(kMaxPeers + 1, (uint64_t{1} << (32 - subnet_bits)) - 2));
 }
 
-bool ApplySoftOptions(const Options& wanted, Options* current) {
+Applied ApplySoftOptions(const Options& wanted, Options* current) {
   Options merged = *current;
   merged.endpoint = wanted.endpoint;
   merged.peer_limit = wanted.peer_limit;
@@ -88,13 +88,18 @@ bool ApplySoftOptions(const Options& wanted, Options* current) {
   merged.enroll_cooldown_seconds = wanted.enroll_cooldown_seconds;
   merged.public_min_peers = wanted.public_min_peers;
   merged.delegated = wanted.delegated;
-  const bool same = merged.gateway == wanted.gateway && merged.subnet_bits == wanted.subnet_bits &&
-                    merged.port == wanted.port && merged.udp_packets == wanted.udp_packets &&
-                    merged.udp_source_packets == wanted.udp_source_packets &&
-                    merged.peer_kbytes == wanted.peer_kbytes && merged.total_kbytes == wanted.total_kbytes &&
-                    merged.https_port == wanted.https_port && merged.fwmark == wanted.fwmark;
-  if (same) *current = merged;
-  return same;
+  if (merged.gateway != wanted.gateway || merged.subnet_bits != wanted.subnet_bits || merged.port != wanted.port ||
+      merged.https_port != wanted.https_port || merged.fwmark != wanted.fwmark)
+    return Applied::kRestart;
+  const bool limits = merged.udp_packets != wanted.udp_packets ||
+                      merged.udp_source_packets != wanted.udp_source_packets ||
+                      merged.peer_kbytes != wanted.peer_kbytes || merged.total_kbytes != wanted.total_kbytes;
+  merged.udp_packets = wanted.udp_packets;
+  merged.udp_source_packets = wanted.udp_source_packets;
+  merged.peer_kbytes = wanted.peer_kbytes;
+  merged.total_kbytes = wanted.total_kbytes;
+  *current = merged;
+  return limits ? Applied::kLimits : Applied::kInPlace;
 }
 
 std::vector<std::string> Words(const std::string& text) {
@@ -199,14 +204,7 @@ void Leases::Restore() {
   // All claimed leases go in together: one WireGuard call and one firewall
   // transaction, however many there are. If the kernel refuses the batch,
   // each lease is tried alone so that only the one at fault stays out.
-  std::vector<BatchPeer> batch;
-  batch.reserve(peers_.size());
-  for (const auto& [id, lease] : peers_) {
-    if (!lease.address) continue;
-    const auto secret = Secret(id);
-    batch.push_back({lease.key, lease.address, lease.expiry, lease.keepalive, lease.endpoint,
-                     fs::is_regular_file(secret) ? secret : fs::path()});
-  }
+  const auto batch = ClaimedPeers();
   if (!batch.empty() && !kernel_.AddAll(batch)) {
     for (auto peer = peers_.begin(); peer != peers_.end();) {
       if (peer->second.address && Install(peer->first, peer->second) == Installed::kExpired) peer = peers_.erase(peer);
@@ -218,6 +216,18 @@ void Leases::Restore() {
     std::cerr << "WireGuard lease records that could not be used were moved to " << file_.string() << ".rejected\n";
   }
   Save();
+}
+
+std::vector<BatchPeer> Leases::ClaimedPeers() const {
+  std::vector<BatchPeer> batch;
+  batch.reserve(peers_.size());
+  for (const auto& [id, lease] : peers_) {
+    if (!lease.address) continue;
+    const auto secret = Secret(id);
+    batch.push_back({lease.key, lease.address, lease.expiry, lease.keepalive, lease.endpoint,
+                     fs::is_regular_file(secret) ? secret : fs::path()});
+  }
+  return batch;
 }
 
 void Leases::Expire() {
@@ -257,6 +267,10 @@ std::string Leases::Handle(uid_t uid, const std::vector<std::string>& words) {
     if (words.size() == 3 && op == "enroll" && Device(words[1]) && PublicKey(words[2]))
       return Enroll(words[1], words[2]);
     if (words.size() == 3 && op == "self" && Device(words[1])) return Detail(words[1], words[2], true);
+    if (words.size() == 3 && op == "renew" && Device(words[1]) && PublicKey(words[2])) {
+      if (!options_.delegated) return "DENIED";
+      return Renew(words[1], &words[2]);
+    }
     if (words.size() == 2 && op == "leave" && Device(words[1])) {
       if (!options_.delegated) return "DENIED";
       return Revoke(words[1]);
@@ -304,6 +318,7 @@ std::string Leases::Handle(uid_t uid, const std::vector<std::string>& words) {
   }
   if (words.size() == 3 && op == "preshared-key" && Device(words[1])) return SetPresharedKey(words[1], words[2]);
   if (words.size() == 2 && op == "revoke" && Device(words[1])) return Revoke(words[1]);
+  if (words.size() == 2 && op == "renew" && Device(words[1])) return Renew(words[1], nullptr);
   return "INVALID";
 }
 
@@ -569,9 +584,45 @@ std::string Leases::Enroll(const std::string& id, const std::string& key) {
       return "UNAVAILABLE";
     }
   }
+  return LeaseJson(lease);
+}
+
+std::string Leases::LeaseJson(const Lease& lease) const {
   return "{\"serverPublicKey\":" + Quote(kernel_.Key()) + ",\"endpoint\":" + Quote(options_.endpoint) +
          ",\"address\":" + Quote(options_.Address(lease.address) + "/32") + ",\"allowedIps\":[" +
          Quote(options_.Address(1) + "/32") + "],\"expiresAtMs\":" + std::to_string(lease.expiry) + "}";
+}
+
+// Give a claimed lease a new full term without touching its WireGuard
+// entry, so the client keeps its session and its address. `key` is the
+// client's key when the device asks, and null when the administrator does.
+// While more than half of the term is left the lease is returned as it is:
+// asking often costs nothing and extends nothing.
+std::string Leases::Renew(const std::string& id, const std::string* key) {
+  const auto now = Now();
+  const auto found = peers_.find(id);
+  if (blocked_.contains(id) || found == peers_.end() || (key && found->second.key != *key) || !found->second.address ||
+      Expired(found->second, now)) {
+    history_.Record(now, Traffic{.refused = 1});
+    return found == peers_.end() ? "MISSING" : "DENIED";
+  }
+  auto& lease = found->second;
+  const uint64_t term = uint64_t{options_.lease_seconds} * 1000;
+  if (lease.expiry - now > term / 2) return LeaseJson(lease);
+  const uint64_t expiry = (now / 1000 + options_.lease_seconds) * 1000;
+  try {
+    kernel_.Extend(lease.key, lease.address, expiry);
+  } catch (const std::exception& error) {
+    if (updates::interrupted) throw;
+    // The rules are replaced in one transaction, so the old deadline stands.
+    std::cerr << "WireGuard lease was not renewed: " << error.what() << '\n';
+    return "UNAVAILABLE";
+  }
+  lease.expiry = expiry;
+  lease.steady_deadline = Steady() + std::chrono::milliseconds(expiry - now);
+  Save();
+  history_.Record(now, Traffic{.approved = 1});
+  return LeaseJson(lease);
 }
 
 std::string Leases::Revoke(const std::string& id) {

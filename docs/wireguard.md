@@ -142,6 +142,7 @@ The node application should decide when a client needs a new lease, should disco
 | --- | --- |
 | Confirm a lease or recover from a lost enrollment response | Repeat `POST /api/v1/wireguard/peers` with the same public key. A successful retry returns the same address and deadline. |
 | Show the device its connection state | Call `GET /api/v1/wireguard/peers/me` to read its counters, handshake and deadline. Show a lease as configured until there is a successful handshake. |
+| Keep a lease past its deadline | In delegated mode, send `POST /api/v1/wireguard/peers` with `{"publicKey": ..., "renew": true}` and the key of the current lease. While more than half of the lease time is left, the reply is the unchanged lease. Otherwise the lease gets a full new term from now. The peer keeps its address and its WireGuard session, so the client only stores the new `expiresAtMs`. In operator-managed mode the administrator runs `fortis wireguard renew DEVICE`. |
 | Remove the device's peer | In delegated mode, call `DELETE /api/v1/wireguard/peers/me`. The helper removes the kernel peer and its firewall entries and returns success if the lease is already absent. |
 | Replace the client's key or obtain a fresh lease | In delegated mode, remove the prior lease, then enroll with the chosen public key and apply the new returned configuration. Expect a short interruption. In operator-managed mode, the administrator revokes the old lease and approves the new key before the device claims it. |
 | Change keepalive, the administrator-specified peer endpoint, or a preshared key | Use the host commands in the [administrator reference](#administrator-commands). The current device API supports lease replacement. |
@@ -193,6 +194,7 @@ In the interactive console, press **9** or move to the **WireGuard** tab with th
 | `status`, `counters` | Read operational state or the aggregate report and history. |
 | `peers [PAGE]`, `peer DEVICE [PAGE]` | Inspect approved and active peers. `peers` lists 200 at a time: page 0 is the first 200. Also available while the service is off. A peer detail includes its observed and configured endpoint and its statistics history. |
 | `approve DEVICE PUBLIC_KEY`, `revoke DEVICE` | Reserve or remove an expiring peer lease. |
+| `renew DEVICE` | Give a claimed lease a full new term without disconnecting the peer. Does nothing while more than half of its time is left. |
 | `block DEVICE`, `unblock DEVICE`, `blocked` | Manage operator overrides to application enrollment. `revoke` and these three also work while the service is off. |
 | `keepalive DEVICE SECONDS` | Set the server-side keepalive interval. Zero clears it. |
 | `peer-endpoint DEVICE IP:PORT` | Set the peer endpoint using numeric IPv4 or bracketed IPv6. WireGuard can learn a new endpoint from authenticated traffic. |
@@ -217,7 +219,7 @@ fortis wireguard set LEASE_SECONDS 3600
 
 Changing `LEASE_SECONDS` applies to future approvals. Existing leases retain their deadlines. Lowering `PEERS` below the number of saved leases keeps those leases and refuses new approvals until enough have ended.
 
-`ENDPOINT`, `PEERS`, `LEASE_SECONDS`, `NODE_MANAGED`, `ENROLL_COOLDOWN` and `PUBLIC_MIN_PEERS` take effect in the running helper within a few seconds, and peers keep their sessions. The other settings are written into the interface or the firewall rules. Changing one of them restarts the helper, and clients establish a fresh handshake. `set` checks the whole configuration each time, so when widening the subnet set `ADDRESS` first, then `SUBNET_BITS`, then `PEERS`.
+`ENDPOINT`, `PEERS`, `LEASE_SECONDS`, `NODE_MANAGED`, `ENROLL_COOLDOWN`, `PUBLIC_MIN_PEERS` and the four rate limits (`UDP_PACKETS`, `UDP_SOURCE_PACKETS`, `PEER_KBYTES`, `TOTAL_KBYTES`) take effect in the running helper within a few seconds, and peers keep their sessions. For a rate limit the helper rewrites the affected firewall rules in one transaction. `ADDRESS`, `SUBNET_BITS`, `PORT` and `FWMARK` belong to the interface. Changing one of them restarts the helper, and clients establish a fresh handshake. `set` checks the whole configuration each time, so when widening the subnet set `ADDRESS` first, then `SUBNET_BITS`, then `PEERS`.
 
 While the service is off, `peers`, `blocked`, `revoke DEVICE`, `block DEVICE` and `unblock DEVICE` work on the saved leases directly, so access can be ended before the service is turned on again. `peers` then lists the device, key, deadline and whether the lease was claimed. To remove a device immediately and prevent it from re-enrolling in delegated mode, use `fortis wireguard block "$DEVICE_ID"`. Use `fortis wireguard unblock "$DEVICE_ID"` when the node application may issue it a new lease.
 
