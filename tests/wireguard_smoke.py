@@ -28,12 +28,13 @@ def device(host):
     return text_field(body, 1), text_field(body, 2)
 
 
-def claim(host, public_key, token=None):
+def claim(host, public_key, token=None, renew=False):
     headers = {'Content-Type': 'application/json'}
     if token:
         headers['Authorization'] = f'Bearer {token}'
     request = Request(host.url + '/api/v1/wireguard/peers',
-                      data=json.dumps({'publicKey': public_key}).encode(), headers=headers)
+                      data=json.dumps({'publicKey': public_key, **({'renew': True} if renew else {})}).encode(),
+                      headers=headers)
     try:
         with host.opener.open(request, timeout=3) as reply:
             assert reply.headers['Cache-Control'] == 'no-store'
@@ -386,6 +387,18 @@ def exercise(args, scratch, host, client):
     assert helper_pid(host) == helper
     assert host.shell(['wg', 'show', 'fortis-wg0', 'peers']).stdout.strip() == keys[0]
     assert fresh['address'].split('/')[0] in host.shell(['nft', 'list', 'map', 'inet', 'fortis_wireguard', 'peer_out']).stdout
+    # The device renews its own lease over HTTPS. With more than half of the
+    # term left nothing changes. After the term is doubled, half is no longer
+    # left, and the lease gets a full new term on the same peer.
+    assert claim(host, keys[0], token, renew=True) == (200, renewed)
+    host.fortis('wireguard', 'set', 'LEASE_SECONDS', '7200')
+    until(lambda: wireguard_status(host).get('leaseSeconds') == 7200, 'longer lease term', 20)
+    status, longer = claim(host, keys[0], token, renew=True)
+    assert status == 200 and longer['address'] == renewed['address']
+    assert longer['expiresAtMs'] > renewed['expiresAtMs'] + 1000 * 1000
+    assert claim(host, keys[1], token, renew=True)[0] == 403
+    assert claim(host, keys[1], another_token, renew=True)[0] == 404
+    assert helper_pid(host) == helper
     check_console(host, device_id)
     # A device that leaves and enrolls again waits before its next fresh lease.
     host.fortis('wireguard', 'set', 'ENROLL_COOLDOWN', '30')
