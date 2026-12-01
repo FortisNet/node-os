@@ -38,6 +38,9 @@ HERE = Path(__file__).resolve().parent
 OUTPUT = HERE / 'build-verify'
 REPORT = OUTPUT / 'report.json'
 STAGES = ('clang', 'gcc', 'sanitizers', 'analyzer', 'lint', 'cppcheck', 'python')
+# Tries to build the gate's own image, and the wait between them.
+GATE_IMAGE_BUILDS = 3
+GATE_IMAGE_WAIT_SECONDS = 60
 SKIPPED = {'.git', 'build', 'build-verify', 'build-release', 'dist', '__pycache__', '.DS_Store'}
 COMPILERS = {'clang': ('clang-18', 'clang++-18', ' -stdlib=libc++'), 'gcc': ('gcc-13', 'g++-13', ''),
              # With the GNU standard library: the fuzzing runtime Ubuntu ships is built for it.
@@ -184,12 +187,24 @@ def inside(selected):
     return 0 if report['inputs_unchanged'] and not any(s['returncode'] for s in report['stages'].values()) else 1
 
 
+def build_gate_image(recipe, tag):
+    # The build downloads Ubuntu packages. A mirror that does not answer fails
+    # the whole step and leaves nothing cached, so a later try starts clean.
+    for attempt in range(1, GATE_IMAGE_BUILDS + 1):
+        if subprocess.run(['docker', 'build', '-t', tag, '-'], input=recipe.read_bytes()).returncode == 0:
+            return
+        if attempt < GATE_IMAGE_BUILDS:
+            print(f'verify: the gate image did not build (try {attempt} of {GATE_IMAGE_BUILDS}); '
+                  f'trying again in {GATE_IMAGE_WAIT_SECONDS} seconds', flush=True)
+            time.sleep(GATE_IMAGE_WAIT_SECONDS)
+    sys.exit(f'verify: the gate image did not build in {GATE_IMAGE_BUILDS} tries')
+
+
 def outside(arguments):
     recipe = HERE / 'tools/Dockerfile.verify'
     tag = 'fortis-node-os-verify:' + hashlib.sha256(recipe.read_bytes()).hexdigest()[:12]
     if subprocess.run(['docker', 'image', 'inspect', tag], capture_output=True).returncode:
-        with recipe.open('rb') as source:
-            subprocess.run(['docker', 'build', '-t', tag, '-'], stdin=source, check=True)
+        build_gate_image(recipe, tag)
     # The archive is fetched here: the gate's container needs no network.
     subprocess.run([str(HERE / 'tools/fetch-mbedtls.sh')], check=True)
     command = ['docker', 'run', '--rm', '--init', '--network', 'none', '-v', f'{HERE}:/work', '-w', '/work',
