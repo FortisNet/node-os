@@ -136,7 +136,26 @@ jobs:
         run: |
           ./image/build-image.sh dist/node-release image/release-public.pem "dist/$VERSION"
           echo "commit=$(git rev-parse HEAD | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      # The next four steps each download their tool (syft or grype) from a
+      # GitHub release. That server now and then answers with an error for a
+      # moment, which failed the whole job before anything was scanned. Each
+      # step therefore has a second try: the first may fail without failing
+      # the job, and the second runs only then and decides.
       - name: List what is inside the x86_64 image (SPDX)
+        id: sbom-x86_64
+        continue-on-error: true
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: fortis-node-os:${{ steps.build.outputs.commit }}-x86_64
+          format: spdx-json
+          output-file: dist/image/fortis-node-os-x86_64-${{ steps.build.outputs.commit }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Wait before trying again
+        if: steps.sbom-x86_64.outcome == 'failure'
+        run: sleep 30
+      - name: List what is inside the x86_64 image (SPDX), second try
+        if: steps.sbom-x86_64.outcome == 'failure'
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: fortis-node-os:${{ steps.build.outputs.commit }}-x86_64
@@ -146,6 +165,21 @@ jobs:
           upload-release-assets: false
       - name: Look for known vulnerabilities in the x86_64 image
         id: scan-x86_64
+        continue-on-error: true
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          sbom: dist/image/fortis-node-os-x86_64-${{ steps.build.outputs.commit }}.spdx.json
+          output-format: table
+          output-file: ${{ runner.temp }}/vulnerabilities-x86_64.txt
+          # Reported, not enforced: a vulnerability is published on its own
+          # day, not by a commit. The weekly scan (scan.yml) is what fails.
+          fail-build: false
+      - name: Wait before trying again
+        if: steps.scan-x86_64.outcome == 'failure'
+        run: sleep 30
+      - name: Look for known vulnerabilities in the x86_64 image, second try
+        id: scan-x86_64-again
+        if: steps.scan-x86_64.outcome == 'failure'
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           sbom: dist/image/fortis-node-os-x86_64-${{ steps.build.outputs.commit }}.spdx.json
@@ -155,6 +189,20 @@ jobs:
           # day, not by a commit. The weekly scan (scan.yml) is what fails.
           fail-build: false
       - name: List what is inside the aarch64 image (SPDX)
+        id: sbom-aarch64
+        continue-on-error: true
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: fortis-node-os:${{ steps.build.outputs.commit }}-aarch64
+          format: spdx-json
+          output-file: dist/image/fortis-node-os-aarch64-${{ steps.build.outputs.commit }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Wait before trying again
+        if: steps.sbom-aarch64.outcome == 'failure'
+        run: sleep 30
+      - name: List what is inside the aarch64 image (SPDX), second try
+        if: steps.sbom-aarch64.outcome == 'failure'
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: fortis-node-os:${{ steps.build.outputs.commit }}-aarch64
@@ -164,6 +212,21 @@ jobs:
           upload-release-assets: false
       - name: Look for known vulnerabilities in the aarch64 image
         id: scan-aarch64
+        continue-on-error: true
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          sbom: dist/image/fortis-node-os-aarch64-${{ steps.build.outputs.commit }}.spdx.json
+          output-format: table
+          output-file: ${{ runner.temp }}/vulnerabilities-aarch64.txt
+          # Reported, not enforced: a vulnerability is published on its own
+          # day, not by a commit. The weekly scan (scan.yml) is what fails.
+          fail-build: false
+      - name: Wait before trying again
+        if: steps.scan-aarch64.outcome == 'failure'
+        run: sleep 30
+      - name: Look for known vulnerabilities in the aarch64 image, second try
+        id: scan-aarch64-again
+        if: steps.scan-aarch64.outcome == 'failure'
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           sbom: dist/image/fortis-node-os-aarch64-${{ steps.build.outputs.commit }}.spdx.json
