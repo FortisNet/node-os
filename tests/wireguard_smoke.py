@@ -28,12 +28,13 @@ def device(host):
     return text_field(body, 1), text_field(body, 2)
 
 
-def claim(host, public_key, token=None):
+def claim(host, public_key, token=None, renew=False):
     headers = {'Content-Type': 'application/json'}
     if token:
         headers['Authorization'] = f'Bearer {token}'
     request = Request(host.url + '/api/v1/wireguard/peers',
-                      data=json.dumps({'publicKey': public_key}).encode(), headers=headers)
+                      data=json.dumps({'publicKey': public_key, **({'renew': True} if renew else {})}).encode(),
+                      headers=headers)
     try:
         with host.opener.open(request, timeout=3) as reply:
             assert reply.headers['Cache-Control'] == 'no-store'
@@ -63,6 +64,13 @@ def wireguard_status(host):
 def public_stats(host):
     code, body = host.request('/wireguard.json')
     return json.loads(body) if code == 200 else {}
+
+
+def history_rows(host):
+    """The current interval from the report and the closed ones from the history file."""
+    code, body = host.request('/wireguard-history.json')
+    closed = json.loads(body)['buckets'] if code == 200 else []
+    return closed + public_stats(host).get('buckets', [])
 
 
 def check_console(host, device_id):
@@ -223,6 +231,11 @@ def exercise(args, scratch, host, client):
     assert json.loads(host.fortis('wireguard', 'peer', device_id).stdout)['configuredEndpoint'] == admin['remoteEndpoint']
     for marker in (device_id.encode(), keys[0].encode(), b'deviceId', b'lastHandshake', b'remoteEndpoint'):
         assert marker not in host.request('/wireguard.json')[1]
+    # One peer is fewer than the public minimum of three: the report keeps the
+    # counts and drops and leaves out the traffic of what is a single device.
+    report = public_stats(host)
+    assert report['trafficWithheld'] is True and report['configuredPeers'] == 1 and 'rxBytes' not in report
+    assert host.shell(['nft', 'list', 'set', 'inet', 'fortis_wireguard', 'udp_ipv4'], ok=None).returncode == 0
     print('Public aggregate dashboard, private peer history, and cross-device isolation passed', flush=True)
     print('Enrollment, peer cap, kernel handshake, and HTTPS-only access passed', flush=True)
 
@@ -313,6 +326,13 @@ def exercise(args, scratch, host, client):
     assert own_peer(host, token)[0] == 404
     # A record the helper cannot use is set aside. The helper still starts.
     host.shell(['sh', '-ec', 'echo "not a lease" >> /var/lib/fortis/state/wireguard/peers'])
+    # With the service off the administrator still manages leases and blocks.
+    host.fortis('wireguard', 'block', another_id)
+    assert json.loads(host.fortis('wireguard', 'blocked').stdout) == [another_id]
+    host.fortis('wireguard', 'unblock', another_id)
+    assert json.loads(host.fortis('wireguard', 'peers').stdout) == []
+    assert host.fortis('wireguard', 'approve', another_id, keys[1], ok=False).returncode != 0
+    host.fortis('wireguard', 'set', 'ENROLL_COOLDOWN', '0')
     host.fortis('wireguard', 'set', 'NODE_MANAGED', '1')
     host.fortis('wireguard', 'set', 'LEASE_SECONDS', '50')
     host.fortis('service', 'on', 'wireguard')
@@ -328,7 +348,7 @@ def exercise(args, scratch, host, client):
     assert device_id in json.loads(host.fortis('wireguard', 'blocked').stdout)
     host.fortis('wireguard', 'unblock', device_id)
     assert claim(host, keys[0], token)[0] == 200
-    assert any(row['expired'] for row in public_stats(host)['buckets'])
+    assert any(row['expired'] for row in history_rows(host))
     host.shell(['sh', '-ec', 'umask 077; wg genpsk >/tmp/test-peer.psk'])
     host.fortis('wireguard', 'preshared-key', device_id, '/tmp/test-peer.psk')
     assert own_peer(host, token)[1]['hasPresharedKey'] is True
@@ -341,14 +361,55 @@ def exercise(args, scratch, host, client):
     assert status == 200 and wireguard_status(host)['lastFailure'] is None
     before = helper_pid(host)
     host.shell(['nft', 'delete', 'table', 'inet', 'fortis_wireguard'])
+    # In a container nothing else filters the interface, so it must go down
+    # or away within about a second, well before the rules are back.
+    until(lambda: ',UP' not in host.shell(['ip', 'link', 'show', 'dev', 'fortis-wg0'], ok=None).stdout,
+          'interface closed without its firewall', 4)
     until(lambda: helper_pid(host) not in ('', before) and 'interface' in wireguard_status(host),
           'firewall reconciliation', 40)
-    assert 'no longer matches' in wireguard_status(host)['lastFailure']['reason']
+    assert 'firewall policy is missing' in wireguard_status(host)['lastFailure']['reason']
     assert claim(host, keys[0], token) == (200, fresh)
     assert fresh['address'].split('/')[0] in host.shell(['nft', 'list', 'map', 'inet', 'fortis_wireguard', 'peer_in']).stdout
+    # A longer lease term and a new peer rate take effect in the running
+    # helper. The administrator then renews the lease: the peer keeps its
+    # WireGuard entry and address, and its firewall chain gets the new
+    # deadline and the new rate.
+    helper = helper_pid(host)
+    number = fresh['address'].split('/')[0].rsplit('.', 1)[1]
+    host.fortis('wireguard', 'set', 'LEASE_SECONDS', '3600')
+    host.fortis('wireguard', 'set', 'PEER_KBYTES', '512')
+    until(lambda: wireguard_status(host).get('peerKbytesPerSecond') == 512 and
+          wireguard_status(host).get('leaseSeconds') == 3600, 'settings applied in place', 20)
+    assert '512 kbytes/second' in host.shell(['nft', 'list', 'chain', 'inet', 'fortis_wireguard', f'lease_in_{number}']).stdout
+    renewed = json.loads(host.fortis('wireguard', 'renew', device_id).stdout)
+    assert renewed['address'] == fresh['address'] and renewed['expiresAtMs'] > fresh['expiresAtMs'] + 1000 * 1000
+    assert claim(host, keys[0], token) == (200, renewed)
+    assert helper_pid(host) == helper
+    assert host.shell(['wg', 'show', 'fortis-wg0', 'peers']).stdout.strip() == keys[0]
+    assert fresh['address'].split('/')[0] in host.shell(['nft', 'list', 'map', 'inet', 'fortis_wireguard', 'peer_out']).stdout
+    # The device renews its own lease over HTTPS. With more than half of the
+    # term left nothing changes. After the term is doubled, half is no longer
+    # left, and the lease gets a full new term on the same peer.
+    assert claim(host, keys[0], token, renew=True) == (200, renewed)
+    host.fortis('wireguard', 'set', 'LEASE_SECONDS', '7200')
+    until(lambda: wireguard_status(host).get('leaseSeconds') == 7200, 'longer lease term', 20)
+    status, longer = claim(host, keys[0], token, renew=True)
+    assert status == 200 and longer['address'] == renewed['address']
+    assert longer['expiresAtMs'] > renewed['expiresAtMs'] + 1000 * 1000
+    assert claim(host, keys[1], token, renew=True)[0] == 403
+    assert claim(host, keys[1], another_token, renew=True)[0] == 404
+    assert helper_pid(host) == helper
     check_console(host, device_id)
+    # A device that leaves and enrolls again waits before its next fresh lease.
+    host.fortis('wireguard', 'set', 'ENROLL_COOLDOWN', '30')
+    until(lambda: wireguard_status(host).get('enrollCooldownSeconds') == 30, 'enrollment pause', 20)
+    assert own_peer(host, token, method='DELETE')[0] == 200
+    assert claim(host, keys[0], token)[0] == 200
+    assert own_peer(host, token, method='DELETE')[0] == 200
+    assert claim(host, keys[0], token)[0] == 429
     print('Live service toggles, retained aggregate history, delegated enrollment and removal, operator override, '
-          'rejected lease record, and firewall reconciliation passed',
+          'rejected lease record, offline lease commands, fail-closed firewall reconciliation, settings and renewal '
+          'in place, and enrollment pause passed',
           flush=True)
     host.fortis('wireguard', 'off')
     until(lambda: host.shell(['test', '-S', '/run/fortis-wireguard/control.sock'], ok=None).returncode != 0,

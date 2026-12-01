@@ -38,19 +38,38 @@ On a running host, you can also use `fortis wireguard set ENDPOINT node.example.
 | --- | --- | --- |
 | `FORTIS_NATIVE_WIREGUARD` | `0` | Set to `1` to enable the pilot on an HTTPS host. |
 | `FORTIS_NATIVE_WIREGUARD_ENDPOINT` | Required when enabled | Address a client can reach, such as `node.example.org:51820`. Accepts a hostname or IPv4 address. Use the external UDP port if NAT remaps it. |
-| `FORTIS_NATIVE_WIREGUARD_ADDRESS` | `10.247.172.1` | Gateway in an unused private IPv4 /24. Use a gateway ending in `.1`. Choose a subnet that also avoids collisions on your clients. |
+| `FORTIS_NATIVE_WIREGUARD_ADDRESS` | `10.247.172.1` | The node's tunnel address: the first address of an unused private IPv4 subnet of the size below. Choose a subnet that also avoids collisions on your clients. |
+| `FORTIS_NATIVE_WIREGUARD_SUBNET_BITS` | `24` | Prefix length of the tunnel subnet, from `16` to `24`. A /24 has room for 253 leases, a /22 for 1021, a /20 for 4093. With a wider subnet the address must be the first of that subnet, for example `10.247.160.1` for a /20. |
 | `FORTIS_NATIVE_WIREGUARD_PORT` | `51820` | Dedicated UDP listen port in the host namespace. |
-| `FORTIS_NATIVE_WIREGUARD_PEERS` | `32` | Maximum combined number of pending approvals and active peers. Maximum `128`. |
+| `FORTIS_NATIVE_WIREGUARD_PEERS` | `32` | Maximum combined number of pending approvals and active peers. Maximum `4096`, and no more than the subnet has room for. |
 | `FORTIS_NATIVE_WIREGUARD_LEASE_SECONDS` | `3600` | Seconds from operator approval to expiry, up to one day. |
 | `FORTIS_NATIVE_WIREGUARD_UDP_PACKETS` | `2000` | Total incoming encrypted UDP packets per second for the listener, shared by all senders. The burst is half a second of this rate and at least 64 packets. Includes handshakes. |
+| `FORTIS_NATIVE_WIREGUARD_UDP_SOURCE_PACKETS` | `1000` | Incoming encrypted UDP packets per second from one sending address, with the same burst rule. Clients behind one address share this limit. |
 | `FORTIS_NATIVE_WIREGUARD_PEER_KBYTES` | `256` | Per-peer decrypted traffic rate, applied independently to each direction. |
 | `FORTIS_NATIVE_WIREGUARD_TOTAL_KBYTES` | `1024` | Aggregate decrypted traffic rate, applied independently to each direction. A lower aggregate rate also bounds a single peer. |
 | `FORTIS_NATIVE_WIREGUARD_NODE_MANAGED` | `0` | Set to `1` to delegate lease creation and self-removal to the authenticated node application. |
+| `FORTIS_NATIVE_WIREGUARD_ENROLL_COOLDOWN` | `60` | In delegated mode, seconds a device waits after receiving a fresh lease before it can receive the next one. Zero turns the wait off. Repeating an enrollment for a lease the device holds is never delayed. |
+| `FORTIS_NATIVE_WIREGUARD_PUBLIC_MIN_PEERS` | `3` | The public report leaves out traffic and handshake figures while fewer peers than this are configured. Set `1` to always publish them. |
 | `FORTIS_NATIVE_WIREGUARD_FWMARK` | `0` | Set Linux’s unsigned mark on encrypted output. Zero clears the mark. |
 
 The rates use nftables byte-rate token buckets. Burst traffic can temporarily exceed the configured rate. The kernel drops excess packets so TCP can slow down and retry. A packet is checked against its peer's limit first, and only traffic within that limit counts against the aggregate rate. Ingress and egress have separate aggregate buckets.
 
-The UDP packet limit is one budget for the listener. It counts packets from every sender, including senders that hold no key, so a flood of junk packets to the UDP port can crowd out enrolled peers. Rising **UDP drops** while peers report stalls is the sign. Limit the source on the cloud firewall or router in front of the host. The limit does not track each sender because that needs an nftables set with expiring entries, which this pilot avoids. Both protections are specific to WireGuard traffic. Upstream bandwidth and the node’s shared HTTPS connection and processing limits still apply. Choose rate limits that leave capacity for public clients. For a stricter separation of public and tunnel requests, a later milestone can add separate listeners or request budgets.
+Encrypted UDP packets pass two limits. The first counts each sending address on its own, so one sender cannot use up the listener. The second is one budget for all senders. A sender who forges source addresses can still fill the shared budget and crowd out enrolled peers. Rising **UDP drops** while peers report stalls is the sign. Limit the source on the cloud firewall or router in front of the host.
+
+The per-sender limit keeps one firewall set entry per address, up to 4096 for IPv4 and 4096 for IPv6. The entries do not expire by themselves. The helper empties both sets once a minute, which also resets the per-sender buckets. When a set is full, new senders are held by the shared limit alone. This pilot avoids firewall sets whose entries expire by timer.
+
+### Many users at once
+
+A thousand users need more than a thousand leases. Size these together.
+
+| What | Setting | Note |
+| --- | --- | --- |
+| Leases | `fortis wireguard set ADDRESS 10.247.160.1`, then `SUBNET_BITS 20`, then `PEERS 1100` | A /24 holds 253 leases. |
+| Traffic limits | `UDP_PACKETS`, `UDP_SOURCE_PACKETS`, `PEER_KBYTES`, `TOTAL_KBYTES` | The defaults are for a pilot: 2000 packets and 1024 kbytes a second for everyone together. Users behind one address share `UDP_SOURCE_PACKETS`. |
+| HTTPS connections | `fortis env set FORTIS_HTTPS_MAX_CONNECTIONS` | The node accepts 256 connections by default, tunnel and public together. Each connection in use costs about 60 KiB of memory, so 2048 need about 120 MiB. Every tunnel user has an own address, so the per-address limit of 224 does not need raising for them. |
+| HTTP workers | Nothing to set | Four workers always run. The node starts more while requests wait and retires them when idle, up to four per processor (at least 8, at most 32). `fortis env set FORTIS_HTTP_MAX_WORKERS` overrides that maximum, and `4` keeps the pool fixed. |
+
+`fortis env set NAME` reads the value from standard input and restarts the node. See the node's [HTTPS limits](https://github.com/FortisNet/node/blob/main/docs/native-https.md) for the ranges. Watch `host` in `fortis wireguard status` while users connect: rising `udpReceiveBufferErrors` or `softnetDropped` mean the host cannot keep up with the packets, and `cpuSoftirqTicks` shows the processor time spent on them.
 
 ### Turn it on and check the result
 
@@ -123,11 +142,14 @@ The node application should decide when a client needs a new lease, should disco
 | --- | --- |
 | Confirm a lease or recover from a lost enrollment response | Repeat `POST /api/v1/wireguard/peers` with the same public key. A successful retry returns the same address and deadline. |
 | Show the device its connection state | Call `GET /api/v1/wireguard/peers/me` to read its counters, handshake and deadline. Show a lease as configured until there is a successful handshake. |
+| Keep a lease past its deadline | In delegated mode, send `POST /api/v1/wireguard/peers` with `{"publicKey": ..., "renew": true}` and the key of the current lease. While more than half of the lease time is left, the reply is the unchanged lease. Otherwise the lease gets a full new term from now. The peer keeps its address and its WireGuard session, so the client only stores the new `expiresAtMs`. In operator-managed mode the administrator runs `fortis wireguard renew DEVICE`. |
 | Remove the device's peer | In delegated mode, call `DELETE /api/v1/wireguard/peers/me`. The helper removes the kernel peer and its firewall entries and returns success if the lease is already absent. |
 | Replace the client's key or obtain a fresh lease | In delegated mode, remove the prior lease, then enroll with the chosen public key and apply the new returned configuration. Expect a short interruption. In operator-managed mode, the administrator revokes the old lease and approves the new key before the device claims it. |
 | Change keepalive, the administrator-specified peer endpoint, or a preshared key | Use the host commands in the [administrator reference](#administrator-commands). The current device API supports lease replacement. |
 
-Revocation and a fresh claim can change the assigned address. Reapply every field from the new response. Revoking the API bearer token prevents further authenticated API calls. Revoke or block the WireGuard lease as well when the tunnel itself must close immediately.
+Revocation and a fresh claim can change the assigned address. Reapply every field from the new response. In delegated mode a device that received a fresh lease waits `ENROLL_COOLDOWN` seconds before the next one. The enrollment returns `429` with `Retry-After` until then.
+
+When a device is revoked through the node's device API, the node asks the helper to end that device's lease, in operator-managed mode too. A bearer token that merely expires does not end the lease. Revoke or block the WireGuard lease when the tunnel itself must close immediately.
 
 To end the current lease as the administrator, run:
 
@@ -140,7 +162,9 @@ An ordinary `revoke` ends the current lease. The delegated application can issue
 
 ## Dashboard and statistics
 
-The **WireGuard Protocol** service links to `/wireguard`. The page and `/wireguard.json` are public. They show aggregate traffic, recent handshakes, peer and slot counts, firewall drops by policy, and lease actions. The chart uses five-minute UTC buckets across up to 72 hours. A recent peer completed a handshake in the last three minutes. An omitted bucket means no observation. Current counters can reset when an interface or peer is recreated, so collection calculates nonnegative changes per counter and retains earlier aggregate buckets. The helper checkpoints aggregate history once a minute and on orderly shutdown. Peer history remains in helper memory for the current lease.
+The **WireGuard Protocol** service links to `/wireguard`. The page, `/wireguard.json` and `/wireguard-history.json` are public. They show aggregate traffic, recent handshakes, peer and slot counts, firewall drops by policy, and lease actions. `/wireguard.json` holds the current counters and the current five-minute bucket and is rewritten every five seconds. `/wireguard-history.json` holds the closed buckets and is rewritten once per bucket. The page reads both.
+
+With one or two peers the aggregate traffic is the activity of individual devices. While fewer peers than `PUBLIC_MIN_PEERS` are configured, the public report sets `trafficWithheld` and leaves out received and sent bytes and the count of recent handshakes, in the current figures and in each bucket sampled in that state. Peer and slot counts, drops and lease actions stay. The administrator reads the traffic of each peer with `fortis wireguard peers`. The chart uses five-minute UTC buckets across up to 72 hours. A recent peer completed a handshake in the last three minutes. An omitted bucket means no observation. Current counters can reset when an interface or peer is recreated, so collection calculates nonnegative changes per counter and retains earlier aggregate buckets. The helper checkpoints aggregate history once a minute and on orderly shutdown. Peer history remains in helper memory for the current lease.
 
 The report distinguishes disabled, current samples, stale samples and a kernel that rejects the WireGuard link type. A disabled host can have an unknown kernel capability until the first activation attempt. Kernel byte counters measure tunnel traffic, and firewall drops count packets. HTTPS status, latency and per-route request totals are recorded separately by the node’s service telemetry.
 
@@ -156,6 +180,8 @@ curl --fail -H "Authorization: Bearer $DEVICE_TOKEN" \
   'https://node.example.org/api/v1/wireguard/peers/me?page=0'
 ```
 
+Both the status command and `/wireguard.json` carry a `host` object with counters the kernel keeps anyway, so reading them adds nothing to the path of a packet: processor time in clock ticks for all processors (`cpuTicks`, of which `cpuSystemTicks` and `cpuSoftirqTicks`, where packet handling and encryption show up), datagrams the host could not take in (`udpInErrors`, `udpReceiveBufferErrors`), packets dropped before any protocol saw them (`softnetDropped`, `softnetSqueezed`), and packets, drops and errors of the tunnel interface. They count from boot or from the creation of the interface. Compare two readings to get a rate.
+
 RX and TX are measured from the node's point of view. RX means the node received tunnel traffic and TX means it sent traffic. Use the CLI to see an individual device ID, peer key or remote endpoint as the host administrator. The public report omits those fields. A helper restart resets the per-peer sample history and may lose aggregate changes since the last checkpoint after a crash. A restart of the application worker alone leaves the host helper and kernel interface in place.
 
 ## Administrator commands
@@ -166,14 +192,15 @@ In the interactive console, press **9** or move to the **WireGuard** tab with th
 | --- | --- |
 | `on`, `off`, `reload` | Control the managed interface. |
 | `status`, `counters` | Read operational state or the aggregate report and history. |
-| `peers`, `peer DEVICE [PAGE]` | Inspect approved and active peers. A peer detail includes its observed and configured endpoint and its statistics history. |
+| `peers [PAGE]`, `peer DEVICE [PAGE]` | Inspect approved and active peers. `peers` lists 200 at a time: page 0 is the first 200. Also available while the service is off. A peer detail includes its observed and configured endpoint and its statistics history. |
 | `approve DEVICE PUBLIC_KEY`, `revoke DEVICE` | Reserve or remove an expiring peer lease. |
-| `block DEVICE`, `unblock DEVICE`, `blocked` | Manage operator overrides to application enrollment. |
+| `renew DEVICE` | Give a claimed lease a full new term without disconnecting the peer. Does nothing while more than half of its time is left. |
+| `block DEVICE`, `unblock DEVICE`, `blocked` | Manage operator overrides to application enrollment. `revoke` and these three also work while the service is off. |
 | `keepalive DEVICE SECONDS` | Set the server-side keepalive interval. Zero clears it. |
 | `peer-endpoint DEVICE IP:PORT` | Set the peer endpoint using numeric IPv4 or bracketed IPv6. WireGuard can learn a new endpoint from authenticated traffic. |
 | `preshared-key DEVICE FILE\|off` | Install an optional preshared key from an absolute root-owned mode-0600 file, or clear it. Configure the same secret on the client. |
 | `set-server-key [FILE]` | Generate a server key or import a root-owned mode-0600 key file while the tunnel is off. Clients need the new server public key. |
-| `set OPTION VALUE` | Set the advertised endpoint, tunnel address, listen port, peer limit, lease time, traffic caps, delegation or firewall mark. Use the suffixes from the settings table. |
+| `set OPTION VALUE` | Set the advertised endpoint, tunnel address, listen port, peer limit, lease time, traffic caps, delegation, enrollment pause, public minimum or firewall mark. Use the suffixes from the settings table. |
 | `show FIELD` | View `interfaces`, `public-key`, `listen-port`, `fwmark`, `peers`, `endpoints`, `allowed-ips`, `latest-handshakes`, `transfer` or `persistent-keepalive`. |
 
 Use `fortis help` to find the commands at the host shell. In the **WireGuard** tab, press Enter and type `status`, `peer DEVICE`, or another subcommand, then press Enter again to return after reading its output. Press `q` to leave the console. On the **Services** tab, move to **WireGuard Protocol** and use Space to turn it on or off. The same setting is available as `fortis service on wireguard` and `fortis service off wireguard`.
@@ -190,15 +217,19 @@ fortis wireguard set NODE_MANAGED 1
 fortis wireguard set LEASE_SECONDS 3600
 ```
 
-Changing `LEASE_SECONDS` applies to future approvals. Existing leases retain their deadlines. To remove a device immediately and prevent it from re-enrolling in delegated mode, use `fortis wireguard block "$DEVICE_ID"`. Use `fortis wireguard unblock "$DEVICE_ID"` when the node application may issue it a new lease.
+Changing `LEASE_SECONDS` applies to future approvals. Existing leases retain their deadlines. Lowering `PEERS` below the number of saved leases keeps those leases and refuses new approvals until enough have ended.
+
+`ENDPOINT`, `PEERS`, `LEASE_SECONDS`, `NODE_MANAGED`, `ENROLL_COOLDOWN`, `PUBLIC_MIN_PEERS` and the four rate limits (`UDP_PACKETS`, `UDP_SOURCE_PACKETS`, `PEER_KBYTES`, `TOTAL_KBYTES`) take effect in the running helper within a few seconds, and peers keep their sessions. For a rate limit the helper rewrites the affected firewall rules in one transaction. `ADDRESS`, `SUBNET_BITS`, `PORT` and `FWMARK` belong to the interface. Changing one of them restarts the helper, and clients establish a fresh handshake. `set` checks the whole configuration each time, so when widening the subnet set `ADDRESS` first, then `SUBNET_BITS`, then `PEERS`.
+
+While the service is off, `peers`, `blocked`, `revoke DEVICE`, `block DEVICE` and `unblock DEVICE` work on the saved leases directly, so access can be ended before the service is turned on again. `peers` then lists the device, key, deadline and whether the lease was claimed. To remove a device immediately and prevent it from re-enrolling in delegated mode, use `fortis wireguard block "$DEVICE_ID"`. Use `fortis wireguard unblock "$DEVICE_ID"` when the node application may issue it a new lease.
 
 The managed interface derives allowed addresses from leases and permits HTTPS to one host address. The packaged `wg` command provides native configuration-file management and key generation for separately administered interfaces. Private and preshared key values are kept in root-owned files.
 
-The server key and lease records are root-only under `/var/lib/fortis/state/wireguard`. A node update or restart leaves the helper running. On a helper restart it rebuilds the interface from unexpired records and reuses the same server key. Clients establish a fresh handshake, and per-peer counters start over. The kernel checks each packet against the lease deadline even when the helper is paused. Keep the host clock synchronized. The helper removes the expired peer and frees its slot. Revoke the WireGuard lease explicitly when removing a device’s access immediately. Rotating or revoking an API bearer token changes API authentication, while a previously approved WireGuard lease has its own expiry.
+The server key and lease records are root-only under `/var/lib/fortis/state/wireguard`. A node update or restart leaves the helper running. On a helper restart it rebuilds the interface from unexpired records and reuses the same server key. All saved peers go in with one WireGuard call and one firewall transaction. If the kernel refuses that, the helper installs them one by one and sets aside only the one it cannot install. Clients establish a fresh handshake, and per-peer counters start over. The kernel checks each packet against the lease deadline even when the helper is paused. Keep the host clock synchronized. The kernel rule compares against the wall clock. The helper also counts each lease on the clock that cannot be set, and removes the peer when either clock says the lease is over, so setting the wall clock back does not lengthen a lease while the helper runs. The helper removes the expired peer and frees its slot. Revoke the WireGuard lease explicitly when removing a device’s access immediately. Rotating or revoking an API bearer token changes API authentication, while a previously approved WireGuard lease has its own expiry.
 
-Forwarding through the tunnel is blocked. There is no default route, NAT, internal network routing, or IPv6 tunnel addressing in this pilot. Keep `/etc/nftables.nft` and the dedicated WireGuard table under host control. A reload of the full firewall removes the WireGuard table. On a disk image this closes tunnel access. The helper reads the kernel state every five seconds. After three failed readings in a row it stops, and the supervisor starts a helper that rebuilds the interface and the rules from the saved leases. Expect about 20 seconds without the tunnel, and clients establish a fresh handshake.
+Forwarding through the tunnel is blocked. There is no default route, NAT, internal network routing, or IPv6 tunnel addressing in this pilot. Keep `/etc/nftables.nft` and the dedicated WireGuard table under host control. A reload of the full firewall removes the WireGuard table. On a disk image the host firewall then drops tunnel traffic. In a container no other table filters the interface, so the helper guards it itself: once a second it reads its input chain, and if the chain no longer limits the tunnel to HTTPS from leased addresses it takes the interface down, stops, and the supervisor starts a helper that rebuilds the interface and the rules from the saved leases. Every five seconds it also checks that each installed peer still has its map entries and its chain with the deadline rule, and stops the same way if one is missing. Up to about a second can pass between the loss of the table and the interface going down. Expect about ten seconds without the tunnel, and clients establish a fresh handshake. A tool that does not answer is tried again, and the helper stops after three failed readings in a row.
 
-The helper handles a problem with one peer without disconnecting the others. If the kernel or the firewall refuses a peer during enrollment, the request returns `503` and the lease stays an unclaimed approval with its deadline unchanged, so the client can retry. If a saved lease record is malformed at start, the helper writes it to `/var/lib/fortis/state/wireguard/peers.rejected`, names that file in the log and restores the other leases. `fortis wireguard status` reports configuration and lease counts. Use a tunnel HTTPS request and the firewall counters to check reachability.
+The helper handles a problem with one peer without disconnecting the others when it can confirm that nothing of that peer is left. If the kernel or the firewall refuses a peer during enrollment, the helper removes the peer, the request returns `503`, and the lease stays an unclaimed approval with its deadline unchanged, so the client can retry. If the removal cannot be confirmed, the helper takes the interface down and restarts as above, because a peer without its firewall entries must not stay. If a saved lease record is malformed at start, the helper writes it to `/var/lib/fortis/state/wireguard/peers.rejected`, names that file in the log and restores the other leases. `fortis wireguard status` reports configuration and lease counts. Use a tunnel HTTPS request and the firewall counters to check reachability.
 
 ## Debug an installation
 
@@ -219,7 +250,7 @@ Then use the symptom to choose the next check.
 | The dashboard reports unsupported kernel | Run `uname -r` to identify the Linux kernel seen by Node OS. The Linux host or Docker Desktop VM must support the WireGuard interface type. Installing `wg` supplies the control tool. A missing `NET_ADMIN` capability is a different failure: the orchestrator log says that Linux refused to create the interface, and the dashboard reports unavailable statistics. |
 | Enabled but statistics are unavailable or stale | Run `fortis wireguard status` and read `lastFailure` or the message on standard error. Inspect the orchestrator log, then check `ip link show dev fortis-wg0` and `nft list table inet fortis_wireguard` as root. Look for a subnet collision, missing `NET_ADMIN`, a port conflict, or firewall rules that were reloaded. |
 | Peer entry has a null address | The approval is waiting for a successful HTTPS claim. Compare the device identity and public key used for approval with the values the client is submitting. |
-| Claim returns 401 or 429 | Refresh the normal device token for 401. For 429, wait for the device quota to recover using the response's retry information where provided. |
+| Claim returns 401 or 429 | Refresh the normal device token for 401. For 429, wait for the device quota or the enrollment pause (`WIREGUARD_ENROLL_COOLDOWN`) using the response's `Retry-After`. |
 | Claim returns 403 | Check whether this device and key need operator approval, whether its prior approval expired, or whether the device is blocked. The client can inspect the HTTPS response even when its tunnel has yet to connect. |
 | Claim returns 409 or CLI says `FULL` | Check the slot count and existing keys. A pending approval occupies a slot. `WIREGUARD_KEY_IN_USE` identifies a conflicting key in delegated enrollment. |
 | Claim succeeds but the handshake stays at zero | Confirm the client used the latest server public key, the matching client private key, the advertised UDP endpoint and, if configured, the same preshared key. Check UDP publishing, the cloud firewall, and the Docker network. A silent UDP attempt has no reliable enrollment status. |

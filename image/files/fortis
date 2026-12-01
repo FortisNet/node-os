@@ -18,7 +18,7 @@ fortis firewall [IP [BEFORE]]  Show private source statistics or page through re
 fortis wireguard on|off|status|counters|reload
                            Enable, disable, inspect or reload the host-managed tunnel
 fortis wireguard peers|peer DEVICE [PAGE]|show FIELD    Inspect peers or a WireGuard kernel field
-fortis wireguard approve DEVICE PUBLIC_KEY|revoke DEVICE
+fortis wireguard approve DEVICE PUBLIC_KEY|revoke DEVICE|renew DEVICE
 fortis wireguard block DEVICE|unblock DEVICE|blocked
 fortis wireguard keepalive DEVICE SECONDS|set OPTION VALUE
 fortis wireguard peer-endpoint DEVICE IP:PORT|preshared-key DEVICE FILE|off

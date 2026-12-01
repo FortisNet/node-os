@@ -29,7 +29,7 @@ class Service {
 };
 
 int Serve(const std::filesystem::path& state, const std::filesystem::path& published,
-          const std::map<std::string, std::string>& settings, unsigned https_port, bool machine);
+          const std::filesystem::path& config, unsigned https_port, bool machine);
 std::string Profile(const std::map<std::string, std::string>& settings);
 void PublishDashboard(const std::filesystem::path& state, const std::filesystem::path& published, bool enabled);
 void SetOptions(const std::filesystem::path& config, int argc, char** argv, unsigned https_port);
@@ -38,5 +38,7 @@ void ReplaceServerKey(const std::filesystem::path& state, const char* source);
 std::string LastFailure(const std::filesystem::path& state);
 std::string Request(const std::string& request);
 int Operator(int argc, char** argv);
+// The commands that work on the saved leases while the service is off.
+int OfflineOperator(const std::filesystem::path& state, int argc, char** argv);
 
 }  // namespace fortis::host::wireguard
