@@ -40,9 +40,26 @@ jobs:
           else
             echo "$IMAGE has not been published yet; nothing to scan." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+      # The scan downloads grype from a GitHub release, and that server now
+      # and then answers with an error for a moment. The first try may fail
+      # without failing the job. The second runs only then and decides, so
+      # real findings still fail the job: they fail both tries.
       - name: Scan
         id: scan
         if: steps.image.outputs.exists == 'yes'
+        continue-on-error: true
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ${{ env.IMAGE }}
+          severity-cutoff: high
+          only-fixed: true
+          fail-build: true
+      - name: Wait before trying again
+        if: steps.scan.outcome == 'failure'
+        run: sleep 30
+      - name: Scan, second try
+        id: scan-again
+        if: steps.scan.outcome == 'failure'
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: ${{ env.IMAGE }}
@@ -50,8 +67,8 @@ jobs:
           only-fixed: true
           fail-build: true
       - name: List the findings under Code scanning
-        if: always() && steps.image.outputs.exists == 'yes' && steps.scan.outputs.sarif != ''
+        if: always() && steps.image.outputs.exists == 'yes' && (steps.scan-again.outputs.sarif || steps.scan.outputs.sarif) != ''
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          sarif_file: ${{ steps.scan.outputs.sarif }}
+          sarif_file: ${{ steps.scan-again.outputs.sarif || steps.scan.outputs.sarif }}
           category: image-${{ matrix.tag }}
