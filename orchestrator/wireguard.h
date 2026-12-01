@@ -29,7 +29,7 @@ class Service {
 };
 
 int Serve(const std::filesystem::path& state, const std::filesystem::path& published,
-          const std::map<std::string, std::string>& settings, unsigned https_port, bool machine);
+          const std::filesystem::path& config, unsigned https_port, bool machine);
 std::string Profile(const std::map<std::string, std::string>& settings);
 void PublishDashboard(const std::filesystem::path& state, const std::filesystem::path& published, bool enabled);
 void SetOptions(const std::filesystem::path& config, int argc, char** argv, unsigned https_port);

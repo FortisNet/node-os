@@ -124,27 +124,118 @@ bool InputGuardIntact(std::string_view chain) {
   return chain.find("iifname \"fortis-wg0\" drop", lookup) != std::string_view::npos;
 }
 
-bool LeasePolicyIntact(std::string_view table, std::string_view ip, unsigned address) {
-  const auto digit = [](char c) { return c >= '0' && c <= '9'; };
-  for (const std::string_view direction : {"in", "out"}) {
-    const auto chain = "lease_" + std::string(direction) + '_' + std::to_string(address);
-    const auto begin = table.find("chain " + chain + " {");
-    if (begin == std::string_view::npos) return false;
-    const auto body = table.substr(begin, table.find('}', begin) - begin);
-    if (body.find("meta time") == std::string_view::npos || body.find("drop") == std::string_view::npos ||
-        body.find("accept") == std::string_view::npos)
-      return false;
-    const auto entry = std::string(ip) + " : jump " + chain;
-    bool found = false;
-    for (auto at = table.find(entry); at != std::string_view::npos && !found; at = table.find(entry, at + 1)) {
-      const auto after = at + entry.size();
-      // 10.0.0.2 must not pass for 10.0.0.22, nor lease_in_2 for lease_in_22.
-      found = (at == 0 || (!digit(table[at - 1]) && table[at - 1] != '.')) &&
-              (after == table.size() || !digit(table[after]));
+namespace {
+std::vector<std::string_view> Tokens(std::string_view text) {
+  std::vector<std::string_view> tokens;
+  for (size_t at = 0; at < text.size();) {
+    const auto begin = text.find_first_not_of(" \t\r\n,", at);
+    if (begin == std::string_view::npos) break;
+    const auto end = std::min(text.find_first_of(" \t\r\n,", begin), text.size());
+    tokens.push_back(text.substr(begin, end - begin));
+    at = end;
+  }
+  return tokens;
+}
+
+uint64_t Unsigned(std::string_view text, int base = 10) {
+  uint64_t value = 0;
+  const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value, base);
+  return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() ? value : 0;
+}
+}  // namespace
+
+PolicyIndex IndexPolicy(std::string_view text) {
+  PolicyIndex index;
+  const auto tokens = Tokens(text);
+  for (size_t i = 0; i + 3 < tokens.size(); ++i) {
+    // A map element: `10.0.0.2 : jump lease_in_2`.
+    if (tokens[i + 1] == ":" && tokens[i + 2] == "jump") {
+      std::string entry(tokens[i]);
+      entry.append(">").append(tokens[i + 3]);
+      index.entries.insert(std::move(entry));
     }
-    if (!found) return false;
+    // A chain: `chain NAME { ... }`. A lease chain counts only with its
+    // deadline rule, a drop and an accept.
+    if (tokens[i] == "chain" && tokens[i + 2] == "{") {
+      bool deadline = false, drop = false, accept = false;
+      size_t end = i + 3;
+      for (; end < tokens.size() && tokens[end] != "}"; ++end) {
+        deadline = deadline || (tokens[end] == "meta" && end + 1 < tokens.size() && tokens[end + 1] == "time");
+        drop = drop || tokens[end] == "drop";
+        accept = accept || tokens[end] == "accept";
+      }
+      if (deadline && drop && accept) index.chains.insert(std::string(tokens[i + 1]));
+      i = end;
+    }
+  }
+  return index;
+}
+
+bool LeaseIndexed(const PolicyIndex& index, std::string_view ip, unsigned address, bool chains) {
+  for (const std::string_view direction : {"in", "out"}) {
+    std::string chain = "lease_";
+    chain.append(direction).append("_").append(std::to_string(address));
+    std::string entry(ip);
+    entry.append(">").append(chain);
+    if (!index.entries.contains(entry) || (chains && !index.chains.contains(chain))) return false;
   }
   return true;
+}
+
+bool LeasePolicyIntact(std::string_view table, std::string_view ip, unsigned address) {
+  return LeaseIndexed(IndexPolicy(table), ip, address, true);
+}
+
+void ParseProcStat(std::string_view text, HostReading* reading) {
+  // cpu  user nice system idle iowait irq softirq steal ...
+  const auto tokens = Tokens(text.substr(0, text.find('\n')));
+  if (tokens.size() < 9 || tokens[0] != "cpu") return;
+  reading->cpu_total = 0;
+  for (size_t i = 1; i <= 8; ++i) reading->cpu_total += Unsigned(tokens[i]);
+  reading->cpu_system = Unsigned(tokens[3]);
+  reading->cpu_softirq = Unsigned(tokens[7]);
+}
+
+void ParseSnmpUdp(std::string_view text, HostReading* reading) {
+  // Two lines start with "Udp:": the column names, then the values.
+  std::vector<std::string_view> names, values;
+  for (size_t at = 0; at < text.size();) {
+    const auto end = std::min(text.find('\n', at), text.size());
+    const auto line = text.substr(at, end - at);
+    if (line.starts_with("Udp:")) (names.empty() ? names : values) = Tokens(line);
+    at = end + 1;
+  }
+  for (size_t i = 0; i < names.size() && i < values.size(); ++i) {
+    if (names[i] == "InErrors") reading->udp_in_errors = Unsigned(values[i]);
+    if (names[i] == "RcvbufErrors") reading->udp_rcvbuf_errors = Unsigned(values[i]);
+  }
+}
+
+void ParseSoftnet(std::string_view text, HostReading* reading) {
+  // One line per processor, in hexadecimal: processed, dropped, time_squeeze, ...
+  reading->softnet_dropped = reading->softnet_squeezed = 0;
+  for (size_t at = 0; at < text.size();) {
+    const auto end = std::min(text.find('\n', at), text.size());
+    const auto tokens = Tokens(text.substr(at, end - at));
+    if (tokens.size() >= 3) {
+      reading->softnet_dropped += Unsigned(tokens[1], 16);
+      reading->softnet_squeezed += Unsigned(tokens[2], 16);
+    }
+    at = end + 1;
+  }
+}
+
+std::string HostJson(const HostReading& r) {
+  const auto field = [](const char* name, uint64_t value) {
+    return std::string("\"") + name + "\":" + std::to_string(value);
+  };
+  return "{" + field("cpuTicks", r.cpu_total) + "," + field("cpuSystemTicks", r.cpu_system) + "," +
+         field("cpuSoftirqTicks", r.cpu_softirq) + "," + field("udpInErrors", r.udp_in_errors) + "," +
+         field("udpReceiveBufferErrors", r.udp_rcvbuf_errors) + "," + field("softnetDropped", r.softnet_dropped) + "," +
+         field("softnetSqueezed", r.softnet_squeezed) + "," + field("rxPackets", r.rx_packets) + "," +
+         field("txPackets", r.tx_packets) + "," + field("rxDropped", r.rx_dropped) + "," +
+         field("txDropped", r.tx_dropped) + "," + field("rxErrors", r.rx_errors) + "," +
+         field("txErrors", r.tx_errors) + "}";
 }
 
 unsigned UdpBurst(unsigned packets_per_second) { return std::max(64u, packets_per_second / 2); }

@@ -235,6 +235,9 @@ bool OperatorEnvName(std::string_view name) {
   if (!std::all_of(name.begin(), name.end(),
                    [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }))
     return false;
+  // How many connections the node accepts is the operator's to size against
+  // the host's memory. The node checks the range itself.
+  if (name == "FORTIS_HTTPS_MAX_CONNECTIONS" || name == "FORTIS_HTTPS_MAX_CONNECTIONS_PER_ADDRESS") return true;
   // The keeper supplies listener, identity and storage settings. Service
   // switches have their own command and its readiness check.
   for (const auto prefix : {"FORTIS_NATIVE_", "FORTIS_HTTPS_", "FORTIS_ACME_", "FORTIS_KEYS_", "FORTIS_SANDBOX_",
@@ -3416,8 +3419,8 @@ int main(int argc, char** argv) {
       Require(argc == 3 && geteuid() == 0, "WireGuard service requires root");
       const auto settings = Configure(config, true);
       Require(settings.https && settings.wireguard_enabled, "WireGuard requires enabled HTTPS");
-      return wireguard::Serve(settings.root / "wireguard", settings.root / "deployment/public", settings.values,
-                              settings.port, HostKind() == "machine");
+      return wireguard::Serve(settings.root / "wireguard", settings.root / "deployment/public", config, settings.port,
+                              HostKind() == "machine");
     }
     if (action == "page-server") return RunPageServer(config, argc == 4 ? fs::path(argv[3]) : fs::path{});
     if (action == "cache-https") {

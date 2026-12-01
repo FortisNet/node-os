@@ -28,7 +28,7 @@ bool Has(const std::string& text, const std::string& part) { return text.find(pa
 
 struct FakeKernel final : KernelPort {
   std::string server = K('S');
-  std::string prefix = "10.9.8.";
+  const Options* options = nullptr;       // For the addresses in the firewall text.
   std::map<std::string, unsigned> peers;  // WireGuard entries: key -> address
   std::set<unsigned> rules;               // addresses with firewall entries
   std::map<std::string, PeerReading> readings;
@@ -55,6 +55,30 @@ struct FakeKernel final : KernelPort {
   }
   void PresharedKey(const std::string&, const fs::path&) override {}
   void Endpoint(const std::string&, const std::string&) override {}
+  bool fail_batch = false;
+  unsigned batches = 0;
+  bool AddAll(const std::vector<BatchPeer>& batch) override {
+    ++batches;
+    if (fail_batch) return false;  // The real kernel starts over with an empty interface.
+    for (const auto& peer : batch) {
+      peers[peer.key] = peer.address;
+      rules.insert(peer.address);
+    }
+    return true;
+  }
+  bool fail_extend = false;
+  unsigned extended = 0, relimited = 0;
+  uint64_t extended_to = 0;
+  void Extend(const std::string& key, unsigned address, uint64_t expiry) override {
+    if (fail_extend) throw std::runtime_error("firewall refused the new deadline");
+    CHECK(peers.at(key) == address);  // Only an installed peer is extended, and it is not reinstalled.
+    ++extended;
+    extended_to = expiry;
+  }
+  void Relimit(const std::vector<BatchPeer>& batch) override { relimited += static_cast<unsigned>(batch.size()) + 1; }
+  std::string CountersText() override { return PolicyText(); }
+  std::string MapsText() override { return PolicyText(); }
+  HostReading ReadHost() override { return {.cpu_total = 1000, .cpu_softirq = 50, .rx_packets = 7}; }
   std::string PolicyText() override {
     if (policy_unreadable) throw std::runtime_error("nft did not answer");
     std::string text = "table inet fortis_wireguard {\n\tcounter udp_dropped {\n\t\tpackets " +
@@ -68,7 +92,7 @@ struct FakeKernel final : KernelPort {
       for (const std::string direction : {"in", "out"}) {
         std::string chain = "lease_";
         chain.append(direction).append("_").append(n);
-        text.append("\tmap peer_").append(direction).append(" {\n\t\telements = { ").append(prefix).append(n);
+        text.append("\tmap peer_").append(direction).append(" {\n\t\telements = { ").append(options->Address(address));
         text.append(" : jump ").append(chain).append(" }\n\t}\n\tchain ").append(chain);
         text.append(
             " {\n\t\tmeta time >= \"2030-01-01 00:00:00\" drop\n\t\tlimit rate over 256 kbytes/second "
@@ -99,7 +123,7 @@ struct FakeKernel final : KernelPort {
 struct Fixture {
   fs::path root;
   Options options{.endpoint = "node.test:51820",
-                  .prefix = "10.9.8.",
+                  .gateway = (10u << 24) | (9u << 16) | (8u << 8) | 1,
                   .port = 51820,
                   .peer_limit = 2,
                   .lease_seconds = 100,
@@ -114,6 +138,7 @@ struct Fixture {
   std::unique_ptr<Leases> leases;
 
   Fixture() {
+    kernel.options = &options;
     std::string pattern = (fs::temp_directory_path() / "fortis-wg-leases-XXXXXX").string();
     CHECK(mkdtemp(pattern.data()) != nullptr);
     root = pattern;
@@ -314,7 +339,7 @@ void RestoreKeepsWhatItCanUse() {
   // A saved lease the kernel refuses at start waits as an approval.
   f.kernel.peers.clear();
   f.kernel.rules.clear();
-  f.kernel.fail_add = true;
+  f.kernel.fail_batch = f.kernel.fail_add = true;
   f.Open();
   CHECK(f.kernel.peers.empty() && Has(f.File("state/peers"), Id('a') + " " + K('k') + " " + later + " 0 0"));
 }
@@ -371,6 +396,7 @@ void PublicReportAndHistory() {
   CHECK(report.starts_with("{\"enabled\":true,\"available\":true,\"kernelAvailable\":true"));
   CHECK(Has(report, "\"trafficWithheld\":true") && !Has(report, "rxBytes") && !Has(report, "recentPeers"));
   CHECK(Has(report, "\"udpDrops\":7") && Has(report, "\"configuredPeers\":1") && Has(report, "\"approved\":1"));
+  CHECK(Has(report, "\"host\":{\"cpuTicks\":1000,") && Has(report, "\"rxPackets\":7"));
   CHECK(!Has(report, Id('a')) && !Has(report, K('k')) && !Has(report, "10.9.8.2"));
   CHECK(Has(f.File("public/wireguard-history.json"), "\"buckets\":[]"));
   // The administrator's view of the peer is complete.
@@ -426,6 +452,139 @@ void LeasesWhileTheServiceIsOff() {
   CHECK(f.kernel.peers.empty() && Has(f.File("state/peers.rejected"), "kept as it is"));
 }
 
+std::string ManyId(unsigned n) {
+  auto digits = std::to_string(10000 + n);
+  return std::string(21, 'D') + digits;
+}
+std::string ManyKey(unsigned n) { return std::string(37, 'k') + std::to_string(10000 + n) + "A="; }
+
+void AThousandLeases() {
+  Fixture f;
+  f.options.delegated = true;
+  f.options.subnet_bits = 20;  // 10.9.8.1/20 does not exist as a network; use the first address of one.
+  f.options.gateway = (10u << 24) | (9u << 16) | 1;
+  f.options.peer_limit = 1000;
+  CHECK(f.options.LastAddress() == 4094 && f.options.Address(1) == "10.9.0.1" && f.options.Address(2) == "10.9.0.2");
+  CHECK(f.options.Address(256) == "10.9.1.0" && f.options.Address(1001) == "10.9.3.233");
+  std::string last;
+  for (unsigned n = 0; n < 1000; ++n) last = f.Node("enroll " + ManyId(n) + " " + ManyKey(n));
+  // Every lease has its own address, past the first 253, and the host is then full.
+  CHECK(Has(last, "\"address\":\"10.9.3.233/32\"") && f.kernel.peers.size() == 1000 && f.kernel.rules.size() == 1000);
+  CHECK(f.Node("enroll " + ManyId(1000) + " " + ManyKey(1000)) == "FULL");
+  CHECK(Has(f.Root("status"), "\"configuredPeers\":1000,\"reservedSlots\":1000,\"peerLimit\":1000"));
+  CHECK(Has(f.Root("status"), "\"address\":\"10.9.0.1/20\""));
+  // A freed address is the next one given out.
+  CHECK(f.Node("leave " + ManyId(400)) == "OK");
+  CHECK(Has(f.Node("enroll " + ManyId(1000) + " " + ManyKey(1000)), "\"address\":\"10.9.1.146/32\""));
+  // The list comes in pages that fit one reply.
+  const auto first = f.Root("peers"), fifth = f.Root("peers 4"), sixth = f.Root("peers 5");
+  CHECK(first.size() < kMaxResponse && Has(first, ManyId(0)) && !Has(first, ManyId(999)));
+  CHECK(Has(fifth, ManyId(999)) && sixth == "[]" && f.Root("peers 99") == "INVALID");
+  CHECK(f.leases->Sample(true));
+  CHECK(Has(f.File("public/wireguard.json"), "\"configuredPeers\":1000"));
+  // A restart puts all of them back with one call to the kernel, not a thousand.
+  f.kernel.peers.clear();
+  f.kernel.rules.clear();
+  f.kernel.batches = 0;
+  f.Open();
+  CHECK(f.kernel.batches == 1 && f.kernel.peers.size() == 1000);
+  // The kernel refuses the batch: each lease is then tried alone, and they all fit.
+  f.kernel.peers.clear();
+  f.kernel.rules.clear();
+  f.kernel.fail_batch = true;
+  f.Open();
+  CHECK(f.kernel.peers.size() == 1000);
+  // A lease whose address is outside a smaller subnet is set aside at start.
+  f.options.subnet_bits = 24;
+  f.options.peer_limit = 100;
+  f.kernel.peers.clear();
+  f.kernel.rules.clear();
+  f.kernel.fail_batch = false;
+  f.Open();
+  CHECK(f.kernel.peers.size() == 253 && Has(f.File("state/peers.rejected"), ManyId(999)));
+}
+
+void SettingsThatNeedNoRestart() {
+  Options current{.endpoint = "a.test:1",
+                  .gateway = 0x0a090801,
+                  .port = 51820,
+                  .peer_limit = 32,
+                  .lease_seconds = 3600,
+                  .udp_packets = 2000,
+                  .udp_source_packets = 1000,
+                  .peer_kbytes = 256,
+                  .total_kbytes = 1024,
+                  .https_port = 443};
+  auto wanted = current;
+  wanted.peer_limit = 1000;
+  wanted.lease_seconds = 600;
+  wanted.delegated = true;
+  wanted.enroll_cooldown_seconds = 5;
+  wanted.public_min_peers = 1;
+  wanted.endpoint = "b.test:2";
+  CHECK(ApplySoftOptions(wanted, &current) == Applied::kInPlace);
+  CHECK(current.peer_limit == 1000 && current.lease_seconds == 600 && current.delegated &&
+        current.endpoint == "b.test:2");
+  // A rate limit is written into firewall rules: it is copied, and the caller rewrites the rules.
+  for (const auto change :
+       {&Options::peer_kbytes, &Options::total_kbytes, &Options::udp_packets, &Options::udp_source_packets}) {
+    auto other = current;
+    other.*change += 1;
+    CHECK(ApplySoftOptions(other, &current) == Applied::kLimits && current.*change == other.*change);
+  }
+  // The port, the subnet and the node's HTTPS port belong to the interface: nothing is copied.
+  for (const auto change : {&Options::port, &Options::subnet_bits, &Options::https_port}) {
+    auto other = current;
+    other.*change += 1;
+    other.peer_limit = 5;
+    CHECK(ApplySoftOptions(other, &current) == Applied::kRestart && current.peer_limit == 1000);
+  }
+}
+
+void RenewalKeepsTheSession() {
+  Fixture f;
+  f.options.delegated = true;
+  const auto a = Id('a');
+  const auto first = f.Node("enroll " + a + " " + K('k'));
+  const auto deadline = f.wall + 100'000;
+  // More than half of the term is left: nothing changes, however often the device asks.
+  f.Advance(30);
+  CHECK(f.Node("renew " + a + " " + K('k')) == first && f.kernel.extended == 0);
+  // Less than half is left: a full term from now, on the same peer and address.
+  f.Advance(30);
+  const auto renewed = f.Node("renew " + a + " " + K('k'));
+  CHECK(Has(renewed, "\"address\":\"10.9.8.2/32\"") &&
+        Has(renewed, "\"expiresAtMs\":" + std::to_string(f.wall + 100'000)));
+  CHECK(f.kernel.extended == 1 && f.kernel.extended_to == f.wall + 100'000 && f.kernel.peers.size() == 1);
+  CHECK(Has(f.File("state/peers"), a + " " + K('k') + " " + std::to_string(f.wall + 100'000) + " 2 "));
+  CHECK(f.Node("enroll " + a + " " + K('k')) == renewed);
+  // The lease outlives its first deadline, and ends at the new one on both clocks.
+  f.Advance(60);
+  CHECK(f.wall > deadline);
+  f.leases->Expire();
+  CHECK(f.kernel.peers.size() == 1);
+  f.Advance(40);
+  f.leases->Expire();
+  CHECK(f.kernel.peers.empty() && f.Node("renew " + a + " " + K('k')) == "MISSING");
+  // Refusals: another key, a lease that was never claimed, a blocked device, an unknown device.
+  const auto b = Id('b');
+  CHECK(f.Node("enroll " + a + " " + K('k')).starts_with('{'));
+  f.Advance(70);
+  CHECK(f.Node("renew " + a + " " + K('x')) == "DENIED" && f.Node("renew " + b + " " + K('m')) == "MISSING");
+  // The firewall refuses the new rules: the old deadline stands and the peer stays.
+  f.kernel.fail_extend = true;
+  const auto before = f.File("state/peers");
+  CHECK(f.Node("renew " + a + " " + K('k')) == "UNAVAILABLE" && f.File("state/peers") == before);
+  CHECK(f.kernel.peers.size() == 1 && !f.kernel.closed);
+  f.kernel.fail_extend = false;
+  // Operator-managed: the device cannot extend its own lease, the administrator can.
+  f.options.delegated = false;
+  CHECK(f.Node("renew " + a + " " + K('k')) == "DENIED");
+  CHECK(f.Root("renew " + a).starts_with('{') && f.kernel.extended == 2);
+  CHECK(f.Root("approve " + b + " " + K('m')) == "OK" && f.Root("renew " + b) == "DENIED");  // not claimed
+  CHECK(f.Root("block " + a) == "OK" && f.Root("renew " + a) == "MISSING");
+}
+
 void Validators() {
   CHECK(PublicKey(K('k')) && !PublicKey(std::string(43, 'A') + "=") && !PublicKey(K('k').substr(1)));
   CHECK(!PublicKey(std::string(42, 'k') + "B=") && !PublicKey(std::string(42, '-') + "A="));
@@ -448,6 +607,9 @@ int main() {
     GuardAndSamplingFailClosed();
     PublicReportAndHistory();
     LeasesWhileTheServiceIsOff();
+    AThousandLeases();
+    SettingsThatNeedNoRestart();
+    RenewalKeepsTheSession();
     Validators();
   } catch (const std::exception& error) {
     std::cerr << "wireguard_leases_test: unexpected exception: " << error.what() << '\n';
