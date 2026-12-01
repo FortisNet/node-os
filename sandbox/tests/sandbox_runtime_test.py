@@ -29,8 +29,13 @@ def main():
             pass
     (cg / 'cgroup.subtree_control').write_text('+cpu +memory +pids')
     root = Path('/opt/fortis-sandboxes/images/fixture/rootfs')
-    for directory in ('', 'bin', 'proc', 'tmp', 'dev'):
+    for directory in ('', 'bin', 'proc', 'tmp', 'dev', 'work'):
         (root / directory).mkdir(parents=True, exist_ok=True)
+    # The mount targets of a job's bundle and work disk are part of an approved image.
+    (root / 'bundle').write_bytes(b'')
+    (root / 'bundle').chmod(0o444)
+    spool = Path('/var/lib/fortis-sandbox-spool')
+    spool.mkdir(mode=0o700)
     shutil.copyfile('/bin/busybox', root / 'bin/busybox')
     shutil.copyfile('/sandbox-payload', root / 'bin/probe')
     for name in ('busybox', 'probe'):
@@ -42,7 +47,9 @@ def main():
     runtime = '/usr/local/bin/runsc' if backend == 'gvisor' else '/usr/bin/crun'
     settings = {'schemaVersion': 1, 'isolation': backend, 'runtime': runtime,
                 'runtimeSha256': hashlib.sha256(Path(runtime).read_bytes()).hexdigest(),
-                'maxJobs': 2, 'cpuBudgetMillicores': 2000, 'memoryBudgetMiB': 1024}
+                'maxJobs': 2, 'cpuBudgetMillicores': 2000, 'memoryBudgetMiB': 1024,
+                'spoolRoot': str(spool), 'maxBundleMiB': 1, 'maxWorkMiB': 32, 'diskBudgetMiB': 40,
+                'maxOutputBytes': 16 * 1024 * 1024}
     for registry in ('/etc/subuid', '/etc/subgid'):
         Path(registry).write_text('fortis-sandbox:1048576:131072\n')
     policy = Path('/root/sandbox-policy.json')
@@ -80,10 +87,10 @@ def main():
         os.close(0)
         os.close(1)
 
-    def launch(job, mode, close_stdio=False, **limits):
+    def launch(job, mode, close_stdio=False, args=None, **limits):
         spec = Path('/root') / (job + '.json')
         spec.write_text(json.dumps({'schemaVersion': 1, 'id': job, 'image': 'fixture',
-                                   'args': ['/bin/probe', mode], 'timeoutSeconds': 10} | limits))
+                                   'args': args or ['/bin/probe', mode], 'timeoutSeconds': 10} | limits))
         return subprocess.Popen([binary, str(policy), 'run', str(spec)],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 preexec_fn=close_streams if close_stdio else None)
@@ -150,6 +157,62 @@ def main():
         assert (jobs / 'output/output.log').stat().st_size == 1024
         finish(launch('scratch', 'scratch', scratchLimitMiB=1), 'scratch', 'succeeded', 0)
         assert 'scratch-limit-ok' in output('scratch')
+        # Version 2. The caller's own program arrives as one file in the spool
+        # and is mounted read-only; /work is a real disk of the requested size.
+        script = b'#!/bin/sh\necho bundle-ran\necho kept > /work/note && cat /work/note\n(: > /bundle) 2>/dev/null || echo bundle-read-only\n'
+        digest = hashlib.sha256(script).hexdigest()
+        (spool / 'bundle').write_bytes(script)
+        bundled = finish(launch('bundle', '', args=['/bin/sh', '/bundle'], schemaVersion=2, bundleSha256=digest,
+                                bundleMiB=1, workMiB=16), 'bundle', 'succeeded', 0)
+        assert output('bundle').split() == ['bundle-ran', 'kept', 'bundle-read-only'], output('bundle')
+        assert bundled['diskMiB'] == 18 and bundled['reason'] == ''
+        assert not (spool / 'bundle').exists()
+        assert not any((jobs / 'bundle' / name).exists() for name in ('bundle', 'work', 'work.img'))
+        assert 'fortis-sandboxes/jobs' not in Path('/proc/mounts').read_text()
+        (spool / 'bundle-direct').write_bytes(script)
+        finish(launch('bundle-direct', '', args=['/bundle'], schemaVersion=2, bundleSha256=digest, bundleMiB=1),
+               'bundle-direct', 'succeeded', 0)  # Run as a program; without a work disk /work cannot be written.
+        assert output('bundle-direct').splitlines()[::2] == ['bundle-ran', 'bundle-read-only'], output('bundle-direct')
+        # A file that is not what the request names is never run, and neither is a missing one.
+        (spool / 'bundle-forged').write_bytes(script + b'echo forged\n')
+        forged = finish(launch('bundle-forged', '', args=['/bundle'], schemaVersion=2, bundleSha256=digest, bundleMiB=1),
+                        'bundle-forged', 'failed', 2)
+        assert forged['reason'] == 'bundle_mismatch' and not (jobs / 'bundle-forged/output.log').exists()
+        (spool / 'bundle-link').symlink_to('/host-secret')
+        linked = finish(launch('bundle-link', '', args=['/bundle'], schemaVersion=2,
+                               bundleSha256=hashlib.sha256(b'must not cross sandbox root').hexdigest(), bundleMiB=1),
+                        'bundle-link', 'failed', 2)
+        assert linked['reason'] == 'bundle_missing'
+        (spool / 'bundle-link').unlink()
+        missing = finish(launch('bundle-absent', '', args=['/bundle'], schemaVersion=2, bundleSha256=digest, bundleMiB=1),
+                         'bundle-absent', 'failed', 2)
+        assert missing['reason'] == 'bundle_missing'
+        refused = launch('disk-budget', 'inspect', schemaVersion=2, workMiB=32, outputLimitBytes=16 * 1024 * 1024)
+        refused.communicate(timeout=10)
+        assert refused.returncode == 2 and not (jobs / 'disk-budget').exists()
+        # The smallest gVisor memory limit, with a disk four times smaller than the data written through it.
+        finish(launch('work', 'work', schemaVersion=2, workMiB=32, memoryLimitMiB=128), 'work', 'succeeded', 0)
+        assert 'work-limit-ok' in output('work')
+        # A program that prints for ever is slowed down to its rate, not stopped.
+        slow = finish(launch('throttle', 'chatty', schemaVersion=2, outputRateBytesPerSecond=4096, timeoutSeconds=3),
+                      'throttle', 'timed_out', 1)
+        assert slow['reason'] == 'deadline' and 4096 < slow['outputBytes'] < 200_000, slow
+        stream = ''.join(f'line {number:010d}\n' for number in range(slow['outputBytes'] // 16 + 1))
+        assert output('throttle') == stream[:slow['outputBytes']]
+        # Rolling output keeps the newest bytes of an endless stream, and says how many it dropped.
+        rolled = finish(launch('rolling', 'chatty', schemaVersion=2, outputMode='rolling', outputLimitBytes=4096,
+                               outputRateBytesPerSecond=65536, timeoutSeconds=2), 'rolling', 'timed_out', 1)
+        total, dropped = rolled['outputBytes'], rolled['outputDroppedBytes']
+        assert rolled['outputMode'] == 'rolling' and total > 65536 and 4096 <= total - dropped <= 8192, rolled
+        assert dropped % 4096 == 0 and not (jobs / 'rolling/output.log').exists()
+        stream = ''.join(f'line {number:010d}\n' for number in range(dropped // 16, total // 16 + 1))
+        offset = dropped % 16
+        assert call('output', 'rolling').stdout == stream[offset:offset + total - dropped]
+        assert call('output', 'rolling', dropped + 100).stdout == stream[offset + 100:offset + total - dropped]
+        assert call('output', 'rolling', total + 5).stdout == ''
+        assert call('output', 'tail', 10).stdout == output('tail')[10:]
+        checks += ['bundle-from-spool', 'bundle-hash-and-link-refused', 'work-disk-limit', 'disk-budget',
+                   'output-backpressure', 'rolling-output', 'output-from-position']
         fork = finish(launch('fork', 'fork'), 'fork', 'task_limit', 1)
         assert fork['taskLimitHits'] > 0
         oom = finish(launch('memory', 'memory'), 'memory', 'oom_killed', 1)
@@ -196,7 +259,25 @@ def main():
             watchdog.send_signal(signal.SIGCONT)
         finish(watchdog, 'watchdog', 'timed_out', 1)
         cancel = launch('cancel', 'cpu'); wait_for('cancel')
-        call('stop', 'cancel'); finish(cancel, 'cancel', 'cancelled', 1)
+        call('stop', 'cancel'); assert finish(cancel, 'cancel', 'cancelled', 1)['reason'] == 'requested'
+        # A longer time limit left for a running job is taken over; a finished job can be deleted.
+        longer = launch('extended', 'cpu', timeoutSeconds=2); wait_for('extended')
+        (jobs / 'extended/deadline').write_text('4\n')
+        time.sleep(2.5)
+        assert record('extended')['state'] == 'running' and record('extended')['timeoutSeconds'] == 4
+        extended = finish(longer, 'extended', 'timed_out', 1)
+        assert extended['finishedAtMs'] - extended['createdAtMs'] >= 3900
+        call('remove', 'extended'); call('status', 'extended', code=2)
+        assert not (jobs / 'extended').exists()
+        summary = json.loads(call('summary').stdout)
+        assert summary['ready'] and summary['used']['jobs'] == 0 and summary['limits']['minMemoryMiB'] in (64, 128)
+        assert summary['limits']['maxWorkMiB'] == 32 and len(summary['jobs']) == summary['used']['finishedJobs']
+        # The report is what a host publishes: totals, and no job's name.
+        report = json.loads(call('report').stdout)
+        assert set(report) == {'schemaVersion', 'ready', 'isolation', 'bundles', 'limits', 'used', 'states'}
+        assert report['states']['succeeded'] >= 5 and sum(report['states'].values()) == len(summary['jobs'])
+        assert all(isinstance(count, int) for count in report['states'].values())
+        checks += ['cancel-reason', 'deadline-extension', 'remove-finished', 'summary', 'public-report']
         call('stop', 'cancel')  # Idempotent terminal cancellation.
         killed = launch('orphan', 'cpu'); wait_for('orphan')
         killed.kill(); killed.communicate(timeout=10)
@@ -214,7 +295,7 @@ def main():
         assert duplicate.returncode == 2
         supervisor.terminate(); supervisor.communicate(timeout=40)
         assert supervisor.returncode == 0
-        finish(first, 'first', 'cancelled', 1)
+        assert finish(first, 'first', 'cancelled', 1)['reason'] == 'host_shutdown'
         finish(second, 'second', 'cancelled', 1)
         # Restart does not rerun immutable job IDs, and reconstructs durable history.
         supervisor = subprocess.Popen([binary, str(policy), 'supervise'], stdout=subprocess.PIPE, stderr=subprocess.PIPE)

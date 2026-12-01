@@ -23,6 +23,9 @@ fortis wireguard block DEVICE|unblock DEVICE|blocked
 fortis wireguard keepalive DEVICE SECONDS|set OPTION VALUE
 fortis wireguard peer-endpoint DEVICE IP:PORT|preshared-key DEVICE FILE|off
 fortis wireguard set-server-key [FILE]    Import or generate the server key while WireGuard is off
+fortis sandbox [status]    The sandbox for agent applications: limits, reservations and every job, as JSON
+fortis sandbox jobs|job ID|output ID [POSITION]   List jobs, show one, or print a job's kept output
+fortis sandbox stop ID|remove ID|doctor|recover   Stop a job, delete a finished one, or check the installation
 fortis releases            The releases the store offers, and which this host can run
 fortis fetch VERSION       Download and verify a release, without installing it
 fortis update VERSION      Install a downloaded release (or: fortis update FOLDER)

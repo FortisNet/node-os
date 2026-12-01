@@ -62,6 +62,18 @@ int main(int argc, char **argv) {
     char bytes[4096] = {0}; size_t total = 0; ssize_t n;
     while ((n=write(fd, bytes, sizeof(bytes))) > 0) { total += (size_t)n; assert(total <= 2*1024*1024); }
     assert(errno == ENOSPC); close(fd); puts("scratch-limit-ok");
+  } else if (!strcmp(argv[1], "work")) {
+    /* /work is a disk of 32 MiB: it takes most of that, then refuses, and gives the space back. */
+    int fd = open("/work/fill", O_CREAT | O_WRONLY, 0600); assert(fd >= 0);
+    static char block[65536]; size_t total = 0; ssize_t n;
+    while ((n=write(fd, block, sizeof(block))) > 0) { total += (size_t)n; assert(total <= 32u*1024*1024); }
+    assert(errno == ENOSPC && total >= 24u*1024*1024); close(fd);
+    assert(unlink("/work/fill") == 0);
+    fd = open("/work/again", O_CREAT | O_WRONLY, 0600); assert(fd >= 0 && write(fd, block, sizeof(block)) > 0);
+    close(fd); puts("work-limit-ok");
+  } else if (!strcmp(argv[1], "chatty")) {
+    /* A program that reports in a loop for ever. Every line is 16 bytes, so byte k of the stream is in line k/16. */
+    for (unsigned i = 0;; ++i) printf("line %010u\n", i);
   } else if (!strcmp(argv[1], "tail")) {
     for (unsigned i=0;i<2000;++i) puts("tail-line");
   } else if (!strcmp(argv[1], "fail")) return 17;

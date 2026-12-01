@@ -25,11 +25,18 @@ def main():
     for registry in ['/etc/subuid', '/etc/subgid']:
         Path(registry).write_text('fortis-sandbox:1048576:131072\n')
     root = Path('/opt/fortis-sandboxes/images/fixture/rootfs')
-    for directory in ['', 'bin', 'proc', 'tmp', 'dev']: (root / directory).mkdir(parents=True, exist_ok=True)
+    for directory in ['', 'bin', 'proc', 'tmp', 'dev', 'work']: (root / directory).mkdir(parents=True, exist_ok=True)
     shutil.copyfile('/sandbox-payload', root / 'bin/probe'); (root / 'bin/probe').chmod(0o555)
+    shutil.copyfile('/bin/busybox', root / 'bin/busybox'); (root / 'bin/busybox').chmod(0o555)
+    (root / 'bin/sh').symlink_to('busybox')
+    (root / 'bundle').write_bytes(b''); (root / 'bundle').chmod(0o444)
+    # Where the node leaves an agent's program: its own directory, which the broker only reads.
+    spool = Path('/var/lib/fortis-sandbox-spool'); spool.mkdir(mode=0o700); os.chown(spool, 10001, 10001)
     policy = Path('/root/policy.json'); runtime = Path('/usr/local/bin/runsc')
     policy.write_text(json.dumps({'schemaVersion':1,'runtimeSha256':hashlib.sha256(runtime.read_bytes()).hexdigest(),
-                                 'maxJobs':2,'cpuBudgetMillicores':2000,'memoryBudgetMiB':1024}))
+                                 'maxJobs':2,'cpuBudgetMillicores':2000,'memoryBudgetMiB':1024,
+                                 'spoolRoot':str(spool),'maxBundleMiB':1,'maxWorkMiB':16,'diskBudgetMiB':64,
+                                 'retainJobs':3}))
     policy.chmod(0o600)
     endpoint = Path('/run/fortis-sandbox/node.sock'); endpoint.parent.mkdir(mode=0o755)
     jobs = Path('/var/lib/fortis-sandboxes/jobs')
@@ -82,7 +89,7 @@ def main():
             time.sleep(.03)
         raise AssertionError('broker did not start')
 
-    def raw(packet, uid=10001, delay=False):
+    def raw(packet, uid=10001, delay=False, binary=False):
         script = '''import socket,sys,time
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);s.settimeout(5);s.connect(sys.argv[1]);s.sendall(bytes.fromhex(sys.argv[2]))
 if sys.argv[3]=='1':time.sleep(2.5)
@@ -98,6 +105,11 @@ print(b.hex())'''
                          user=uid,group=uid,extra_groups=[],capture_output=True,text=True,timeout=7)
         assert r.returncode==0,r
         data=bytes.fromhex(r.stdout.strip());assert data[:5]==b'FSB1\x01' and len(data)>=12,data
+        assert struct.unpack('!I',data[8:12])[0]==len(data)-12
+        if binary and data[5]==0:
+            # An output reply: one JSON line, then the job's raw bytes.
+            line,_,rest=data[12:].partition(b'\n')
+            return data[5],json.loads(line),rest
         return data[5],json.loads(data[12:])
 
     def frame(op,body): return b'FSB1\x00'+bytes([op,0,0])+struct.pack('!I',len(body))+body
@@ -141,6 +153,81 @@ print(b.hex())'''
         command('start',fifo,code=2);fifo.unlink()
         checks += ['concurrent-idempotent-start','concurrent-idempotent-stop','bounded-admission',
                    'terminal-id-not-reexecuted','nonregular-spec-refused-without-blocking']
+        # An agent's own program, start to finish: the node leaves the file in
+        # the spool, starts it with a work disk and rolling output, reads the
+        # output while it runs, buys more time, and deletes the job afterwards.
+        code,features=raw(frame(7,b'features'))
+        assert code==0 and features['operations']==[1,2,3,4,5,6,7] and features['requestVersions']==[1,2]
+        assert features['bundles'] and features['limits']['maxWorkMiB']==16 and features['limits']['minMemoryMiB']==128
+        assert features['used']['jobs']==0 and features['outputChunkBytes']==65536
+        assert raw(frame(7,b'other'))[0]==6
+        program=b'#!/bin/sh\necho started > /work/state\ni=0\nwhile :; do echo "tick $i $(cat /work/state)"; i=$((i+1)); done\n'
+        leave=subprocess.run([sys.executable,'-c','import sys;open(sys.argv[1],"wb").write(sys.stdin.buffer.read())',
+                              str(spool/'app')],input=program,user=10001,group=10001,extra_groups=[],timeout=5)
+        assert leave.returncode==0
+        app=spec('app',schemaVersion=2,args=['/bundle'],bundleSha256=hashlib.sha256(program).hexdigest(),bundleMiB=1,
+                 workMiB=16,outputMode='rolling',outputLimitBytes=4096,outputRateBytesPerSecond=8192,timeoutSeconds=3)
+        assert command('start',app)['outputMode']=='rolling'
+        wait('app',{'running'});assert not (spool/'app').exists()
+        assert raw(frame(6,b'app'))[0]==3  # A running job cannot be removed.
+        code,extended=raw(frame(5,b'app 7'));assert code==0 and extended['timeoutSeconds']==7,extended
+        assert raw(frame(5,b'app 7'))[0]==0 and raw(frame(5,b'app 5'))[0]==3 and raw(frame(5,b'app 3601'))[0]==6
+        assert raw(frame(5,b'app'))[0]==6 and raw(frame(5,b'app x'))[0]==6 and raw(frame(4,b'app -1'))[0]==6
+        position,skipped,lines,state=0,0,[],'running'
+        end=time.monotonic()+20
+        while time.monotonic()<end:
+            code,head,data=raw(frame(4,b'app %d'%position),binary=True)
+            assert code==0 and head['from']+len(data)==head['to'] and head['from']==position+head['skipped'],head
+            if head['skipped']: lines=[]  # Output fell out of the window; what follows is not adjacent.
+            skipped+=head['skipped'];position=head['to'];state=head['state']
+            lines+=data.decode().splitlines(keepends=True)
+            if state!='running' and head['to']==head['total']: break
+            if not data: time.sleep(.2)
+        finished=wait('app',{'timed_out'})
+        assert state=='timed_out' and finished['reason']=='deadline' and finished['outputBytes']==position
+        assert finished['finishedAtMs']-finished['createdAtMs']>=6900,finished
+        # The reader kept up with a rate-limited program, so nothing was lost and the lines are in order.
+        ticks=[int(line.split()[1]) for line in ''.join(lines).splitlines()[1:-1]]
+        assert len(ticks)>20 and ticks==list(range(ticks[0],ticks[0]+len(ticks))),ticks[:5]
+        assert all(line.endswith('started') for line in ''.join(lines).splitlines()[1:-1])
+        code,head,data=raw(frame(4,b'app 0'),binary=True);assert head['skipped']==finished['outputDroppedBytes']>0
+        assert raw(frame(5,b'app 9'))[0]==3  # Time cannot be added to a job that has ended.
+        assert raw(frame(6,b'app'))==(0,{'removed':True}) and not (jobs/'app').exists()
+        assert command('status','app',code=1)['error']=='not_found' and raw(frame(4,b'app 0'))[0]==2
+        # A bundle the request does not name is never run.
+        subprocess.run([sys.executable,'-c','import sys;open(sys.argv[1],"wb").write(b"#!/bin/sh\\necho forged\\n")',
+                        str(spool/'forged')],user=10001,group=10001,extra_groups=[],timeout=5,check=True)
+        command('start',spec('forged',schemaVersion=2,args=['/bundle'],bundleSha256='0'*64,bundleMiB=1))
+        assert wait('forged',{'failed'})['reason']=='bundle_mismatch' and not (jobs/'forged/output.log').exists()
+        assert raw(frame(6,b'forged'))[0]==0
+        checks += ['features','bundle-through-spool','live-output-polling','deadline-extension','rolling-window',
+                   'remove-finished','forged-bundle-refused']
+        # The same operations through the node's own command, when this node has them.
+        def direct(*args):
+            return subprocess.run([node,'sandbox',str(endpoint),*map(str,args)],user=10001,group=10001,
+                                  extra_groups=[],capture_output=True,timeout=8)
+        if direct('features').returncode==0:
+            assert json.loads(direct('features').stdout)['operations']==[1,2,3,4,5,6,7]
+            command('start',spec('cli','chatty',schemaVersion=2,outputMode='rolling',outputLimitBytes=65536,
+                                 outputRateBytesPerSecond=4096,timeoutSeconds=5))
+            wait('cli',{'running'})
+            assert command('extend','cli',40)['timeoutSeconds']==40
+            command('extend','cli',39,code=1);command('extend','cli',code=2);command('remove','cli',code=1)
+            end=time.monotonic()+10
+            while time.monotonic()<end:
+                reply=direct('output','cli');assert reply.returncode==0,reply
+                line,_,data=reply.stdout.partition(b'\n')
+                if len(data)>=64: break
+                time.sleep(.2)
+            head=json.loads(line)
+            assert head['from']==0 and head['to']==len(data) and data.startswith(b'line 0000000000\nline 0000000001\n')
+            later=direct('output','cli',32);assert later.stdout.partition(b'\n')[2].startswith(b'line 0000000002\n')
+            assert command('stop','cli')['id']=='cli';wait('cli',{'cancelled'})
+            assert command('remove','cli')=={'removed':True} and not (jobs/'cli').exists()
+            assert direct('output','cli').returncode==1
+            checks.append('node-command-output-extend-remove-features')
+        else:
+            checks.append('node-command-predates-output-extend-remove-features')
         # Invalid frames and attempts to request host capabilities do not start jobs.
         for packet in [b'BAD1\0\x01\0\0'+struct.pack('!I',1)+b'x',frame(9,b'x'),
                        b'FSB1\0\x01\0\0'+struct.pack('!I',2**32-1),frame(2,b'../owned'),
@@ -165,7 +252,10 @@ print(b.hex())'''
         broker.kill();broker.communicate(timeout=10)
         broker=spawn_broker()
         assert command('status','restart')['id']=='restart'
-        command('stop','restart');wait('restart',{'cancelled'})
+        # Only the newest finished jobs are kept: admitting this one deleted the oldest.
+        assert not (jobs/'owned').exists() and command('status','owned',code=1)['error']=='not_found'
+        command('stop','restart');assert wait('restart',{'cancelled'})['reason']=='requested'
+        checks.append('history-pruned')
         checks += ['broker-crash-restart','no-inherited-broker-lock','durable-reconnect-control']
         # Reject a fake non-root listener, without sending it request data.
         fake=endpoint.with_name('fake.sock')
@@ -180,12 +270,12 @@ c,_=s.accept();print(len(c.recv(100)),flush=True)'''
         out,err=fake_server.communicate(timeout=5);assert fake_server.returncode==0 and out.strip()=='0',(out,err)
         fake.unlink();checks.append('mutual-auth-fake-server-rejected-before-send')
         # The node has no authority to edit protected records or cgroup settings.
-        denied=subprocess.run([sys.executable,'-c',"open('/var/lib/fortis-sandboxes/jobs/owned/record').read()"],
+        denied=subprocess.run([sys.executable,'-c',"open('/var/lib/fortis-sandboxes/jobs/restart/record').read()"],
                               user=10001,group=10001,extra_groups=[],capture_output=True)
         assert denied.returncode!=0;checks.append('node-cannot-read-private-state')
         command('start',spec('shutdown'));wait('shutdown',{'running'})
         broker.terminate();out,err=broker.communicate(timeout=25);assert broker.returncode==0,(out,err)
-        wait('shutdown',{'cancelled'});assert not endpoint.exists()
+        assert wait('shutdown',{'cancelled'})['reason']=='broker_shutdown';assert not endpoint.exists()
         checks.append('graceful-broker-shutdown')
     finally:
         if broker.poll() is None: broker.terminate();broker.communicate(timeout=30)

@@ -1,12 +1,19 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "example-job",
-  "image": "approved-v1",
-  "args": ["/bin/application"],
-  "cpuLimitMillicores": 1000,
-  "memoryLimitMiB": 256,
+  "image": "base-v1",
+  "args": [
+    "/bundle"
+  ],
+  "cpuLimitMillicores": 100,
+  "memoryLimitMiB": 128,
   "maxProcesses": 64,
-  "timeoutSeconds": 60,
-  "scratchLimitMiB": 64,
-  "outputLimitBytes": 1048576
+  "timeoutSeconds": 3600,
+  "scratchLimitMiB": 16,
+  "outputLimitBytes": 1048576,
+  "bundleSha256": "REPLACE_WITH_THE_SHA256_OF_THE_BUNDLE",
+  "bundleMiB": 16,
+  "workMiB": 100,
+  "outputMode": "rolling",
+  "outputRateBytesPerSecond": 65536
 }

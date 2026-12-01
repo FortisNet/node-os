@@ -2507,6 +2507,85 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.run_action('update', self.release, success=False)
         self.assertFalse((self.root / 'app/current').exists())
 
+    def sandbox_spool(self):
+        directory = self.path / 'sandbox-spool'
+        directory.mkdir(mode=0o700)
+        with self.config.open('a') as file:
+            file.write(f'FORTIS_NATIVE_SANDBOX_SPOOL={directory}\n')
+        return directory
+
+    def test_sandbox_spool_is_the_nodes_one_writable_sandbox_mount(self):
+        self.sandbox_control()
+        directory = self.sandbox_spool()
+        self.run_action('update', self.release)
+        mounts = {mount['destination']: mount for mount in self.launched()['config']['mounts']}
+        self.assertEqual(mounts['/var/lib/fortis-sandbox-spool']['source'], str(directory))
+        self.assertIn('rw', mounts['/var/lib/fortis-sandbox-spool']['options'])
+        self.assertTrue({'nosuid', 'nodev'} <= set(mounts['/var/lib/fortis-sandbox-spool']['options']))
+        self.assertIn('ro', mounts['/run/fortis-sandbox']['options'])
+
+    def test_sandbox_spool_refuses_shared_symlinked_and_uncontrolled_directories(self):
+        directory = self.sandbox_spool()
+        # A spool without the control directory has no broker to read it.
+        self.run_action('update', self.release, success=False)
+        self.sandbox_control()
+        directory.chmod(0o750)
+        self.run_action('update', self.release, success=False)
+        directory.rmdir()
+        directory.symlink_to(self.database, target_is_directory=True)
+        self.run_action('update', self.release, success=False)
+        self.assertFalse((self.root / 'app/current').exists())
+
+    def test_sandbox_report_says_when_the_sandbox_is_not_installed(self):
+        self.run_action('update', self.release)
+        report = json.loads(self.published('sandbox.json'))
+        self.assertEqual((report['installed'], report['available']), (False, False))
+        self.assertNotIn('report', report)
+        self.assertIn('<h1>Sandbox</h1>', self.published('sandbox.html'))
+        self.assertNotIn('z-index:-', self.published('sandbox.html'))
+
+    def sandbox_tool(self, body):
+        tool, policy = self.path / 'fortis-sandbox', self.path / 'sandbox-policy.json'
+        tool.write_text('#!/bin/sh\n' + body)
+        tool.chmod(0o755)
+        policy.write_text('{}')
+        with self.config.open('a') as file:
+            file.write(f'FORTIS_NATIVE_SANDBOX_TOOL={tool}\nFORTIS_NATIVE_SANDBOX_POLICY={policy}\n')
+        return policy
+
+    def test_sandbox_report_publishes_the_managers_totals(self):
+        totals = {'schemaVersion': 1, 'ready': True, 'isolation': 'gvisor', 'bundles': True,
+                  'limits': {'maxJobs': 8}, 'used': {'jobs': 1}, 'states': {'running': 1}}
+        policy = self.sandbox_tool(f'[ "$1" = "{self.path}/sandbox-policy.json" ] && [ "$2" = report ] && '
+                                   f"printf '%s\\n' '{json.dumps(totals)}'\n")
+        self.assertTrue(policy.exists())
+        self.run_action('update', self.release)
+        report = json.loads(self.published('sandbox.json'))
+        self.assertEqual((report['installed'], report['available'], report['report']), (True, True, totals))
+
+    def test_sandbox_report_withholds_what_is_not_a_report(self):
+        self.sandbox_tool("printf 'not json\\n'\n")
+        self.run_action('update', self.release)
+        report = json.loads(self.published('sandbox.json'))
+        self.assertEqual((report['installed'], report['available']), (True, False))
+        self.assertNotIn('report', report)
+
+    def test_sandbox_commands_are_checked_before_anything_runs(self):
+        marker = self.path / 'ran'
+        self.sandbox_tool(f'touch {marker}\n')
+        command = [str(ROOT / 'image/files/manage-native-node.sh'), str(self.config), 'sandbox']
+        for arguments, message in ((['bogus'], 'usage: fortis sandbox'), (['job'], 'usage: fortis sandbox'),
+                                   (['job', '../escape'], 'invalid sandbox job ID'),
+                                   (['output', 'job-a', 'x'], 'invalid bounded integer'),
+                                   (['status', 'extra'], 'usage: fortis sandbox')):
+            result = subprocess.run(command + arguments, env=self.environment, capture_output=True, text=True, timeout=20)
+            self.assertNotEqual(result.returncode, 0, arguments)
+            self.assertIn(message, result.stderr, arguments)
+        if os.geteuid() != 0:
+            result = subprocess.run(command + ['jobs'], env=self.environment, capture_output=True, text=True, timeout=20)
+            self.assertIn('sandbox administration requires root', result.stderr)
+        self.assertFalse(marker.exists())
+
     def test_direct_https_requires_consistent_environment(self):
         self.direct_https()
         self.env_file.write_text(self.env_file.read_text().replace('FORTIS_HTTPS_CERT_DIR=/certificates',

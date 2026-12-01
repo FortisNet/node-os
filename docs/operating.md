@@ -178,6 +178,18 @@ kernel threshold observations. Use `fortis firewall` or console tab
 **8** to inspect recent request metadata by IP as an administrator.
 [Firewall guide](firewall.md)
 
+## Sandbox for agent applications
+
+A host with the sandbox installed runs agents' programs as isolated jobs
+([sandbox.md](sandbox.md)). Open `/sandbox` from the node's landing page to
+see the limits, what is reserved and how many jobs are in each state;
+`/sandbox.json` is the same as data. Neither names a job. A host without
+the sandbox says so on that page.
+
+`fortis sandbox` prints the limits, the reservations and every kept job.
+`fortis sandbox jobs`, `job ID`, `output ID`, `stop ID`, `remove ID`,
+`doctor` and `recover` inspect and manage jobs; they need root.
+
 ## WireGuard Protocol
 
 Open `/wireguard` from the node's landing page to see the host's aggregate

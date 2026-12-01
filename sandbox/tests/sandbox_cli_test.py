@@ -51,6 +51,26 @@ def main():
                              ('args', ['relative'])]:
             spec.write_text(json.dumps(request | {field: value}))
             call('validate', spec, success=False)
+        # Version 2: the plan names where the host will put the bundle and the work disk.
+        second = request | {'schemaVersion': 2, 'bundleSha256': 'b' * 64, 'bundleMiB': 2, 'workMiB': 16,
+                            'outputMode': 'rolling', 'outputRateBytesPerSecond': 4096}
+        spec.write_text(json.dumps(second))
+        assert json.loads(call('validate', spec).stdout)['schemaVersion'] == 2
+        call('plan', policy, spec, success=False)  # This host has not switched bundles or work disks on.
+        policy.write_text(json.dumps(settings | {'spoolRoot': '/var/lib/fortis-sandbox-spool', 'maxBundleMiB': 4,
+                                                 'maxWorkMiB': 32, 'diskBudgetMiB': 64}))
+        binds = {m['destination']: m for m in json.loads(call('plan', policy, spec).stdout)['mounts'] if m['type'] == 'bind'}
+        assert set(binds) == {'/bundle', '/work'}
+        assert 'ro' in binds['/bundle']['options'] and 'rw' in binds['/work']['options']
+        assert all({'nosuid', 'nodev'} <= set(m['options']) for m in binds.values())
+        for field, value in [('workMiB', 33), ('bundleMiB', 5), ('outputMode', 'ring'), ('bundlePath', '/etc/shadow')]:
+            spec.write_text(json.dumps(second | {field: value}))
+            call('plan', policy, spec, success=False)
+        spec.write_text(json.dumps(request | {'workMiB': 16}))
+        call('validate', spec, success=False)  # A version 1 request cannot carry a version 2 field.
+        policy.write_text(json.dumps(settings | {'maxBundleMiB': 4}))
+        spec.write_text(json.dumps(request))
+        call('plan', policy, spec, success=False)  # A bundle limit without a spool directory is a policy error.
         spec.write_text(json.dumps(request))
         policy.write_text(json.dumps(settings | {'cpuBudgetMillicores': 500}))
         call('plan', policy, spec, success=False)

@@ -36,16 +36,16 @@
     "sha256": "2fff7b1cb25dfdcb3a0130608707c4f7429421aa7df5510ae7e1bb46a9ef3745"
   },
   "sandbox_socket.cpp": {
-    "from": "src/compat/sandbox_socket.cpp",
-    "sha256": "216a4f0a02cd9e686886d1ee8f932bb6f4831be409e243eb047e30ada50a2f3b"
+    "from": "src/operations/sandbox_socket.cpp",
+    "sha256": "0b4a3322e9af85a8f6e96c82f0470b1950818779d4cee07341355d0613599361"
   },
   "sandbox_socket.h": {
-    "from": "src/compat/sandbox_socket.h",
-    "sha256": "26623191c190e4d61ebf6632282f4ebae9003088d00f8dcaaab4d321ee92a3a5"
+    "from": "src/operations/sandbox_socket.h",
+    "sha256": "524031701381591a4f1b799077fb0d8a92323ac2976296cb51452052fb60ba3c"
   },
   "sandbox_wire.h": {
     "from": "src/codec/sandbox_wire.h",
-    "sha256": "67974a2a9bb3739788025a9f4fb38f2892d6ad3a4c547aa9142759e26959f7d5"
+    "sha256": "7c4aa8aeb2b1b97fb7f67bfb2e1be32e2dd6708f9bfa73be66784a4a1462035f"
   },
   "status.h": {
     "from": "src/base/status.h",
