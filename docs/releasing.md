@@ -10,6 +10,7 @@ FortisNet Node release from the separate node repository.
 | Event | Verify | Build and test | Published as |
 | --- | --- | --- | --- |
 | Pull request into `main` | Full Docker gate | Both architectures and image smoke tests | CI reports |
+| Pull request into `develop` | Full Docker gate | Both orchestrator builds, no images | CI reports |
 | Push to `main` | yes | yes | the rolling pre-release **edge**, replaced by every push |
 | Tag `vX.Y.Z` | yes | yes | release **vX.Y.Z** |
 
@@ -35,13 +36,19 @@ flowchart LR
    each built on a runner of that family. The gate runs again there first: a
    release is only built from files with a passing report.
 3. **Images.** The disk image and the two container images, from those
-   releases, the pinned node release and the pinned Alpine packages
-   (`image/packages.*.lock`). Then a list of the software in each (an SBOM,
+   releases, the pinned node release and Alpine's current packages. Then a
+   list of the software in each, with exact versions (an SBOM,
    in SPDX format) and a report of known vulnerabilities in it.
 4. **Test.** Each container image is started on a runner of its own
    processor family, beside a stand-in certificate authority, and must reach
-   "node serving over HTTPS under its system call filter".
+   "node serving over HTTPS under its system call filter". A second boot for
+   each image disables the bundled release and checks that the current signed
+   stable node can be downloaded from GitHub. Both retain the same DID after
+   restart.
 5. **Publish.** Only for pushes, and only when everything above passed.
+   For a disk image intended for a cloud provider, run the
+   [cloud boot check](first-boot.md#checking-a-disk-image-on-a-test-vm) on a
+   test VM provisioned from that exact image.
 
 ## Before merging a pull request
 
@@ -56,6 +63,14 @@ which stages succeeded, failed, were cancelled or were skipped. The
 check requires a signed node image pin and both image tests, so a skipped
 job cannot stand in for a test. CodeQL is reported separately under
 **Security → Code scanning**.
+
+A pull request into `develop` is checked less: **Node OS CI** requires
+**Plan**, **Verify** and both **Orchestrator** jobs, and the image jobs
+are skipped. The image build downloads from Alpine, GitHub and the
+scanner's servers, and a failure there says nothing about the change.
+The images are built and tested when `develop` goes into `main`. To
+build them for a branch before that, open **Actions → Build → Run
+workflow** and choose the branch.
 
 To reproduce verification locally from the root of the Node OS checkout,
 start Docker and run:
@@ -182,9 +197,8 @@ on its own day, not by a commit.
 [scan.yml](../.github/workflows/scan.yml) therefore scans the published
 `edge` and `latest` images every week. It fails when a package has a high or
 critical vulnerability that Alpine has already fixed. The answer is to
-update the package lock (`FORTIS_UPDATE_PACKAGE_LOCK=1`, see
-[development.md](development.md#building-the-images)) and publish new
-images. Findings are listed under **Security**, **Code scanning**, together
+build and publish new images: a build installs Alpine's current packages,
+so the fix is in them. Findings are listed under **Security**, **Code scanning**, together
 with those of [CodeQL](../.github/workflows/codeql.yml) and the
 [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/FortisNet/node-os).
 

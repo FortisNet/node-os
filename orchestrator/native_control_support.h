@@ -139,6 +139,10 @@ inline void SyncDirectory(const fs::path& directory) {
 // after a crash and readers only need atomic replacement.
 inline void AtomicFile(const fs::path& path, std::string_view bytes, mode_t mode = 0600, bool durable = true) {
   const auto temporary = path.string() + ".tmp-" + std::to_string(getpid());
+  // A process that was killed between creating and renaming leaves this
+  // name behind. Process IDs repeat, quickly so in a container, and no live
+  // process shares ours, so a file with this name is always stale.
+  (void)::unlink(temporary.c_str());
   FileDescriptor file(
       Check(::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode), "create snapshot"));
   try {
@@ -171,7 +175,7 @@ struct CommandResult {
  * something fresh; if it throws, the command is killed like on a timeout.
  */
 inline CommandResult Command(std::vector<std::string> command, unsigned timeout = 30, size_t output_limit = 1024 * 1024,
-                             const std::function<void()>& while_waiting = {}) {
+                             const std::function<void()>& while_waiting = {}, bool capture_stderr = false) {
   Require(!command.empty(), "empty command");
   Require(command.size() <= 128, "command argument count exceeded");
   std::vector<char*> argv;
@@ -191,7 +195,7 @@ inline CommandResult Command(std::vector<std::string> command, unsigned timeout 
     (void)dup2(output.get(), STDOUT_FILENO);
     const int null = ::open("/dev/null", O_RDWR);
     if (null >= 0) {
-      (void)dup2(null, STDERR_FILENO);
+      (void)dup2(capture_stderr ? output.get() : null, STDERR_FILENO);
       (void)dup2(null, STDIN_FILENO);
     }
     ::execvp(argv.front(), argv.data());

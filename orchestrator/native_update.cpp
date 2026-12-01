@@ -12,6 +12,7 @@
 #include "release_fetch.h"
 #include "release_ledger.h"
 #include "update_plan.h"
+#include "wireguard.h"
 #include <fstream>
 #include <iostream>
 #include <grp.h>
@@ -111,11 +112,15 @@ struct IncidentCount {
   uint64_t count = 0, first_ms = 0;
 };
 using IncidentCounts = std::map<std::string, IncidentCount>;
+enum class ReleaseTrust { Signed, LocalDebugInput, Installed };
+
 struct Release {
   std::string version, digest, source;
   uint64_t bytes = 0;
   bool metadata = false;
   unsigned host_interface = 1;  // what the release needs from its host
+  std::string manifest_digest;
+  bool unsigned_debug = false;
 };
 struct Settings {
   std::map<std::string, std::string> values, environment, operator_environment;
@@ -134,6 +139,8 @@ struct Settings {
   // The release list this host follows, and whether and how it installs
   // from it by itself.
   std::string channel = "stable";
+  bool allow_unsigned_local = false;
+  bool wireguard_enabled = false;
   bool auto_update = true, maintenance_cache = MaintenanceCache::kDefaultEnabled;
   unsigned update_check_seconds = 600, update_delay_seconds = 300;
   fs::path readiness_token;
@@ -228,6 +235,9 @@ bool OperatorEnvName(std::string_view name) {
   if (!std::all_of(name.begin(), name.end(),
                    [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }))
     return false;
+  // How many connections the node accepts is the operator's to size against
+  // the host's memory. The node checks the range itself.
+  if (name == "FORTIS_HTTPS_MAX_CONNECTIONS" || name == "FORTIS_HTTPS_MAX_CONNECTIONS_PER_ADDRESS") return true;
   // The keeper supplies listener, identity and storage settings. Service
   // switches have their own command and its readiness check.
   for (const auto prefix : {"FORTIS_NATIVE_", "FORTIS_HTTPS_", "FORTIS_ACME_", "FORTIS_KEYS_", "FORTIS_SANDBOX_",
@@ -323,6 +333,8 @@ Settings Configure(const fs::path& path, bool stopping) {
   // The name, with "-preflight-<number>" added, becomes a container's host
   // name, which the kernel limits to 64 characters.
   Require(Token(c.name, 44), "invalid runtime identity");
+  c.allow_unsigned_local = Integer(c.Value("FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES", "0"), 1) != 0;
+  if (c.allow_unsigned_local) PrivateFile(c.config);
   // A second key that may sign releases and the release index, kept offline,
   // so a lost release key can be replaced without reinstalling the host.
   c.recovery_key = c.Value("FORTIS_NATIVE_RECOVERY_KEY");
@@ -383,6 +395,7 @@ Settings Configure(const fs::path& path, bool stopping) {
     SafePath(c.readiness_token);
     Require(c.https, "authenticated readiness requires HTTPS");
   }
+  c.wireguard_enabled = Integer(c.Value("FORTIS_NATIVE_WIREGUARD", "0"), 1) != 0;
   c.require_mount = Integer(c.Value("FORTIS_NATIVE_REQUIRE_MOUNT", "1"), 1) != 0;
   Require(!c.require_mount || c.runtime_state == "/run/fortis-node",
           "production container state must use its dedicated runtime directory");
@@ -503,6 +516,12 @@ NodeContainer NodeRuntime(const Settings& c) {
   environment.erase("FORTIS_ACTIVATION_FD");
   environment.erase("FORTIS_FIREWALL_AUDIT_FD");
   environment.erase("FORTIS_FIREWALL_AUDIT_STATS");
+  environment.erase("FORTIS_WIREGUARD_SOCKET");
+  // The helper behind the socket needs root, and so does its directory under
+  // /run. A controller without root (a development run, the tests) has no
+  // helper to offer, and the node then leaves its WireGuard routes out.
+  const bool wireguard_socket = c.https && geteuid() == 0;
+  if (wireguard_socket) environment["FORTIS_WIREGUARD_SOCKET"] = wireguard::kSocketPath;
   environment["FORTIS_KV_DIR"] = "/data";
   environment["FORTIS_KV_LOCK_MODE"] = "native";
   environment.try_emplace("FORTIS_CA_BUNDLE_PATH", "/etc/ssl/certs/ca-certificates.crt");
@@ -523,6 +542,10 @@ NodeContainer NodeRuntime(const Settings& c) {
   node.mounts.push_back(Bound("/data", c.data, true));
   node.mounts.push_back(Bound("/deployment", c.root / "deployment/public", false));
   if (!c.sandbox_control.empty()) node.mounts.push_back(Bound("/run/fortis-sandbox", c.sandbox_control, false));
+  if (wireguard_socket) {
+    wireguard::PrepareSocketDirectory();
+    node.mounts.push_back(Bound(wireguard::kSocketDirectory, wireguard::kSocketDirectory, false));
+  }
   if (c.https) {
     node.mounts.push_back(Bound("/certificates", c.Value("FORTIS_NATIVE_CERTIFICATES"), false));
     node.mounts.push_back(Bound("/acme", c.Value("FORTIS_NATIVE_ACME_CHALLENGES"), false));
@@ -801,12 +824,28 @@ bool Signed(const Settings& c, std::string_view message, std::string_view signat
   return SignatureValid(c.key, message, signature) ||
          (!c.recovery_key.empty() && SignatureValid(c.recovery_key, message, signature));
 }
-Release Verify(const Settings& c, const fs::path& directory) {
+constexpr char kUnsignedDebugMarker[] = "unsigned-debug";
+
+Release Verify(const Settings& c, const fs::path& directory, ReleaseTrust trust = ReleaseTrust::Signed) {
   SafePath(directory);
   Require(fs::is_directory(directory) && !fs::is_symlink(fs::symlink_status(directory)),
           "release directory absent or symlinked");
   const auto manifest = Read(directory / "manifest", 1024);
-  Require(Signed(c, manifest, Read(directory / "manifest.sig", 16384)), "release signature verification failed");
+  const auto manifest_digest = DigestBytes(manifest);
+  // Only the installer creates this marker, inside an installed release.
+  const auto marker = directory / kUnsignedDebugMarker;
+  const bool installed_debug =
+      trust == ReleaseTrust::Installed && fs::symlink_status(marker).type() != fs::file_type::not_found;
+  const bool unsigned_debug = trust == ReleaseTrust::LocalDebugInput || installed_debug;
+  if (unsigned_debug) {
+    Require(c.allow_unsigned_local, "unsigned local releases require FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1");
+    if (installed_debug) {
+      PrivateFile(marker);
+      Require(Read(marker, 65) == manifest_digest + "\n", "unsigned debug manifest changed since installation");
+    }
+  } else {
+    Require(Signed(c, manifest, Read(directory / "manifest.sig", 16384)), "release signature verification failed");
+  }
   const auto fields = KeyValues(manifest);
   // `host_interface` is the one optional field: a manifest without it was
   // built against interface 1.
@@ -820,7 +859,12 @@ Release Verify(const Settings& c, const fs::path& directory) {
   };
   const auto format = get("format");
   Require((format == "1" && fixed_fields == 7) || (format == "2" && fixed_fields == 9), "unsupported release manifest");
-  Release release{get("version"), get("sha256"), "", Integer(get("bytes"), 134217728)};
+  Release release{.version = get("version"),
+                  .digest = get("sha256"),
+                  .source = "",
+                  .bytes = Integer(get("bytes"), 134217728),
+                  .manifest_digest = manifest_digest,
+                  .unsigned_debug = unsigned_debug};
   if (names_interface) {
     release.host_interface = static_cast<unsigned>(Integer(get("host_interface"), kHostInterfaceLimit));
     Require(release.host_interface >= 1, "invalid host interface in release manifest");
@@ -981,6 +1025,11 @@ class Controller final {
   FileDescriptor lock_;
   std::optional<ReleaseLedger> ledger_;
   DashboardCache* dashboard_;
+  Deployment NewDeployment(const Release& release) {
+    auto record = ledger_->New(release.version, release.digest, release.source);
+    record.verified = !release.unsigned_debug;
+    return record;
+  }
   bool recovering_ = false;
   IncidentCounts baseline_nodes_, baseline_providers_;
   double baseline_p95_ = 0;
@@ -1061,7 +1110,7 @@ class Controller final {
   void SetObservationCacheWatch(bool enabled);
   void Recover();
   bool CheckPromotionWatch(std::string_view state);
-  void Update(const fs::path& package, std::string_view source = {});
+  void Update(const fs::path& package, std::string_view source = {}, ReleaseTrust trust = ReleaseTrust::Signed);
   void Adopt();
   void Identity(const Release& release);
   void Boot(Deployment& record, const Release& release, bool check_auth = false);
@@ -1410,6 +1459,12 @@ HostFacts Controller::Facts(std::string_view state) {
   RefreshDashboard(dashboard, selected, worker.value_or(""), running);
   const auto& details = *dashboard.details;
   facts.services = dashboard.services;
+  const auto wireguard_kernel = c_.root / "wireguard/kernel-available";
+  const bool unsupported = fs::is_regular_file(wireguard_kernel) && Read(wireguard_kernel, 8) == "false";
+  facts.wireguard_ready = fs::is_socket(wireguard::kSocketPath) && !unsupported;
+  facts.services.push_back({"WireGuard Protocol",
+                            unsupported ? "Linux kernel support unavailable" : "Private tunnel and traffic statistics",
+                            "/wireguard", c_.https && c_.wireguard_enabled, "wireguard", ""});
   facts.history = details.history;
   facts.staged = details.staged;
   facts.newest_release = details.newest_release;
@@ -1529,6 +1584,9 @@ void Controller::PublishHealth(std::string_view state) {
   } catch (const std::exception& error) {
     std::cerr << "Kernel firewall counters not updated: " << error.what() << '\n';
   }
+  try {
+    wireguard::PublishDashboard(c_.root / "wireguard", ledger_->PublicDirectory(), c_.https && c_.wireguard_enabled);
+  } catch (const std::exception& error) { std::cerr << "WireGuard dashboard not updated: " << error.what() << '\n'; }
 }
 /** While no node serves, the page server shows the pages on the public HTTP
  * port. The keeper stops it again when a node starts. */
@@ -2331,10 +2389,10 @@ void Controller::Adopt() {
   if (ledger_->Head().active || !Running()) return;
   const auto selected = Target(c_.root / "app/current");
   Require(selected != "NONE", "running node has no selected release");
-  const auto release = Verify(c_, c_.root / "app" / selected);
+  const auto release = Verify(c_, c_.root / "app" / selected, ReleaseTrust::Installed);
   Identity(release);
   Require(Healthy(release.metadata ? release.digest : ""), "existing worker is not ready for adoption");
-  auto record = ledger_->New(release.version, release.digest, release.source);
+  auto record = NewDeployment(release);
   Require(ledger_->Head().instances < kMaxPublicInteger, "instance IDs exhausted");
   record.instance = ++ledger_->Head().instances;
   record.phase = "stable";
@@ -2452,7 +2510,7 @@ void Controller::Stop(std::string reason) {
 void Controller::Start(std::string reason, uint64_t previous, bool check_auth) {
   const auto target = Target(c_.root / "app/current");
   Require(target != "NONE", "current release absent");
-  const auto release = Verify(c_, c_.root / "app" / target);
+  const auto release = Verify(c_, c_.root / "app" / target, ReleaseTrust::Installed);
   Require(Read(c_.root / "storage-epoch", 16) == "1\n", "unsupported storage epoch");
   if (Running()) {
     Identity(release);
@@ -2462,7 +2520,7 @@ void Controller::Start(std::string reason, uint64_t previous, bool check_auth) {
     return;
   }
   if (reason == "supervised-restart") restarted_release_ = release.digest;
-  auto record = ledger_->New(release.version, release.digest, release.source);
+  auto record = NewDeployment(release);
   record.reason = std::move(reason);
   record.previous = previous;
   ledger_->Save(record);
@@ -2601,7 +2659,7 @@ fs::path Controller::CopyDatabase(const std::string& label) {
     const auto selected = Target(c_.root / "app/current");
     if (selected == "NONE") (void)WriteBackupManifest(backup, "none", "none");
     else {
-      const auto release = Verify(c_, c_.root / "app" / selected);
+      const auto release = Verify(c_, c_.root / "app" / selected, ReleaseTrust::Installed);
       (void)WriteBackupManifest(backup, release.version, release.digest);
     }
     SyncDirectory(backup);
@@ -2670,7 +2728,7 @@ void Controller::Restore(const fs::path& folder) {
   move_all(c_.data, aside);
   bool restored = false;
   try {
-    const auto selected = Verify(c_, c_.root / "app" / Target(c_.root / "app/current"));
+    const auto selected = Verify(c_, c_.root / "app" / Target(c_.root / "app/current"), ReleaseTrust::Installed);
     (void)WriteBackupManifest(aside, selected.version, selected.digest);
     CopyTree(folder, c_.data, SteadyClock::now() + std::chrono::seconds(600), {lock_name, kBackupManifest});
     if (geteuid() == 0) {
@@ -2751,7 +2809,7 @@ void Controller::Recover() {
     Require(watch && old == "releases/" + watch->fallback, "post-promotion recovery watch is missing or mismatched");
     const auto current = Target(c_.root / "app/current");
     Require(current == old || current == "releases/" + watch->candidate, "post-promotion selection changed");
-    const auto fallback = Verify(c_, c_.root / "app" / old);
+    const auto fallback = Verify(c_, c_.root / "app" / old, ReleaseTrust::Installed);
     Require(fallback.digest == watch->fallback_digest && !fs::exists(c_.root / "quarantine" / fallback.digest),
             "post-promotion recovery release is no longer eligible");
     const auto failed = ledger_->Load(watch->deployment);
@@ -2784,7 +2842,7 @@ void Controller::Recover() {
     fs::remove(c_.root / "app/current");
     SyncDirectory(c_.root / "app");
   } else {
-    if (!watch) (void)Verify(c_, c_.root / "app" / old);
+    if (!watch) (void)Verify(c_, c_.root / "app" / old, ReleaseTrust::Installed);
     Select(c_, old);
     Start("rollback", failed_id, watch.has_value());
   }
@@ -2794,23 +2852,23 @@ void Controller::Recover() {
   std::cout << "Recovered previous binary; database retained without restoring "
                "stale data\n";
 }
-void Controller::Update(const fs::path& package, std::string_view source) {
+void Controller::Update(const fs::path& package, std::string_view source, ReleaseTrust trust) {
   Require(!fs::exists(c_.root / "pending"), "interrupted update: recover first");
   Adopt();
   Release release;
   try {
-    release = Verify(c_, package);
+    release = Verify(c_, package, trust);
     Require(source.empty() || release.source == source, "signed release does not match the requested source commit");
   } catch (...) {
     auto rejected = ledger_->New("unverified", "");
     rejected.verified = false;
     rejected.phase = "rejected";
     rejected.outcome = "not-promoted";
-    rejected.reason = "invalid-signed-package";
+    rejected.reason = trust == ReleaseTrust::LocalDebugInput ? "invalid-local-debug-package" : "invalid-signed-package";
     ledger_->Save(rejected);
     throw;
   }
-  auto record = ledger_->New(release.version, release.digest, release.source);
+  auto record = NewDeployment(release);
   record.previous = ledger_->Head().active;
   ledger_->Head().candidate = record.id;
   ledger_->Save(record);
@@ -2823,22 +2881,23 @@ void Controller::Update(const fs::path& package, std::string_view source) {
     const auto installed = c_.root / "app" / target;
     Phase(record, "staging");
     if (fs::exists(installed)) {
-      Require(Read(package / "manifest", 1024) == Read(installed / "manifest", 1024),
-              "version already exists with different content");
-      Require(Verify(c_, installed).source == release.source, "installed release identity does not match");
+      const auto existing = Verify(c_, installed, ReleaseTrust::Installed);
+      Require(existing.manifest_digest == release.manifest_digest && existing.unsigned_debug == release.unsigned_debug,
+              "version already exists with different content or signing mode");
     } else {
       const auto staging =
           c_.root / "app/releases" / (".upload-" + std::to_string(getpid()) + "-" + std::to_string(record.id));
       Directory(staging, 0700);
       try {
-        for (const char* name : {"fortis-node", "manifest", "manifest.sig"})
-          CopyFile(package / name, staging / name, false);
-        const auto copied = Verify(c_, staging);
-        Require(copied.version == release.version && copied.digest == release.digest && copied.source == release.source,
-                "staged release identity changed during upload");
+        CopyFile(package / "fortis-node", staging / "fortis-node", false);
+        CopyFile(package / "manifest", staging / "manifest", false);
+        if (!release.unsigned_debug) CopyFile(package / "manifest.sig", staging / "manifest.sig", false);
+        const auto copied = Verify(c_, staging, trust);
+        Require(copied.manifest_digest == release.manifest_digest, "staged release identity changed during upload");
+        if (release.unsigned_debug) AtomicFile(staging / kUnsignedDebugMarker, release.manifest_digest + "\n");
         Check(chmod((staging / "fortis-node").c_str(), 0555), "executable permissions");
-        for (const char* name : {"manifest", "manifest.sig"})
-          Check(chmod((staging / name).c_str(), 0444), "manifest permissions");
+        Check(chmod((staging / "manifest").c_str(), 0444), "manifest permissions");
+        if (!release.unsigned_debug) Check(chmod((staging / "manifest.sig").c_str(), 0444), "signature permissions");
         Check(chmod(staging.c_str(), 0555), "immutable release permissions");
         SyncDirectory(staging);
         fs::rename(staging, installed);
@@ -2864,8 +2923,9 @@ void Controller::Update(const fs::path& package, std::string_view source) {
     }
     Phase(record, "preflight");
     Preflight(installed, record.id);
-    const auto fallback =
-        old != "NONE" && old != target && Running() ? std::optional(Verify(c_, c_.root / "app" / old)) : std::nullopt;
+    const auto fallback = old != "NONE" && old != target && Running()
+                              ? std::optional(Verify(c_, c_.root / "app" / old, ReleaseTrust::Installed))
+                              : std::nullopt;
     if (old != "NONE" && release.host_interface >= 2 && !c_.readiness_token.empty()) {
       Require(Running(), "authenticated readiness requires a running release before update");
       CheckAuthenticatedCatalog(c_.port);
@@ -2908,7 +2968,8 @@ void Controller::Update(const fs::path& package, std::string_view source) {
     fs::remove(c_.root / "pending");
     SyncDirectory(c_.root);
     journal = false;
-    std::cout << "Verified and accepted release " << release.version << " " << release.digest << '\n';
+    std::cout << (release.unsigned_debug ? "Accepted unsigned debug release " : "Verified and accepted release ")
+              << release.version << " " << release.digest << '\n';
   } catch (...) {
     const auto error = std::current_exception();
     record.duration_ms = static_cast<uint64_t>(
@@ -3185,8 +3246,14 @@ void Controller::Action(const std::string& action, const fs::path& package, cons
   if (action == "update") {
     // A bare version names a release staged by `fetch`; a path names a folder.
     const auto selection = package.string();
-    if (selection.starts_with("commit:")) UpdateFromCommit(std::string_view(selection).substr(7));
-    else Update(package.is_absolute() ? package : c_.root / "staged" / package);
+    if (selection == "--unsigned") {
+      Require(local.is_absolute(), "usage: fortis update --unsigned /absolute/path/to/release");
+      Update(local, {}, ReleaseTrust::LocalDebugInput);
+    } else if (selection.starts_with("commit:")) {
+      UpdateFromCommit(std::string_view(selection).substr(7));
+    } else {
+      Update(package.is_absolute() ? package : c_.root / "staged" / package);
+    }
     PublishHealth();
     return;
   }
@@ -3272,6 +3339,7 @@ void Controller::Action(const std::string& action, const fs::path& package, cons
 }  // namespace fortis::host::updates
 
 int main(int argc, char** argv) {
+  namespace wireguard = fortis::host::wireguard;
   using namespace fortis::host::updates;
   const rlimit no_core{0, 0};
   if (setrlimit(RLIMIT_CORE, &no_core) != 0) return 1;
@@ -3280,20 +3348,80 @@ int main(int argc, char** argv) {
   (void)signal(SIGINT, OnSignal);
   (void)signal(SIGHUP, OnSignal);
   try {
-    Require(
-        argc >= 3 && (argc <= 4 ||
-                      (argc == 5 && (std::string_view(argv[2]) == "update-commit" ||
-                                     std::string_view(argv[2]) == "service" || std::string_view(argv[2]) == "env" ||
-                                     std::string_view(argv[2]) == "firewall" || std::string_view(argv[2]) == "cache"))),
-        "usage: native-controller CONFIG "
-        "start|stop|update|update-commit|auto-update|cache|service|env|firewall|recover|status|adopt|"
-        "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
-        "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]]");
+    if (argc == 5 && std::string_view(argv[2]) == "service" && std::string_view(argv[4]) == "wireguard") {
+      Require(geteuid() == 0, "WireGuard administration requires root");
+      const auto settings = Configure(argv[1], true);
+      const std::string_view operation = argv[3];
+      Require(operation == "on" || operation == "off", "usage: fortis service on|off wireguard");
+      Require(operation != "on" || settings.https, "WireGuard requires enabled HTTPS");
+      wireguard::SetOptions(argv[1], 1, argv + 3, settings.port);
+      std::cout << "WireGuard configuration saved. The supervisor applies it automatically.\n";
+      return 0;
+    }
+    if (argc >= 3 && std::string_view(argv[2]) == "wireguard") {
+      Require(geteuid() == 0, "WireGuard administration requires root");
+      const auto settings = Configure(argv[1], true);
+      const std::string_view command = argc >= 4 ? argv[3] : "";
+      if (command == "on" || command == "off" || command == "set") {
+        Require(command != "on" || settings.https, "WireGuard requires enabled HTTPS");
+        wireguard::SetOptions(argv[1], argc - 3, argv + 3, settings.port);
+        std::cout << "WireGuard configuration saved. The supervisor applies it automatically.\n";
+        return 0;
+      }
+      if (command == "set-server-key") {
+        Require(argc == 4 || argc == 5, "usage: fortis wireguard set-server-key [FILE]");
+        Require(!settings.wireguard_enabled && !fs::is_socket(wireguard::kSocketPath),
+                "disable WireGuard and wait for the interface to stop before changing the server key");
+        wireguard::ReplaceServerKey(settings.root / "wireguard", argc == 5 ? argv[4] : nullptr);
+        std::cout << "WireGuard server key saved. Clients need the new server public key.\n";
+        return 0;
+      }
+      const auto report = settings.root / "deployment/public/wireguard.json";
+      if (argc == 4 && (command == "status" || command == "counters")) {
+        if (command == "status" && settings.https && settings.wireguard_enabled) {
+          try {
+            return wireguard::Operator(argc - 3, argv + 3);
+          } catch (const std::exception&) {
+            if (!fs::is_regular_file(report)) throw;
+          }
+        }
+        if (fs::is_regular_file(report)) std::cout << Read(report, 512 * 1024) << '\n';
+        else std::cout << "{\"enabled\":false,\"kernelAvailable\":null}\n";
+        // The helper is not answering. Say why it last stopped, if it did.
+        if (command == "status" && settings.https && settings.wireguard_enabled) {
+          const auto failure = wireguard::LastFailure(settings.root / "wireguard");
+          if (!failure.empty()) std::cerr << "WireGuard helper is not running. Last failure: " << failure << '\n';
+        }
+        return 0;
+      }
+      // With the service off no helper holds the leases. Ending a lease and
+      // managing the block list must still be possible then.
+      if (!settings.https || !settings.wireguard_enabled)
+        return wireguard::OfflineOperator(settings.root / "wireguard", argc - 3, argv + 3);
+      return wireguard::Operator(argc - 3, argv + 3);
+    }
+    Require(argc >= 3 &&
+                (argc <= 4 ||
+                 (argc == 5 && (std::string_view(argv[2]) == "update-commit" ||
+                                std::string_view(argv[2]) == "service" || std::string_view(argv[2]) == "env" ||
+                                std::string_view(argv[2]) == "firewall" || std::string_view(argv[2]) == "cache" ||
+                                (std::string_view(argv[2]) == "update" && std::string_view(argv[3]) == "--unsigned")))),
+            "usage: native-controller CONFIG "
+            "start|stop|update|update-commit|auto-update|cache|service|env|firewall|wireguard|recover|status|adopt|"
+            "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
+            "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]|--unsigned /absolute/FOLDER]");
     const fs::path config = argv[1];
     const std::string action = argv[2];
     std::error_code unresolved;
     self_path = fs::read_symlink("/proc/self/exe", unresolved).string();
     if (unresolved) self_path = fs::absolute(argv[0]).string();
+    if (action == "wireguard-service") {
+      Require(argc == 3 && geteuid() == 0, "WireGuard service requires root");
+      const auto settings = Configure(config, true);
+      Require(settings.https && settings.wireguard_enabled, "WireGuard requires enabled HTTPS");
+      return wireguard::Serve(settings.root / "wireguard", settings.root / "deployment/public", config, settings.port,
+                              HostKind() == "machine");
+    }
     if (action == "page-server") return RunPageServer(config, argc == 4 ? fs::path(argv[3]) : fs::path{});
     if (action == "cache-https") {
       Require(argc == 4, "maintenance HTTPS authority required");
@@ -3385,6 +3513,7 @@ int main(int argc, char** argv) {
     }
     std::cout << "Orchestrator supervising; runs in: " << HostKind() << '\n' << std::flush;
     KeyService keys;
+    wireguard::Service wireguard_service;
     DashboardCache dashboard;
     unsigned failures = 0, fast_restarts = 0;
     std::string restart_release;
@@ -3393,6 +3522,8 @@ int main(int argc, char** argv) {
       try {
         auto settings = Configure(config, false);
         keys.Tick(settings.keys_state);
+        wireguard_service.Tick(settings.https && settings.wireguard_enabled, self_path, config,
+                               wireguard::Profile(settings.values));
         Controller controller(std::move(settings), &dashboard);
         controller.Action("tick");
         failures = 0;

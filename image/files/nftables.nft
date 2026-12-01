@@ -28,6 +28,8 @@ table inet fortis {
   # An empty excess chain observes without dropping traffic. The optional
   # enforcement profile installs a drop rule here without touching other ports.
   chain web_excess {}
+  chain wireguard_input {}
+  chain wireguard_output {}
 
   # Existing sessions never enter this chain.
   chain web_admission {
@@ -39,6 +41,9 @@ table inet fortis {
   chain input {
     type filter hook input priority filter; policy drop;
     iif "lo" accept
+    iifname "fortis-wg0" jump wireguard_input
+    iifname "fortis-wg0" drop
+    meta l4proto udp jump wireguard_input
     ct state established,related accept
     ct state invalid drop
     meta l4proto { icmp, ipv6-icmp } accept
@@ -52,6 +57,8 @@ table inet fortis {
   }
   chain output {
     type filter hook output priority filter; policy accept;
+    oifname "fortis-wg0" jump wireguard_output
+    oifname "fortis-wg0" drop
   }
 }
 

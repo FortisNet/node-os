@@ -278,6 +278,44 @@ fortis update-commit SHA # fetch and install a signed main-commit build
 does what an update always does: preflight, backup, switch, observe, and
 roll back on failure.
 
+### Install an unsigned local debug build
+
+Use this on a development host to try a locally built node before it has a
+release signature. The option is off by default.
+The [manual node debug test](manual-node-debug-test.md) walks through building
+the executable, uploading it in Docker or over SSH, and checking the running
+version.
+
+1. On an existing test host, set
+   `FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1` in the administrator-owned
+   `/etc/fortis/orchestrator.conf` (mode `0600`). For a new test container,
+   set the same environment variable at first boot.
+2. Use a distinct build version, such as `local-debug-1`, when packaging
+   the node. Put the resulting `fortis-node` and `manifest` in a local
+   folder on the host. In Docker, use `docker cp` to copy them inside the
+   container before installing.
+3. Run the debug install with the absolute path to that folder.
+
+   ```sh
+   doas fortis update --unsigned /tmp/local-node-release
+   docker exec -e FORTIS_NATIVE_WAIT_LOCK=1 fortis-node \
+     fortis update --unsigned /tmp/local-node-release
+   ```
+
+Node OS checks the manifest, executable hash and size, processor architecture,
+runtime and host compatibility, and runs the usual preflight and rollback
+checks. It records `signatureVerified: false` in deployment history and
+stores the exact manifest fingerprint in its installed release directory.
+Restarts continue to check the fingerprint and executable. The host opt-in
+must stay enabled while that unsigned build is selected.
+
+GitHub downloads, bundled node releases, commit installs and ordinary
+`fortis update` commands still require signatures. If you want the debug
+version to stay selected, turn off automatic updates on the test host with
+`fortis auto-update off`. To finish the session, install a signed release
+before removing the debug opt-in, then restore automatic updates if you
+changed them.
+
 ### Install a build by Git commit
 
 Pass the full 40-character commit SHA to `fortis update-commit SHA`. In

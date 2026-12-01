@@ -75,7 +75,7 @@ class Host:
         self.data = name + '-data'
         self.ca = scratch / (name + '-ca.pem')
 
-    def start(self, public_key, *, memory_limit=None):
+    def start(self, public_key, *, memory_limit=None, environment=None):
         run('docker', 'volume', 'create', self.volume)
         run('docker', 'volume', 'create', self.data)
         run('docker', 'run', '-d', '--name', self.authority,
@@ -105,7 +105,9 @@ class Host:
             '-e', 'FORTIS_NATIVE_RELEASE_STORE=',
             '-e', 'FORTIS_NATIVE_REQUIRE_CLOCK=0', '-e', 'FORTIS_HTTPS_IP=127.0.0.1',
             '-e', 'FORTIS_NATIVE_ACME_LOOPBACK=1', '-e', f'FORTIS_NATIVE_ACME_DIRECTORY={directory}',
-            '-e', 'FORTIS_NATIVE_TLS_CA=/shared/tls/ca.pem', self.image)
+            '-e', 'FORTIS_NATIVE_TLS_CA=/shared/tls/ca.pem',
+            *(arg for key, value in (environment or {}).items() for arg in ('-e', f'{key}={value}')),
+            self.image)
         until(lambda: self.shell(['test', '-s', '/etc/fortis/orchestrator.conf'], ok=None).returncode == 0,
               f'{self.name} configuration')
         self.shell(['sh', '-ec',

@@ -291,6 +291,7 @@ disk. See [The container packaging](#the-container-packaging).
 | In the image | From | What it is |
 | --- | --- | --- |
 | `crun` (package) | Alpine | Starts the node and the orchestrator's helpers, each in its own container. There is no container daemon |
+| `wireguard-tools-wg` (package) | Alpine | Configures the kernel interface for the optional WireGuard pilot |
 | `nftables` and its five libraries (packages) | Alpine | The firewall. Reasons are in [packages.host.why](packages.host.why); the build fails when an added package has none |
 | `/etc/nftables.nft` | [files/nftables.nft](files/nftables.nft) | The rules: from outside, only ports 22, 80 and 443 are reachable |
 | `/usr/libexec/fortis/native-controller` | the orchestrator release | The orchestrator |
@@ -341,6 +342,7 @@ FORTIS_HTTPS_DOMAIN=node.example.org
 | TCP 22 | SSH, key only |
 | TCP 80 | The certificate authority's check, and the redirect to HTTPS |
 | TCP 443 | The node |
+| UDP 51820 (configurable) | WireGuard, when explicitly enabled |
 | ICMP | Ping and the messages networks need to work |
 | Everything else, including the node's health port 8081 | Dropped |
 
@@ -371,7 +373,7 @@ docker logs -f fortis-node
 | Option | Why |
 | --- | --- |
 | `--cap-add SYS_ADMIN` | The orchestrator starts the node in a container of its own with `crun`, which makes namespaces and mounts, and it makes the container's own control groups writable. The node itself still runs without any privilege, as user 10001, under its system call filter |
-| `--cap-add NET_ADMIN` | `crun` switches on the loopback interface of the node's own network namespace. It applies to the container's network only, not the server's |
+| `--cap-add NET_ADMIN` | `crun` switches on loopback in the node's network namespace. The optional WireGuard helper configures an interface and firewall in the outer container's namespace |
 | `--cap-add SYS_PTRACE` | Before trusting a running node, the orchestrator hashes the program that process is really running (`/proc/PID/exe`), which Linux allows across users only with this right |
 | `--security-opt apparmor=unconfined` | On servers with AppArmor, Docker's default profile forbids every mount, including the ones `crun` makes for the node |
 | `--cgroupns private` | The container gets control groups of its own, which is what makes handing them to it safe. It is Docker's default on current systems; saying so makes it certain |
@@ -383,6 +385,8 @@ docker logs -f fortis-node
 
 Any `FORTIS_*` variable is a setting, exactly like the `#fortis-settings`
 lines of a machine. They are read when the container is first created.
+The [WireGuard pilot](../docs/wireguard.md) needs a kernel with WireGuard
+support and a published UDP port when clients connect from outside Docker.
 
 **The orchestrator works out where it runs.** At start it tells a container
 from a machine (the markers container runtimes leave: `/.dockerenv`,
@@ -442,5 +446,4 @@ manager, on the running host, whether the database still matches the files.
 | --- | --- |
 | [packages.remove](packages.remove) | What is taken out, with reasons |
 | [packages.why](packages.why) | Why each remaining package is there |
-| [packages.x86_64.lock](packages.x86_64.lock), [packages.aarch64.lock](packages.aarch64.lock) | The exact version of every package in the node host images. A build that would install anything else fails, so one commit always builds the same system; `FORTIS_UPDATE_PACKAGE_LOCK=1 ./build-image.sh ...` rewrites them for review |
 | [readme_packages.py](readme_packages.py) | Writes the table above from those two files and the built image; `make verify` checks it |

@@ -1,6 +1,8 @@
 # Verify, build, test and publish.
 #
-#   pull request      verify, build and test; nothing is published
+#   pull request      into main: verify, build and test, images included
+#                     elsewhere: verify and build the orchestrator, no images
+#                     nothing is published
 #   push to main      the same, then published as the rolling "edge" pre-release
 #   tag vX.Y.Z        the same, then published as release vX.Y.Z
 #
@@ -36,6 +38,7 @@ jobs:
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
         run: |
           short=$(git rev-parse HEAD | cut -c1-12)
           case "$REF" in
@@ -46,6 +49,11 @@ jobs:
           # Images need a node release to put inside. Until one is pinned in
           # image/node-release.conf, only the orchestrator is built.
           if [ -f image/node-release.conf ] && [ -f image/release-public.pem ]; then images=yes; else images=no; fi
+          # A pull request builds images only on its way into main. The image
+          # build downloads from Alpine, GitHub and the scanner's servers, and
+          # a failure there says nothing about a change on its way to develop.
+          # To build images for any branch, start this workflow by hand.
+          if [ "$EVENT" = pull_request ] && [ "$BASE" != main ]; then images=no; fi
           {
             echo "version=$version"
             echo "channel=$channel"
@@ -53,13 +61,30 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Version \`$version\`, channel \`$channel\`, images: $images" >> "$GITHUB_STEP_SUMMARY"
 
+  # The gate runs in a toolchain image that the "Gate image" workflow
+  # publishes. A run pulls it from ghcr.io; it installs nothing from Ubuntu's
+  # servers unless that image is missing. Steps that use the network have
+  # their own time limit, so one that stalls fails in minutes, not at the end
+  # of the job's hour.
   verify:
     name: Verify
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read        # pull the gate's toolchain image
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sign in to ghcr.io for the gate's image
+        # Without it the image is built here instead, as a fork's pull request does.
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
       - name: Build with two compilers, run every test, analyse and lint
+        timeout-minutes: 40
         run: make verify
       - name: Keep the report and logs
         if: always()
@@ -76,6 +101,9 @@ jobs:
     needs: [plan, verify]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read        # pull the gate's toolchain image
     strategy:
       fail-fast: false
       matrix:
@@ -89,9 +117,17 @@ jobs:
       ARCHITECTURE: ${{ matrix.architecture }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sign in to ghcr.io for the gate's image
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
       # A release is built only from files with a passing report in the same
       # checkout, so the gate runs here too, on this processor architecture.
       - name: Verify on this architecture
+        timeout-minutes: 40
         run: make verify
       - name: Hardened static release
         run: ./build-release.sh "$VERSION" "$ARCHITECTURE"
@@ -130,13 +166,34 @@ jobs:
             tar -C "dist/$VERSION" -xzf "$PACKED/fortis-node-os-orchestrator-$architecture-$VERSION.tar.gz"
           done
       - name: Fetch the pinned, signed node release
+        timeout-minutes: 10
         run: ./image/fetch-node-release.sh
       - name: Build the disk image and both container images
         id: build
+        timeout-minutes: 30
         run: |
           ./image/build-image.sh dist/node-release image/release-public.pem "dist/$VERSION"
           echo "commit=$(git rev-parse HEAD | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      # The next four steps each download their tool (syft or grype) from a
+      # GitHub release. That server now and then answers with an error for a
+      # moment, which failed the whole job before anything was scanned. Each
+      # step therefore has a second try: the first may fail without failing
+      # the job, and the second runs only then and decides.
       - name: List what is inside the x86_64 image (SPDX)
+        id: sbom-x86_64
+        continue-on-error: true
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: fortis-node-os:${{ steps.build.outputs.commit }}-x86_64
+          format: spdx-json
+          output-file: dist/image/fortis-node-os-x86_64-${{ steps.build.outputs.commit }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Wait before trying again
+        if: steps.sbom-x86_64.outcome == 'failure'
+        run: sleep 30
+      - name: List what is inside the x86_64 image (SPDX), second try
+        if: steps.sbom-x86_64.outcome == 'failure'
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: fortis-node-os:${{ steps.build.outputs.commit }}-x86_64
@@ -146,6 +203,21 @@ jobs:
           upload-release-assets: false
       - name: Look for known vulnerabilities in the x86_64 image
         id: scan-x86_64
+        continue-on-error: true
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          sbom: dist/image/fortis-node-os-x86_64-${{ steps.build.outputs.commit }}.spdx.json
+          output-format: table
+          output-file: ${{ runner.temp }}/vulnerabilities-x86_64.txt
+          # Reported, not enforced: a vulnerability is published on its own
+          # day, not by a commit. The weekly scan (scan.yml) is what fails.
+          fail-build: false
+      - name: Wait before trying again
+        if: steps.scan-x86_64.outcome == 'failure'
+        run: sleep 30
+      - name: Look for known vulnerabilities in the x86_64 image, second try
+        id: scan-x86_64-again
+        if: steps.scan-x86_64.outcome == 'failure'
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           sbom: dist/image/fortis-node-os-x86_64-${{ steps.build.outputs.commit }}.spdx.json
@@ -155,6 +227,20 @@ jobs:
           # day, not by a commit. The weekly scan (scan.yml) is what fails.
           fail-build: false
       - name: List what is inside the aarch64 image (SPDX)
+        id: sbom-aarch64
+        continue-on-error: true
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: fortis-node-os:${{ steps.build.outputs.commit }}-aarch64
+          format: spdx-json
+          output-file: dist/image/fortis-node-os-aarch64-${{ steps.build.outputs.commit }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Wait before trying again
+        if: steps.sbom-aarch64.outcome == 'failure'
+        run: sleep 30
+      - name: List what is inside the aarch64 image (SPDX), second try
+        if: steps.sbom-aarch64.outcome == 'failure'
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: fortis-node-os:${{ steps.build.outputs.commit }}-aarch64
@@ -164,6 +250,21 @@ jobs:
           upload-release-assets: false
       - name: Look for known vulnerabilities in the aarch64 image
         id: scan-aarch64
+        continue-on-error: true
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          sbom: dist/image/fortis-node-os-aarch64-${{ steps.build.outputs.commit }}.spdx.json
+          output-format: table
+          output-file: ${{ runner.temp }}/vulnerabilities-aarch64.txt
+          # Reported, not enforced: a vulnerability is published on its own
+          # day, not by a commit. The weekly scan (scan.yml) is what fails.
+          fail-build: false
+      - name: Wait before trying again
+        if: steps.scan-aarch64.outcome == 'failure'
+        run: sleep 30
+      - name: Look for known vulnerabilities in the aarch64 image, second try
+        id: scan-aarch64-again
+        if: steps.scan-aarch64.outcome == 'failure'
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           sbom: dist/image/fortis-node-os-aarch64-${{ steps.build.outputs.commit }}.spdx.json
@@ -217,13 +318,15 @@ jobs:
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
         run: |
+          set -o pipefail
           file=$(ls dist/image/fortis-node-os-"$ARCHITECTURE"-*.docker.tar.gz)
           tag=$(docker load -i "$file" | sed -n 's/^Loaded image: //p')
           ./image/test-container.sh "$tag"
+          FORTIS_TEST_MODE=stable ./image/test-container.sh "$tag" | tee -a "$GITHUB_STEP_SUMMARY"
 
   pull-request-gate:
     name: Node OS CI
-    if: always() && github.event_name == 'pull_request' && github.base_ref == 'main'
+    if: always() && github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'develop')
     needs: [plan, verify, orchestrator, images, test-images]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -235,12 +338,22 @@ jobs:
       IMAGES_PLANNED: ${{ needs.plan.outputs.images }}
       IMAGE_BUILD_RESULT: ${{ needs.images.result }}
       IMAGE_TEST_RESULT: ${{ needs.test-images.result }}
+      BASE: ${{ github.base_ref }}
     steps:
-      - name: Require verification and both architecture builds and image tests
+      - name: Require verification and both architecture builds, and for main the image tests
         run: |
-          printf 'Plan: %s\nVerify: %s\nOrchestrators: %s\nImages planned: %s\nImage build: %s\nImage tests: %s\n' \
-            "$PLAN_RESULT" "$VERIFY_RESULT" "$ORCHESTRATOR_RESULT" "$IMAGES_PLANNED" \
+          printf 'Into: %s\nPlan: %s\nVerify: %s\nOrchestrators: %s\nImages planned: %s\nImage build: %s\nImage tests: %s\n' \
+            "$BASE" "$PLAN_RESULT" "$VERIFY_RESULT" "$ORCHESTRATOR_RESULT" "$IMAGES_PLANNED" \
             "$IMAGE_BUILD_RESULT" "$IMAGE_TEST_RESULT"
+          if [[ "$BASE" != main ]]; then
+            if [[ "$PLAN_RESULT" != success || "$VERIFY_RESULT" != success ||
+                  "$ORCHESTRATOR_RESULT" != success ]]; then
+              echo '::error::Node OS verification and both orchestrator builds must pass.'
+              exit 1
+            fi
+            echo 'Images are built and tested when this change goes into main.'
+            exit 0
+          fi
           if [[ "$IMAGES_PLANNED" != yes ]]; then
             echo '::error::A PR to main must test images built with a signed node release pin.'
             exit 1

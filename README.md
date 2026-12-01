@@ -44,8 +44,9 @@ everything around it.
 Inside each: stock [Alpine Linux](https://alpinelinux.org) with the packages
 a node host does not need taken out, the **orchestrator** (one small C++
 program), one signed **node release**, and the public key future releases
-must be signed with. The disk image adds a firewall that leaves only ports
-22, 80 and 443 reachable. [image/README.md](image/README.md) lists every
+must be signed with. The disk image firewall opens ports 22, 80 and 443 by
+default. The optional [WireGuard pilot](docs/wireguard.md) opens one
+configured UDP port. [image/README.md](image/README.md) lists every
 package and file, with the reason it is there.
 
 ## Quick start
@@ -59,12 +60,15 @@ can also [build them yourself](#building).
 
 ### On a cloud, from the disk image
 
-1. Upload `fortis-node-os-x86_64-COMMIT.qcow2` as a custom image. On
-   DigitalOcean: **Images**, **Custom Images**, **Upload**; for the
-   distribution choose the generic entry ("Unknown" or "Other").
+1. Upload `fortis-node-os-x86_64-COMMIT.qcow2` as a custom image to a
+   provider that supports its first-boot provisioning.
 2. Create a virtual machine from it, with your SSH key.
 3. Open `http://ADDRESS/` to see first-boot progress. When the certificate
    and node are ready, open `https://ADDRESS/`.
+
+For DigitalOcean, use the Docker instructions below. Before treating the
+custom disk image as supported there, verify the exact release on a test
+Droplet. [Cloud boot check](docs/first-boot.md#checking-a-disk-image-on-a-test-vm)
 
 ### On a server with Docker
 
@@ -211,9 +215,10 @@ flowchart TD
 3. **The orchestrator is compiled** on GitHub's own machines, separately on
    an Intel/AMD machine and on an ARM machine. The build checks that every
    source file was compiled with the hardening options.
-4. **The images are assembled.** The exact version of every Alpine package
-   is written down in the repository
-   (for example, [image/packages.x86_64.lock](image/packages.x86_64.lock)).
+4. **The images are assembled.** The Alpine packages are the newest at the
+   time of the build; the exact version of each is listed in the image's
+   SBOM, not pinned in the repository
+   ([why, and what comes next](docs/next-steps.md)).
    The node release that goes inside
    is named by its hash in [image/node-release.conf](image/node-release.conf)
    and its signature is checked before it is used.
@@ -356,9 +361,11 @@ After `ssh alpine@ADDRESS`, as `doas fortis COMMAND` (in a container:
 | `fortis` | The console, above |
 | `fortis status` | The full health report and the running release, as JSON |
 | `fortis firewall [IP [BEFORE]]` | Show administrator-only source statistics and request history. The public page at `/firewall` uses rotating source hashes. [Firewall guide](docs/firewall.md) |
+| `fortis wireguard on\|off\|status\|counters\|peers` | Manage the optional WireGuard service, inspect its peers and view its traffic history. The interactive console has a WireGuard tab. [WireGuard commands and dashboard](docs/wireguard.md#administrator-commands) |
 | `fortis releases` | The releases the store offers, and which this host can run |
 | `fortis fetch VERSION` | Download and verify a release, without installing it |
 | `fortis update VERSION` | Install a downloaded release; `fortis update FOLDER` installs a release folder |
+| `fortis update --unsigned /absolute/FOLDER` | Install a local debug build with explicit host opt-in. [Setup](docs/releases.md#install-an-unsigned-local-debug-build) |
 | `fortis update-commit SHA [FOLDER]` | Install a signed build for a full source commit. In the console, enter `commit:SHA` when updating |
 | `fortis auto-update status\|on\|off` | Read or change automatic signed updates |
 | `fortis cache status\|on\|off` | Show or change the HTTPS maintenance cache. The Node OS homepage and CLI show the default of ON for three seconds, with a 100 MB ceiling and one 64 KiB slot. [Maintenance cache](docs/maintenance-cache.md) |
@@ -462,6 +469,7 @@ of the image pin.
 | [docs/first-boot.md](docs/first-boot.md) | From a new machine to a running node, step by step, and the settings you can give at creation |
 | [docs/images.md](docs/images.md) | The three images, how a disk image differs from a container image, and why Docker cannot boot a disk |
 | [docs/operating.md](docs/operating.md) | Host access, service controls, logs, identity, and status reports |
+| [docs/wireguard.md](docs/wireguard.md) | Operate the WireGuard service and dashboard, manage or delegate peer changes, debug connectivity, and test in Docker |
 | [docs/releases.md](docs/releases.md) | Publishing node releases, how hosts fetch them, automatic updates and their settings, and which releases a host can run |
 | [docs/automatic-rollback.md](docs/automatic-rollback.md) | Crash-loop recovery, preserving writes, and a local signed-update Docker walkthrough |
 | [docs/maintenance-cache.md](docs/maintenance-cache.md) | HTTPS handover and rollback, cache eligibility, memory and connection budgets, diagnostics, and a Docker test |
@@ -471,6 +479,7 @@ of the image pin.
 | [docs/fortis-did.md](docs/fortis-did.md) | The node's post-quantum identity and the key service that keeps its keys from the node |
 | [image/README.md](image/README.md) | Exactly what is in the images, and why |
 | [docs/development.md](docs/development.md) | Layout of the code, the gate, release builds and the rules the design keeps |
+| [docs/manual-node-debug-test.md](docs/manual-node-debug-test.md) | Build a node from your checkout, copy it into Docker or over SSH, and test it with `fortis update --unsigned` |
 | [docs/releasing.md](docs/releasing.md) | What the pipeline builds and publishes, how to check a download, and how a release is made |
 | [docs/release-signing.md](docs/release-signing.md) | How node releases are signed and pinned, and what to do when a release, the key or the secret is lost (for people and AI agents) |
 
@@ -528,8 +537,14 @@ name, for example `https://127.0.0.1:50858/` and
 | Remove it | Run the cleanup command printed by the smoke test |
 
 The development image carries the node release from its published base.
-To test the service controls with a node built from your checkout, use
-the [manual Docker guide](https://github.com/FortisNet/node/blob/main/docs/manual-docker-test.md).
+To try your code in that host, follow the [manual node debug test](docs/manual-node-debug-test.md).
+To test signing and service controls, follow the [signed manual Docker test](https://github.com/FortisNet/node/blob/main/docs/manual-docker-test.md).
+
+For a repeatable lab with the sibling `node` checkout, use
+`python3 tools/dev-lab.py up`, followed by `python3 tools/dev-lab.py update`.
+The [quick Docker lab](docs/manual-node-debug-test.md#quick-docker-lab) lists
+the options for reusing an image, installing a prebuilt release, choosing
+another port, and cleaning up.
 
 ## Release and deployment status
 

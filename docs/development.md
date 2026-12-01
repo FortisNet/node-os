@@ -198,10 +198,10 @@ matters, and what to do.
     in the gate. The license notices in
     [third_party/native-runtime/](../third_party/native-runtime) are the
     same kind of copy.
-  - **The images' Alpine packages** are pinned in
-    `image/packages.x86_64.lock` and `image/packages.aarch64.lock`. When
-    Alpine publishes an update, the image build stops until someone reviews
-    it ([Building the images](#building-the-images)).
+  - **The images' Alpine packages are not pinned.** Which packages are in
+    an image, and why, is fixed by `image/packages.why` and
+    `image/packages.remove`; their versions are Alpine's newest at the time
+    of the build ([Building the images](#building-the-images)).
   - **The build's flags stamp** rebuilds every object when `CC`, `CXX`,
     `CXXFLAGS`, `DEPENDENCY_CFLAGS` or `ORCHESTRATOR_VERSION` change, and
     for nothing else. Changing `CPPFLAGS`, or another variable in the
@@ -224,6 +224,21 @@ computer: compilers and checkers run in a container the gate builds itself.
 make verify                       # the full gate, about five minutes
 make release VERSION=1.2.3        # hardened static releases: dist/1.2.3/x86_64 and dist/1.2.3/aarch64
 ```
+
+The gate runs in a toolchain image, described by
+[tools/Dockerfile.verify](../tools/Dockerfile.verify) and named after the
+hash of that file. `make verify` uses the image if it is already on your
+machine. Otherwise it pulls the published one,
+`ghcr.io/fortisnet/node-os-verify:RECIPE-ARCHITECTURE`, and only if there is
+none does it build the image, which downloads compilers from Ubuntu's
+servers. `FORTIS_VERIFY_BUILD_IMAGE=1 make verify` always builds it.
+
+The [Gate image](../.github/workflows/gate-image.yml) workflow publishes that
+image when the recipe changes on `develop` or `main`, once for each
+processor architecture, and never replaces a published one. A pull request
+that changes the recipe has no published image yet, so its own runs build
+the image; after the merge, later runs pull it. Pulls and builds have a time
+limit, so a server that stops answering fails a run in minutes.
 
 `make verify` runs these stages, with the network switched off:
 
@@ -267,12 +282,12 @@ shared library, no writable and executable segment.
 ```
 
 `NODE_RELEASE` is a signed release of the FortisNet node holding `x86_64/`
-and `aarch64/`. The exact version of every Alpine package is pinned in
-`image/packages.x86_64.lock` and `image/packages.aarch64.lock`; when Alpine
-publishes an update the build stops and shows the difference. (The build
-installs Alpine's newest packages over the base image, except the kernel
-and the bootloader, whose replacement needs scripts the build does not run.) Review it,
-rebuild with `FORTIS_UPDATE_PACKAGE_LOCK=1` and commit the two files. See [image/README.md](../image/README.md) for the arguments
+and `aarch64/`. The build installs Alpine's newest packages over the base image, except the
+kernel and the bootloader, whose replacement needs scripts the build does not
+run. Package versions are not pinned in this repository, so two builds of one
+commit can differ when Alpine has published an update in between. The exact
+versions in an image are in its SBOM. [next-steps.md](next-steps.md) explains
+the choice and what replaces it. See [image/README.md](../image/README.md) for the arguments
 and [images.md](images.md) for what comes out.
 
 ### Seeing the pages while you change them
@@ -327,6 +342,37 @@ version `dev`.
 The README's [Trying your changes on your own computer](../README.md#trying-your-changes-on-your-own-computer)
 lists what to do with it once it runs.
 
+To test changes from the `node` checkout, follow the [manual node debug test](manual-node-debug-test.md).
+It covers building a Linux release, installing it in Docker with `fortis update --unsigned`,
+and transferring the same build to a test server over SSH.
+
+### Checking the two repositories together
+
+Node OS CI boots each newly built container twice in separate labs. The
+bundled-release smoke test checks the image as packaged. The stable-channel
+test suppresses the bundled release and lets Node OS download a signed build
+from `FortisNet/node`. It checks HTTPS, the signed deployment record, and DID
+persistence after a restart. Run that check against a loaded image built for
+your Docker engine's architecture.
+
+```sh
+FORTIS_TEST_MODE=stable ./image/test-container.sh fortis-node-os:dev
+```
+
+The node repository's compatibility workflow uses the same harness in
+`candidate` mode. It boots the published Node OS image, adds a disposable
+test public key as a recovery key, and upgrades from the bundled release to
+the candidate signed by that key. The workflow reports the candidate source
+commit, Node OS harness commit, published image digest, serving release hash
+and DID check. Merge changes to the shared harness into Node OS `main`
+before enabling a node workflow that uses them. For distinct node binaries,
+the workflow also replays the [crash-loop rollback test](automatic-rollback.md)
+on the same published image. It checks the previous release comes back,
+acknowledged writes survive, and the next signed update check skips the failed
+artifact.
+
+### Image smoke test metadata
+
 Use `docker image inspect fortis-node-os:dev` to see the
 `org.opencontainers.image.revision` label. Inside the container,
 `cat /etc/fortis-image` shows the build tag, base Git commit, and
@@ -352,9 +398,10 @@ a very good reason.
 - **Whatever talks to the network has no privileges.** Certificate requests,
   downloads and the address lookup run as their own unprivileged users. The
   administrator's side verifies everything they bring back before using it.
-- **Nothing is trusted but signatures.** The release store, the certificate
-  authority's answers and the address lookup are all checked. A host accepts
-  only node releases signed by the key that was built into its image.
+- **Release signatures are checked by default.** Node OS verifies release store downloads and
+  ordinary installs against its trusted key. An administrator can explicitly allow a local
+  unsigned install on a [debug test host](manual-node-debug-test.md). The certificate
+  authority's answers and the address lookup are also checked.
 - **Not tied to one cloud.** Nothing in `orchestrator/` or `image/` may
   depend on one cloud. Cloud differences are handled by `tiny-cloud` in the
   image; no package or kernel driver is removed because one cloud does not

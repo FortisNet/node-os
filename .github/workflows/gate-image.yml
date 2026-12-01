@@ -1,0 +1,80 @@
+# Publish the gate's toolchain image.
+#
+# `make verify` runs in the image that tools/Dockerfile.verify describes.
+# Building it installs compilers from Ubuntu's servers, and when every run did
+# that, a server that did not answer failed pull requests that had nothing
+# wrong with them. This workflow builds the image once for each version of the
+# recipe and each processor architecture, and publishes it as
+#
+#   ghcr.io/fortisnet/node-os-verify:RECIPE-ARCHITECTURE
+#
+# where RECIPE is the first 12 hex digits of the recipe's SHA-256. verify.py
+# pulls that name and builds the image itself only when it is not there.
+#
+# A published tag is never replaced: the same recipe always means the same
+# image. To get new package versions, change the recipe (its pinned base
+# image, for example), which gives a new tag.
+name: Gate image
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - tools/Dockerfile.verify
+      - .github/workflows/gate-image.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: gate-image-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    name: Publish (${{ matrix.architecture }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write       # push the image to ghcr.io
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: x86_64
+            runner: ubuntu-latest
+          - architecture: aarch64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCHITECTURE: ${{ matrix.architecture }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sign in to ghcr.io
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+      - name: Build and publish the image, unless this recipe already has one
+        timeout-minutes: 40
+        run: |
+          name=ghcr.io/fortisnet/node-os-verify:$(sha256sum tools/Dockerfile.verify | cut -c1-12)-$ARCHITECTURE
+          if docker manifest inspect "$name" > /dev/null 2>&1; then
+            echo "\`$name\` is already published; it is not replaced." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # A package server that stalls is given up after ten minutes and tried again.
+          built=no
+          for attempt in 1 2 3; do
+            if timeout 600 docker build -t "$name" - < tools/Dockerfile.verify; then built=yes; break; fi
+            echo "The image did not build (try $attempt of 3)."
+            if [ "$attempt" -lt 3 ]; then sleep 60; fi
+          done
+          if [ "$built" != yes ]; then
+            echo '::error::The gate image did not build in three tries.'
+            exit 1
+          fi
+          # Every tool the gate records the version of must be there and run.
+          for tool in clang-18 gcc-13 clang-tidy-18 cppcheck pyflakes3 clang-format-18 shellcheck; do
+            docker run --rm --network none "$name" "$tool" --version > /dev/null
+          done
+          docker push "$name"
+          echo "Published \`$name\`." | tee -a "$GITHUB_STEP_SUMMARY"

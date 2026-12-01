@@ -9,6 +9,10 @@
 #            architecture, for example fortis-node-os:COMMIT-aarch64
 #   --keep   leave it running afterwards and print how to reach it
 #
+# FORTIS_TEST_NAME and FORTIS_TEST_PORT name a reusable lab and its local port.
+# FORTIS_TEST_MODE is bundled (default), debug, candidate, or stable.
+# Candidate tests also need FORTIS_TEST_RELEASE_DIR and FORTIS_TEST_PUBLIC_KEY.
+#
 # A stand-in certificate authority (the one the orchestrator's tests use)
 # runs beside the container and shares its network, so the authority's check
 # of port 80 arrives the way a real one does. Everything else is the image
@@ -23,29 +27,83 @@ keep=${2:-}
 image_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 tests=$(CDPATH='' cd -- "$image_dir/../tests" && pwd)
 tools_image=alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35
-name=fortis-host-test-$$
+name=${FORTIS_TEST_NAME:-fortis-host-test-$$}
+case "$name" in
+  fortis-*) case "$name" in *[!A-Za-z0-9_.-]*) exit 2 ;; esac ;;
+  *) echo 'The test name must start with fortis-.' >&2; exit 2 ;;
+esac
+port=${FORTIS_TEST_PORT:-}
+case "$port" in *[!0-9]*) echo 'The test port must be numeric.' >&2; exit 2 ;; esac
+mode=${FORTIS_TEST_MODE:-bundled}
+release=
 authority=$name-authority
 node=$name-node
 shared=$name-shared
 rights='--cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_PTRACE --security-opt apparmor=unconfined --cgroupns private'
+label=org.fortisnet.test-lab=$name
+owner=org.fortisnet.test-owner=$name-$$
+
+set -- -e FORTIS_NATIVE_RELEASE_STORE=
+case "$mode" in
+  bundled) ;;
+  debug) set -- "$@" -e FORTIS_NATIVE_AUTO_UPDATE=0 -e FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1 ;;
+  candidate)
+    release=${FORTIS_TEST_RELEASE_DIR:?set FORTIS_TEST_RELEASE_DIR to the signed package directory}
+    public_key=${FORTIS_TEST_PUBLIC_KEY:?set FORTIS_TEST_PUBLIC_KEY to the test public key}
+    for file in "$release/manifest" "$release/fortis-node" "$release/manifest.sig" "$public_key"; do
+      [ -f "$file" ] || { echo "Missing test input: $file" >&2; exit 2; }
+    done
+    set -- "$@" -e FORTIS_NATIVE_AUTO_UPDATE=0 \
+      -e FORTIS_NATIVE_RECOVERY_KEY=/usr/share/fortis/compat-public.pem \
+      --mount "type=bind,source=$public_key,target=/usr/share/fortis/compat-public.pem,readonly"
+    ;;
+  stable)
+    set -- -e FORTIS_NATIVE_BAKED_RELEASE= -e FORTIS_NATIVE_AUTO_UPDATE=1 \
+      -e FORTIS_NATIVE_RELEASE_STORE=github:FortisNet/node -e FORTIS_NATIVE_CHANNEL=stable
+    ;;
+  *) echo "Unknown test mode: $mode" >&2; exit 2 ;;
+esac
 
 docker image inspect "$image" >/dev/null 2>&1 || { echo "No such image here: $image" >&2; exit 2; }
 wanted=$(docker image inspect "$image" --format '{{.Architecture}}')
 own=$(docker version --format '{{.Server.Arch}}')
 [ "$wanted" = "$own" ] ||
   { echo "$image is built for $wanted and this computer's Docker runs $own: test it on a $wanted computer." >&2; exit 2; }
+if [ "$mode" = debug ]; then
+  docker run --rm --entrypoint /usr/sbin/fortis "$image" help | grep -q -- '--unsigned' ||
+    { echo 'Debug labs need an image with fortis update --unsigned.' >&2; exit 2; }
+fi
+
+for name_in_use in "$node" "$authority"; do
+  if docker container inspect "$name_in_use" >/dev/null 2>&1; then
+    echo "A container named $name_in_use already exists." >&2
+    exit 2
+  fi
+done
+if docker volume inspect "$shared" >/dev/null 2>&1; then
+  echo "A volume named $shared already exists." >&2
+  exit 2
+fi
 
 cleanup() {
-  docker rm -fv "$node" "$authority" >/dev/null 2>&1 || true
-  docker volume rm "$shared" >/dev/null 2>&1 || true
+  for target in "$node" "$authority"; do
+    if [ "$(docker container inspect --format '{{index .Config.Labels "org.fortisnet.test-owner"}}' "$target" 2>/dev/null)" = "${owner#*=}" ]; then
+      docker rm -fv "$target" >/dev/null 2>&1 || true
+    fi
+  done
+  if [ "$(docker volume inspect --format '{{index .Labels "org.fortisnet.test-owner"}}' "$shared" 2>/dev/null)" = "${owner#*=}" ]; then
+    docker volume rm "$shared" >/dev/null 2>&1 || true
+  fi
   if [ -n "${trust:-}" ]; then rm -f "$trust"; fi
 }
-trap cleanup EXIT HUP INT TERM
-docker volume create "$shared" >/dev/null
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+docker volume create --label "$label" --label "$owner" "$shared" >/dev/null
+[ "$(docker volume inspect --format '{{index .Labels "org.fortisnet.test-owner"}}' "$shared")" = "${owner#*=}" ]
 
 # The stand-in authority. The node container joins this container's network,
 # so 127.0.0.1 is the same place for both.
-docker run -d --name "$authority" -p 127.0.0.1::443 -v "$shared:/shared" -v "$tests:/tests:ro" "$tools_image" sh -euc '
+docker run -d --name "$authority" --label "$label" --label "$owner" -p "127.0.0.1:$port:443" -v "$shared:/shared" -v "$tests:/tests:ro" "$tools_image" sh -euc '
   apk add --no-cache python3 openssl >/dev/null
   exec python3 -c "
 import sys, time
@@ -72,15 +130,23 @@ until docker exec "$authority" test -s /shared/directory 2>/dev/null; do
 done
 directory=$(docker exec "$authority" cat /shared/directory)
 ca=$(docker exec "$authority" cat /shared/ca)
+host_ca=$ca
+if [ "$mode" = stable ]; then
+  # Stable mode connects to both the local ACME fixture and public GitHub.
+  system_ca=$(docker run --rm --entrypoint cat "$image" /etc/ssl/certs/ca-certificates.crt)
+  test -n "$system_ca"
+  host_ca=/shared/tls/combined-ca.pem
+  printf '%s\n' "$system_ca" | docker exec -i "$authority" sh -ec     'cat /shared/tls/ca.pem - > "$1"; chmod 644 "$1"' ca-bundle "$host_ca"
+fi
 port=$(docker port "$authority" 443/tcp | sed -n 's/.*://p' | head -n 1)
 
 # The rights the README tells people to give it; FORTIS_TEST_RIGHTS tries others.
 # shellcheck disable=SC2086
-docker run -d --name "$node" --network "container:$authority" ${FORTIS_TEST_RIGHTS:-$rights} --init --stop-timeout 240 \
+docker run -d --name "$node" --label "$label" --label "$owner" --network "container:$authority" ${FORTIS_TEST_RIGHTS:-$rights} --init --stop-timeout 240 \
   -v "$shared:/shared:ro" \
   -e FORTIS_HTTPS_IP=127.0.0.1 -e FORTIS_NATIVE_ACME_LOOPBACK=1 \
-  -e "FORTIS_NATIVE_ACME_DIRECTORY=$directory" -e "FORTIS_NATIVE_TLS_CA=$ca" \
-  -e FORTIS_NATIVE_REQUIRE_CLOCK=0 -e FORTIS_NATIVE_RELEASE_STORE= "$image" >/dev/null
+  -e "FORTIS_NATIVE_ACME_DIRECTORY=$directory" -e "FORTIS_NATIVE_TLS_CA=$host_ca" \
+  -e FORTIS_NATIVE_REQUIRE_CLOCK=0 "$@" "$image" >/dev/null
 
 trust=$(mktemp)
 docker cp "$authority:$ca" "$trust" >/dev/null
@@ -117,6 +183,13 @@ if ! wait_for_identity; then
 fi
 first_identity=$identity
 first_attempts=$attempts
+if [ "$mode" = candidate ]; then
+  docker exec "$node" mkdir -m 700 /tmp/fortis-test-release
+  for file in manifest manifest.sig fortis-node; do
+    docker cp "$release/$file" "$node:/tmp/fortis-test-release/$file"
+  done
+  docker exec -e FORTIS_NATIVE_WAIT_LOCK=1 "$node" fortis update /tmp/fortis-test-release
+fi
 docker restart "$node" >/dev/null
 if ! wait_for_identity || [ "$identity" != "$first_identity" ]; then
   echo 'FAILED: the node did not serve the same DID and machine ID after restart.' >&2
@@ -124,6 +197,24 @@ if ! wait_for_identity || [ "$identity" != "$first_identity" ]; then
   exit 1
 fi
 did=${identity%% *}
+if [ "$mode" = candidate ] || [ "$mode" = stable ]; then
+  node_report=$(curl --silent --fail --max-time 5 --cacert "$trust" "https://127.0.0.1:$port/node.json")
+  history=$(docker exec "$node" cat /var/lib/fortis/state/deployment/public/history-0.json)
+  python3 - "$node_report" "$history" "${release:-}" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+running = json.loads(sys.argv[1])["running"]
+records = json.loads(sys.argv[2])["records"]
+assert any(record["sha256"] == running["sha256"] and record["signatureVerified"]
+           for record in records), "running release was not recorded as signed"
+if sys.argv[3]:
+    expected = dict(line.split("=", 1) for line in (Path(sys.argv[3]) / "manifest").read_text().splitlines())
+    assert all(running[field] == expected[field] for field in ("version", "sha256")), running
+print("Signed node:", running["version"], running["sha256"])
+PY
+fi
 page=$(curl --silent --fail --max-time 5 --cacert "$trust" "https://127.0.0.1:$port/")
 case "$page" in *"$did"*) ;; *) echo 'FAILED: the DID is missing from the status page.' >&2; exit 1 ;; esac
 rm -f "$trust"
@@ -131,6 +222,8 @@ filtered=$(docker exec "$node" sh -c 'grep -l "^Seccomp:.2" /proc/[0-9]*/status 
 [ "$filtered" -ge 1 ] || { echo 'FAILED: no process runs under the system call filter.' >&2; exit 1; }
 echo "PASSED after about $((first_attempts * 3)) s on first boot"
 docker exec "$node" sed -n '1,3p' /etc/fortis-image
+docker exec "$node" sed -n 's/^source_commit=/Node source commit: /p' \
+  /var/lib/fortis/state/app/current/manifest
 printf '%s\n' "$report" | sed -n 's/.*\("runsIn":"[a-z]*"\).*/\1/p'
 printf '%s\n' "$report" | sed -n 's/.*"node":{"state":"\([a-z]*\)","version":"\([^"]*\)".*/node \1, version \2/p'
 echo "node process under the system call filter: yes"

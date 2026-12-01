@@ -15,9 +15,19 @@ fortis                     The console: the node's state, identity, services, re
                            the host's health and machine, and these commands, in one screen
 fortis status              The full health report and the running release, as JSON
 fortis firewall [IP [BEFORE]]  Show private source statistics or page through retained requests
+fortis wireguard on|off|status|counters|reload
+                           Enable, disable, inspect or reload the host-managed tunnel
+fortis wireguard peers|peer DEVICE [PAGE]|show FIELD    Inspect peers or a WireGuard kernel field
+fortis wireguard approve DEVICE PUBLIC_KEY|revoke DEVICE|renew DEVICE
+fortis wireguard block DEVICE|unblock DEVICE|blocked
+fortis wireguard keepalive DEVICE SECONDS|set OPTION VALUE
+fortis wireguard peer-endpoint DEVICE IP:PORT|preshared-key DEVICE FILE|off
+fortis wireguard set-server-key [FILE]    Import or generate the server key while WireGuard is off
 fortis releases            The releases the store offers, and which this host can run
 fortis fetch VERSION       Download and verify a release, without installing it
 fortis update VERSION      Install a downloaded release (or: fortis update FOLDER)
+fortis update --unsigned /absolute/FOLDER
+                           Debug only. Requires FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1
 fortis update-commit SHA [FOLDER]   Install a signed release by source commit
 fortis auto-update status|on|off   Show or change automatic signed updates
 fortis cache status|on|off         Show or change the HTTPS maintenance cache (default on, 3 seconds)
@@ -25,7 +35,7 @@ fortis cache purge                 Clear the cached public response
 fortis cache stats                 Read current cache counters and bytes
 fortis cache connections [COUNT]   Read or save the HTTPS maintenance ceiling (default 10240)
 fortis service on|off ID   Persist a service setting and restart a running node if needed
-                           IDs: prices news ai networks wallet cross-chain stocks dash-payments
+                           IDs: prices news ai networks wallet cross-chain stocks dash-payments wireguard
 fortis env list             List node environment names, without values
 fortis env get NAME         Print one effective value, including a secret if requested
 fortis env set NAME         Read one value from stdin, save it, and restart a running node

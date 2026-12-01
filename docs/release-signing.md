@@ -30,12 +30,12 @@ drafts, commit builds and signed channel indexes go to `FortisNet/node`.
 `--repo` argument and confirm the destination before you create a draft
 or upload assets. [Release ownership and audit](releasing.md#release-ownership)
 
-1. **Never weaken a signature check.** Don't skip, stub out, or make
-   optional the checks in `fetch-node-release.sh`, `build-image.sh`,
-   `sign-node-release.yml` or the orchestrator's `Signed()`/`Verify()`. A
-   red build caused by a missing signature is the system working. A
-   "temporary" bypass would also not help: hosts check the signature
-   themselves and refuse an unsigned release anyway.
+1. **Always verify signatures on the official release path.** The image
+   builders, GitHub signing workflow, release store and ordinary installs
+   require valid signatures. A missing signature should fail the build or
+   install. The explicit [unsigned local debug command](releases.md#install-an-unsigned-local-debug-build)
+   is reserved for opted-in test hosts and records the deployment as
+   unsigned.
 2. **The real release key is never on a laptop, a server or in a chat.** It
    exists only as the GitHub secret `RELEASE_SIGNING_KEY` of the environment
    `release-signing`, plus the offline copy the maintainer keeps. Nobody
@@ -93,7 +93,7 @@ they can't be lost. Only the release key can.
 | [`sign-node-release.yml`](https://github.com/FortisNet/node/blob/main/.github/workflows/sign-node-release.yml) | The only place a real node release is signed |
 | [`publish-node-channel.yml`](https://github.com/FortisNet/node/blob/main/.github/workflows/publish-node-channel.yml) | Signs the indexes Node OS uses to discover updates |
 | [`scripts/submit-node-release.sh`](https://github.com/FortisNet/node/blob/main/scripts/submit-node-release.sh) | Uploads an unsigned build as a draft release and starts the workflow. It needs no key |
-| [`.github/workflows/build.yml`](../.github/workflows/build.yml) | Builds and tests everything on each pull request and on `main`. It builds images only when both `node-release.conf` and `release-public.pem` exist (the "images" decision, near line 47) |
+| [`.github/workflows/build.yml`](../.github/workflows/build.yml) | Builds and tests everything on each pull request into `main` and on `main`. A pull request into `develop` gets the gate and the orchestrator builds, without images. It builds images only when both `node-release.conf` and `release-public.pem` exist (the "images" decision, near line 47) |
 
 ### 2.4 What a host trusts, and for how long
 
@@ -140,7 +140,7 @@ flowchart TD
 | 4. Approve | A required reviewer of `release-signing` | A person reads the run summary (program hashes, source commit, manifest hashes) | The run waits forever if nobody can approve |
 | 5. sign | GitHub Actions, holds the secret | The secret is set. Its public half equals node's `release/release-public.pem`. The manifests are the ones `check` hashed. Each signature verifies right after it is made | `The environment has no RELEASE_SIGNING_KEY.`, `The signing key is not the one of release/release-public.pem.` |
 | 6. pin | Node OS maintainer | Runs `./tools/pin-node-release.sh VERSION` to verify the release and prepare `image/node-release.conf` for a pull request | `Verified and pinned` |
-| 7. Images | `build.yml` on the PR and on `main` | `fetch-node-release.sh`, then `build-image.sh`, then container tests | `Fetch the pinned, signed node release` fails with 404 if the pinned release is gone |
+| 7. Images | `build.yml` on the PR into `main` and on `main` | `fetch-node-release.sh`, then `build-image.sh`, then container tests | `Fetch the pinned, signed node release` fails with 404 if the pinned release is gone |
 
 **Naming.** The tag equals the version in the manifest. Push a tag such
 as `0.0.2` in FortisNet/node to start the draft build for that version.

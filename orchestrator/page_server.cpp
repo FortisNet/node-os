@@ -105,6 +105,14 @@ std::string Answer(int challenges, int pages, std::string_view request) {
       const char* name = html ? "firewall.html" : target == "/firewall.json" ? "firewall.json" : "firewall-kernel.json";
       const auto body = File(pages, name, 32 * 1024);
       if (!body.empty()) return Response(200, html ? "text/html; charset=utf-8" : "application/json", body, head);
+    } else if (target == "/wireguard" || target == "/wireguard.json" || target == "/wireguard-history.json") {
+      const bool html = target == "/wireguard";
+      const auto body = File(pages,
+                             html                          ? "wireguard.html"
+                             : target == "/wireguard.json" ? "wireguard.json"
+                                                           : "wireguard-history.json",
+                             kPageBytes);
+      if (!body.empty()) return Response(200, html ? "text/html; charset=utf-8" : "application/json", body, head);
     } else if (target == "/node.json") {
       // What runs here and what the host is doing about newer releases. It
       // is a description, not a verdict, so it is always answered with 200.

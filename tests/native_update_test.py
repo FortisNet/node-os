@@ -159,6 +159,11 @@ while True:
 '''
 
 
+# The host's own service row. It is always listed, so the first page can link
+# to its dashboard, and it is off unless the operator enables it.
+WIREGUARD_ROW = {'name': 'WireGuard Protocol', 'enabled': False, 'id': 'wireguard', 'page': '/wireguard', 'api': ''}
+
+
 @unittest.skipUnless(os.uname().sysname == 'Linux', 'Linux host controller; runs in make verify')
 class NativeUpdateTest(unittest.TestCase):
     @classmethod
@@ -412,6 +417,63 @@ FORTIS_NATIVE_RELEASE_STORE=
             file.write(b'corruption')
         self.run_action('update', self.release, success=False)
         self.assertFalse((self.root / 'app/current').exists())
+
+    def test_unsigned_debug_install_requires_opt_in_and_remains_unverified_after_restart(self):
+        self.run_action('update', self.release)
+        debug = self.package('local-debug')
+        (debug / 'manifest.sig').unlink()
+        denied = self.run_action('update', '--unsigned', local=debug, success=False)
+        self.assertIn('FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1', denied.stderr)
+        original = self.config.read_text()
+        self.config.write_text(original + 'FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1\n')
+        self.run_action('update', debug, success=False)
+        self.run_action('update', '--unsigned', local='local-debug', success=False)
+        self.assertEqual(self.selected(), 'releases/one')
+        binary = debug / 'fortis-node'
+        executable = binary.read_bytes()
+        binary.write_bytes(executable + b'changed')
+        refused = self.run_action('update', '--unsigned', local=debug, success=False)
+        self.assertIn('executable hash mismatch', refused.stderr)
+        binary.write_bytes(executable)
+
+        result = self.run_action('update', '--unsigned', local=debug)
+        self.assertIn('Accepted unsigned debug release local-debug', result.stdout)
+        self.assertEqual(self.selected(), 'releases/local-debug')
+        self.run_action('stop')
+        self.run_action('start')
+        self.assertTrue(self.node_running())
+        history = json.loads((self.root / 'deployment/public/history-0.json').read_text())
+        records = [record for record in history['records'] if record['version'] == 'local-debug']
+        self.assertGreaterEqual(len(records), 2)
+        self.assertTrue(all(not record['signatureVerified'] for record in records))
+
+        self.run_action('stop')
+        installed = self.root / 'app/releases/local-debug/manifest'
+        manifest = installed.read_bytes()
+        installed.chmod(0o644)
+        installed.write_bytes(manifest.replace(b'bytes=256', b'bytes=0256'))
+        refused = self.run_action('start', success=False)
+        self.assertIn('unsigned debug manifest changed', refused.stderr)
+        installed.write_bytes(manifest)
+        installed.chmod(0o444)
+        self.config.write_text(original)
+        self.run_action('start', success=False)
+        self.assertFalse(self.node_running())
+        self.config.write_text(original + 'FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1\n')
+        self.run_action('start')
+        self.sign(debug)
+        self.run_action('update', debug, success=False)  # A signed install cannot reuse an unsigned version.
+        self.run_action('update', self.release)
+        self.assertEqual(self.selected(), 'releases/one')
+
+    def test_unsigned_debug_opt_in_keeps_the_download_signature_check(self):
+        self.release_store()
+        self.config.write_text(self.config.read_text() + 'FORTIS_NATIVE_ALLOW_UNSIGNED_LOCAL_RELEASES=1\n')
+        (self.store_tree / 'releases/one/manifest.sig').write_bytes(b'invalid')
+        result = self.run_action('fetch', 'one', success=False)
+        self.assertIn('release signature verification failed', result.stderr)
+        self.assertEqual(self.staged(), [])
+        self.assertFalse(self.node_running())
 
     def test_version_content_collision_refused(self):
         self.run_action('update', self.release)
@@ -822,7 +884,7 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertEqual(json.loads(self.published('node.json'))['services'], [
             {'name': 'Network catalog', 'enabled': True},
             {'name': 'Price discovery', 'enabled': True, 'id': 'prices',
-             'page': '/prices', 'api': '/api/v1/prices'}])
+             'page': '/prices', 'api': '/api/v1/prices'}, WIREGUARD_ROW])
         self.assertIn('<a class="service" href="/prices">', page)
         self.assertIn('<a class="service" href="/networks"><span class="dot ok" aria-hidden="true"></span>'
                       '<div><strong>Network catalog</strong>', page)
@@ -847,7 +909,7 @@ FORTIS_NATIVE_RELEASE_STORE=
         page = self.published('index.html')
         self.assertIn('The node is stopped', page)
         self.assertIn('Service report unavailable.', page)
-        self.assertEqual(json.loads(self.published('node.json'))['services'], [])
+        self.assertEqual(json.loads(self.published('node.json'))['services'], [WIREGUARD_ROW])
 
     def test_pages_show_the_public_identity(self):
         # The key service publishes the public part of the identity; the pages show it.
@@ -896,12 +958,12 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.env_file.write_text('NODE_ENV=development\nFORTIS_NATIVE_NEWS_CANARY=1\nFORTIS_NATIVE_AI_CANARY=0\n'
                                  'FORTIS_NATIVE_PRICE_ROUTE_CANARY=0\nPROVIDER_API_KEY=secret-provider-key-123\n')
         self.run_action('tick')
-        self.assertEqual(json.loads(self.published('node.json'))['services'], [])
+        self.assertEqual(json.loads(self.published('node.json'))['services'], [WIREGUARD_ROW])
         self.assertIn('Service report unavailable.', self.published('index.html'))
         self.run_action('update', self.release)
         services = {s['name']: s['enabled'] for s in json.loads(self.published('node.json'))['services']}
-        self.assertEqual(services, {'Price discovery': True, 'Network catalog': True})
-        self.assertIn('2 OF 2 ENABLED', self.published('index.html'))
+        self.assertEqual(services, {'Price discovery': True, 'Network catalog': True, 'WireGuard Protocol': False})
+        self.assertIn('2 OF 3 ENABLED', self.published('index.html'))
         for name in ('index.html', 'health.html', 'health.json', 'node.json'):
             self.assertNotIn('secret-provider-key-123', self.published(name))
             self.assertNotIn('FORTIS_NATIVE_NEWS_CANARY', self.published(name))
@@ -1134,7 +1196,10 @@ FORTIS_NATIVE_RELEASE_STORE=
             expect(b'> [off] Network catalog')
             os.write(master, b' ')
             expect(b'> [on ] Network catalog')
+            # Left from the first tab wraps to the last one, WireGuard.
             os.write(master, b'\x1b[D\x1b[D')
+            expect(b'[9 WireGuard]')
+            os.write(master, b'\x1b[D')
             expect(b'[8 Firewall]')
             if os.geteuid() == 0:
                 expect(b'192.0.2.123')
