@@ -225,6 +225,21 @@ make verify                       # the full gate, about five minutes
 make release VERSION=1.2.3        # hardened static releases: dist/1.2.3/x86_64 and dist/1.2.3/aarch64
 ```
 
+The gate runs in a toolchain image, described by
+[tools/Dockerfile.verify](../tools/Dockerfile.verify) and named after the
+hash of that file. `make verify` uses the image if it is already on your
+machine. Otherwise it pulls the published one,
+`ghcr.io/fortisnet/node-os-verify:RECIPE-ARCHITECTURE`, and only if there is
+none does it build the image, which downloads compilers from Ubuntu's
+servers. `FORTIS_VERIFY_BUILD_IMAGE=1 make verify` always builds it.
+
+The [Gate image](../.github/workflows/gate-image.yml) workflow publishes that
+image when the recipe changes on `develop` or `main`, once for each
+processor architecture, and never replaces a published one. A pull request
+that changes the recipe has no published image yet, so its own runs build
+the image; after the merge, later runs pull it. Pulls and builds have a time
+limit, so a server that stops answering fails a run in minutes.
+
 `make verify` runs these stages, with the network switched off:
 
 | Stage | What it does |
