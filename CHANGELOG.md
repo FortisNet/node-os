@@ -12,6 +12,8 @@ their own history in the node repository.
 
 ### Added
 
+- A [baseline kernel build and QEMU trial](docs/kernel.md) for the x86_64 VM
+  disk, with the Alpine configuration recorded for future driver reviews.
 - A [source manifest](docs/sources.md) and verified archive cache for the
   FortisNet kernel build. Image builds still use the Alpine kernel.
 - The sandbox runs an agent's own application
