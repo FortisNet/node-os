@@ -160,6 +160,7 @@ tool-tests: all $(BUILD)/key_client_tool
 	python3 image/readme_packages.py check
 	FORTIS_NATIVE_CONTROLLER=$(abspath $(BUILD)/native-controller) python3 tests/native_update_test.py
 	python3 tests/verify_test.py
+	python3 tests/sources_test.py
 	python3 tests/key_service_test.py $(BUILD)/fortis-keyd $(BUILD)/key_client_tool
 	python3 tests/hardening_test.py
 	python3 sandbox/tests/sandbox_cli_test.py $(BUILD)/fortis-sandbox

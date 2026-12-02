@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Exercise source-manifest checks and cache writes with no network access."""
+
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest import mock
+from urllib.error import URLError
+from urllib.request import Request
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import fetch_sources
+
+
+class SourcesTest(unittest.TestCase):
+    archive = b"example source archive\n"
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.manifest = self.directory / "sources.json"
+        self.cache = self.directory / ".deps"
+        self.entry = {
+            "name": "example",
+            "version": "1.0",
+            "url": "https://example.org/example-1.0.tar.xz",
+            "sha256": hashlib.sha256(self.archive).hexdigest(),
+            "license": "MIT",
+            "releasesUrl": "https://example.org/releases",
+            "securityUrl": "https://example.org/security",
+            "owner": "unassigned",
+        }
+        self.destination = self.cache / "example-1.0.tar.xz"
+
+    def load(self, *entries):
+        self.manifest.write_text(json.dumps({
+            "schemaVersion": 1,
+            "sources": entries,
+            "references": {"other": "tools/example.sh"},
+        }))
+        return fetch_sources.load_sources(self.manifest)
+
+    def fake_download(self, url, output):
+        self.assertEqual(url, self.entry["url"])
+        output.write(self.archive)
+
+    def test_loads_manifest(self):
+        self.assertEqual(self.load(self.entry), {"example": self.entry})
+
+    def test_rejects_invalid_entries(self):
+        missing = dict(self.entry)
+        del missing["version"]
+        for entries, reason in (
+            ((missing,), "missing.*version"),
+            ((dict(self.entry, surprise=True),), "unknown.*surprise"),
+            ((self.entry, self.entry), "duplicate name"),
+            ((dict(self.entry, url="http://example.org/archive.tar"),), "https"),
+            ((dict(self.entry, releasesUrl="http://example.org/releases"),), "https"),
+            ((dict(self.entry, sha256="A" * 64),), "sha256"),
+            ((dict(self.entry, sha256="a" * 63),), "sha256"),
+            ((dict(self.entry, sha256=None),), "sha256"),
+            ((dict(self.entry, url="https://example.org/%2e%2e"),), "archive filename"),
+            ((dict(self.entry, url="https://user@example.org/example.tar"),), "https"),
+            ((self.entry, dict(self.entry, name="another")), "archive filename"),
+        ):
+            name = entries[-1]["name"]
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, name + ".*" + reason):
+                self.load(*entries)
+
+    def test_planned_source_cannot_be_fetched(self):
+        entry = self.load(dict(self.entry, status="planned", sha256=None))["example"]
+        with mock.patch.object(fetch_sources, "download") as download:
+            with self.assertRaisesRegex(ValueError, "example.*planned"):
+                fetch_sources.fetch_source(entry, self.cache)
+            download.assert_not_called()
+        self.assertFalse(self.cache.exists())
+
+    def test_real_manifest_validates(self):
+        entries = fetch_sources.load_sources(ROOT / "image/sources.json")
+        self.assertEqual(set(entries), {
+            "linux", "musl", "limine", "openssh", "crun", "nftables",
+            "libnftnl", "libmnl", "wireguard-tools", "e2fsprogs",
+        })
+        self.assertNotEqual(entries["linux"].get("status"), "planned")
+        references = json.loads((ROOT / "image/sources.json").read_text())["references"]
+        self.assertEqual(set(references), {"gvisor", "mbedtls"})
+        self.assertTrue(all((ROOT / path).is_file() for path in references.values()))
+
+    def test_download_verified_and_cached(self):
+        with mock.patch.object(fetch_sources, "download", side_effect=self.fake_download) as download:
+            self.assertEqual(fetch_sources.fetch_source(self.entry, self.cache), self.destination)
+            self.assertEqual(fetch_sources.fetch_source(self.entry, self.cache), self.destination)
+            download.assert_called_once()
+        self.assertEqual(self.destination.read_bytes(), self.archive)
+        self.assertEqual(list(self.cache.iterdir()), [self.destination])
+
+    def test_corrupt_cached_file_is_refused_and_preserved(self):
+        self.cache.mkdir()
+        self.destination.write_bytes(b"old corrupt download")
+        with mock.patch.object(fetch_sources, "download") as download:
+            with self.assertRaisesRegex(ValueError, "example.*SHA-256 mismatch"):
+                fetch_sources.fetch_source(self.entry, self.cache)
+            download.assert_not_called()
+        self.assertEqual(self.destination.read_bytes(), b"old corrupt download")
+        self.assertEqual(list(self.cache.iterdir()), [self.destination])
+
+    def test_wrong_hash_and_interrupted_download_leave_no_file(self):
+        def wrong(_url, output):
+            output.write(b"bad")
+
+        def interrupted(_url, output):
+            output.write(b"partial")
+            raise URLError("connection lost")
+
+        for fake, error in ((wrong, ValueError), (interrupted, URLError)):
+            with self.subTest(fake=fake.__name__):
+                with mock.patch.object(fetch_sources, "download", side_effect=fake):
+                    with self.assertRaises(error):
+                        fetch_sources.fetch_source(self.entry, self.cache)
+                self.assertEqual(list(self.cache.iterdir()), [])
+
+    def test_concurrent_cache_file_is_verified_without_overwriting(self):
+        def simultaneous(url, output):
+            self.fake_download(url, output)
+            self.destination.write_bytes(b"another download with the wrong hash")
+
+        with mock.patch.object(fetch_sources, "download", side_effect=simultaneous):
+            with self.assertRaisesRegex(ValueError, "example.*SHA-256 mismatch"):
+                fetch_sources.fetch_source(self.entry, self.cache)
+        self.assertEqual(self.destination.read_bytes(), b"another download with the wrong hash")
+        self.assertEqual(list(self.cache.iterdir()), [self.destination])
+
+    def test_symlink_in_cache_is_refused(self):
+        self.cache.mkdir()
+        self.destination.symlink_to(self.directory / "missing")
+        with mock.patch.object(fetch_sources, "download") as download:
+            with self.assertRaisesRegex(ValueError, "example.*regular file"):
+                fetch_sources.fetch_source(self.entry, self.cache)
+            download.assert_not_called()
+        self.assertTrue(self.destination.is_symlink())
+
+    def test_download_streams_https_and_rejects_downgrade(self):
+        with mock.patch.object(fetch_sources, "build_opener") as build_opener:
+            build_opener.return_value.open.return_value = io.BytesIO(self.archive)
+            output = io.BytesIO()
+            fetch_sources.download(self.entry["url"], output)
+            self.assertEqual(output.getvalue(), self.archive)
+            redirect = build_opener.call_args.args[0]
+        request = Request(self.entry["url"])
+        with self.assertRaisesRegex(ValueError, "https"):
+            redirect.redirect_request(request, None, 302, "redirect", {}, "http://example.org/source")
+        target = "https://mirror.example.org/source"
+        self.assertEqual(redirect.redirect_request(request, None, 302, "redirect", {}, target).full_url, target)
+
+    def test_command_reports_unknown_source(self):
+        result = subprocess.run([sys.executable, str(ROOT / "tools/fetch_sources.py"), "missing"],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown source: missing", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

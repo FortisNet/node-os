@@ -5,7 +5,7 @@
 *.o
 *.d
 
-# The pinned Mbed TLS archive, downloaded by tools/fetch-mbedtls.sh.
+# Pinned upstream source archives.
 /.deps/
 
 # Keys and local settings never belong here.

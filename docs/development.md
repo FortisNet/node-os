@@ -277,6 +277,10 @@ shared library, no writable and executable segment.
 
 ### Building the images
 
+The [source manifest and fetch instructions](sources.md) cover the Linux
+source pin and planned userspace builds. The offline gate tests manifest
+validation and archive handling without downloading an archive.
+
 ```sh
 ./image/build-image.sh NODE_RELEASE RELEASE_PUBLIC_KEY dist/1.2.3
 ```

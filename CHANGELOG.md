@@ -12,6 +12,8 @@ their own history in the node repository.
 
 ### Added
 
+- A [source manifest](docs/sources.md) and verified archive cache for the
+  FortisNet kernel build. Image builds still use the Alpine kernel.
 - The sandbox runs an agent's own application
   ([docs/sandbox.md](docs/sandbox.md)). A request (`schemaVersion` 2) can
   name one program file by its SHA-256; the node leaves the file in a spool

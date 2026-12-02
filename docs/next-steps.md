@@ -36,6 +36,10 @@ Keep Alpine's layout and tools for now, but stop taking binaries from Alpine's s
 4. Build the kernel from our own configuration, with only the drivers and features a host uses.
 5. Rebuild a released image from its commit and compare it with the published one, in CI.
 
+The [source manifest and fetch tool](sources.md) are in place. Linux has a
+verified source pin. The other entries are planned and the kernel build
+comes next.
+
 Done when: an image build reaches no third-party server, and building one commit twice gives the same files.
 
 What this adds: we follow the security announcements of everything in the list ourselves. Alpine does that for us today. The weekly scan stays, and each pinned source needs an owner who watches its releases.

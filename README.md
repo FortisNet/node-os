@@ -48,6 +48,8 @@ must be signed with. The disk image firewall opens ports 22, 80 and 443 by
 default. The optional [WireGuard pilot](docs/wireguard.md) opens one
 configured UDP port. [image/README.md](image/README.md) lists every
 package and file, with the reason it is there.
+[What runs in Node OS](OPERATING_SYSTEM.md) explains how those components
+fit together on a VM or in a container.
 
 ## Quick start
 
