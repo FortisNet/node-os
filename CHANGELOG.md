@@ -14,9 +14,10 @@ their own history in the node repository.
 
 - The x86_64 release disk boots [Linux built from pinned source](docs/kernel.md).
   CI compares two offline kernel builds and boots the release disk under
-  BIOS and UEFI with VirtIO block, VirtIO SCSI and NVMe.
+  BIOS and UEFI with VirtIO block, VirtIO SCSI and NVMe. Each verifies the
+  direct ext4 mount by PARTUUID with modules and initramfs disabled.
 - A [source manifest](docs/sources.md) and verified archive cache for the
-  FortisNet kernel build. Image builds still use the Alpine kernel.
+  FortisNet kernel build.
 - The sandbox runs an agent's own application
   ([docs/sandbox.md](docs/sandbox.md)). A request (`schemaVersion` 2) can
   name one program file by its SHA-256; the node leaves the file in a spool

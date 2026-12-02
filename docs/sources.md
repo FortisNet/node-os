@@ -3,7 +3,7 @@
 [image/sources.json](../image/sources.json) records the external components in
 the first round of Node OS source builds. The x86_64 release disk builds
 its default kernel from the Linux entry. Alpine packages supply the
-userspace and the recovery kernel.
+userspace and the kernel for the separate boot-check image.
 
 | Field | Purpose |
 | --- | --- |

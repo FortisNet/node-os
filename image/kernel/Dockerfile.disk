@@ -1,3 +1,3 @@
 # Offline disk assembly tools. QEMU boot tests run in their own Ubuntu job.
 FROM alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35
-RUN apk add --no-cache qemu-img mtools e2fsprogs-extra sfdisk mkinitfs kmod
+RUN apk add --no-cache qemu-img mtools e2fsprogs-extra sfdisk

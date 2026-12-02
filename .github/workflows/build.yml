@@ -160,7 +160,7 @@ jobs:
           toolchain=$(docker build -q - < image/kernel/Dockerfile)
           ./image/kernel/build-kernel.sh "$toolchain" dist/kernel/first
           ./image/kernel/build-kernel.sh "$toolchain" dist/kernel/second
-          for file in bzImage modules.tar kernel.release kernel.provenance SHA256SUMS; do
+          for file in bzImage kernel.release kernel.provenance SHA256SUMS; do
             cmp "dist/kernel/first/$file" "dist/kernel/second/$file"
           done
           cat dist/kernel/first/SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"

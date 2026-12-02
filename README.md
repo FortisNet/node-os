@@ -202,7 +202,7 @@ flowchart TD
     A["1. A change is proposed<br/>as a pull request"] --> B["2. The gate<br/>two compilers, every test,<br/>sanitizers, fuzzing, four analysers"]
     B --> C["3. The orchestrator is compiled<br/>on GitHub, once for each<br/>processor family"]
     N["The signed node release<br/>pinned by its hash"] --> D
-    C --> D["4. The three images are assembled<br/>from pinned Alpine packages"]
+    C --> D["4. The three images are assembled<br/>from the Alpine base and pinned Linux"]
     D --> E["5. Each container image is started<br/>and must serve a node over HTTPS"]
     E --> F["6. After the merge: published<br/>with checksums, provenance,<br/>signatures and a software list"]
 ```

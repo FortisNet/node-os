@@ -1,0 +1,42 @@
+# Built-in host features. CONFIG_name, a tab, and the code or image path that uses it.
+CONFIG_64BIT	image/build-image.sh packages an x86_64 Linux userspace
+CONFIG_BINFMT_ELF	image/build-image.sh installs native-controller, fortis-keyd and the signed node as Linux ELF executables
+CONFIG_PROC_FS	orchestrator/node_keeper.cpp mounts and restricts proc for OCI workloads
+CONFIG_SYSFS	image/test-boot.sh identifies the actual root partition and firmware through sysfs
+CONFIG_DEVTMPFS	image/build-image.sh starts Alpine's mdev on the disk
+CONFIG_DEVTMPFS_MOUNT	image/kernel/install-kernel.sh boots directly to Alpine userspace with device nodes available
+CONFIG_IKCONFIG	image/test-boot.sh verifies the running configuration
+CONFIG_IKCONFIG_PROC	image/test-boot.sh reads /proc/config.gz in the guest
+CONFIG_CGROUPS	orchestrator/node_keeper.cpp gives each workload a cgroups v2 path
+CONFIG_MEMCG	orchestrator/node_keeper.cpp limits workload memory using the OCI memory controller
+CONFIG_CGROUP_PIDS	orchestrator/node_keeper.cpp caps workload process counts
+CONFIG_CGROUP_SCHED	sandbox/sandbox_manager.cpp sets a CPU quota under cgroups v2
+CONFIG_FAIR_GROUP_SCHED	sandbox/sandbox_manager.cpp sets a time quota for fair-scheduled jobs
+CONFIG_CFS_BANDWIDTH	sandbox/sandbox_manager.cpp writes the cpu.max limit
+CONFIG_CGROUP_BPF	orchestrator/node_keeper.cpp uses crun on cgroups v2 for OCI device handling
+CONFIG_BPF_SYSCALL	orchestrator/node_keeper.cpp relies on crun's cgroups v2 device filter
+CONFIG_NAMESPACES	orchestrator/node_keeper.cpp creates isolated OCI namespaces, including mount and cgroup namespaces
+CONFIG_UTS_NS	orchestrator/node_keeper.cpp isolates the hostname
+CONFIG_IPC_NS	orchestrator/node_keeper.cpp isolates workload IPC
+CONFIG_PID_NS	orchestrator/node_keeper.cpp isolates process IDs
+CONFIG_NET_NS	orchestrator/node_keeper.cpp isolates networking for workloads configured without host access
+CONFIG_USER_NS	sandbox/sandbox_spec.cpp maps host UIDs and GIDs into a sandbox user namespace
+CONFIG_SECCOMP	orchestrator/node_keeper.cpp emits a seccomp policy for crun and sandbox/sandbox_manager.cpp enables OCI seccomp in runsc
+CONFIG_SECCOMP_FILTER	orchestrator/node_keeper.cpp emits a filter and sandbox/sandbox_manager.cpp uses the gVisor systrap platform
+CONFIG_FUTEX	sandbox/sandbox_manager.cpp selects gVisor systrap, which synchronizes the sentry and its stubs with futexes
+CONFIG_MEMFD_CREATE	sandbox/sandbox_manager.cpp selects gVisor systrap, which uses anonymous files for shared mappings
+CONFIG_BLK_DEV_LOOP	sandbox/sandbox_manager.cpp mounts the per-job ext4 /work image through a loop device
+CONFIG_EXT4_FS	sandbox/sandbox_manager.cpp mounts each job's /work and image/build-image.sh assembles an ext4 root
+CONFIG_TMPFS	orchestrator/native_update.cpp mounts private /dev, /tmp and trial data, and sandbox/sandbox_manager.cpp mounts the job endpoint
+CONFIG_VFAT_FS	image/kernel/install-kernel.sh writes Linux and Limine config to the FAT boot partition mounted at /boot
+CONFIG_UNIX	orchestrator/node_keeper.cpp uses AF_UNIX sockets for keeper IPC
+CONFIG_INET	orchestrator/wireguard.cpp manages IPv4 peers and interface addresses
+CONFIG_IPV6	orchestrator/wireguard.cpp manages IPv6 peers and interface addresses
+CONFIG_NETFILTER	image/files/nftables.nft installs the FortisNet ingress firewall
+CONFIG_NETFILTER_NETLINK	image/files/nftables.nft is installed through nft's netlink API
+CONFIG_NF_TABLES	image/files/nftables.nft declares tables, sets, limits and counters
+CONFIG_NF_TABLES_INET	image/files/nftables.nft installs one inet table for IPv4 and IPv6
+CONFIG_NF_CONNTRACK	image/files/nftables.nft makes decisions about established, invalid and new connections
+CONFIG_NFT_CT	image/files/nftables.nft reads the tracked connection state
+CONFIG_NFT_LIMIT	image/files/nftables.nft rate limits incoming web requests
+CONFIG_WIREGUARD	orchestrator/wireguard.cpp creates the WireGuard interface through rtnetlink

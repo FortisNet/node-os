@@ -84,7 +84,25 @@ guest_probe() {
     -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$tmp/known_hosts" \
     alpine@127.0.0.1 'doas sh -se' <<'GUEST'
 printf 'kernel=%s\n' "$(uname -r)"
-awk '$2=="/" { print "root=" $1 }' /proc/mounts
+# A kernel-mounted root may appear as /dev/root in /proc/mounts. Resolve
+# the mount's major:minor to the actual block device through sysfs.
+root_device=$(awk '$5 == "/" { print $3 }' /proc/self/mountinfo)
+partition=$(readlink -f "/sys/dev/block/$root_device")
+printf 'root=/dev/%s\n' "${partition##*/}"
+volume=${partition%/*}
+partuuid=$(sfdisk --part-uuid "/dev/${volume##*/}" "$(cat "$partition/partition")")
+if [ -e /var/lib/cloud/.fortis-root-grown ]; then printf 'root_growth=complete\n'; fi
+printf 'root_tail_sectors=%s\n' "$(($(cat "$volume/size") - $(cat "$partition/start") - $(cat "$partition/size")))"
+printf 'root_partuuid=%s\n' "$(printf '%s' "$partuuid" | tr A-F a-f)"
+printf 'root_argument=%s\n' "$(tr ' ' '\n' </proc/cmdline | sed -n 's/^root=//p')"
+printf 'fstab_root=%s\n' "$(awk '$2 == "/" { print $1 }' /etc/fstab)"
+gzip -dc /proc/config.gz | grep -Ex '# CONFIG_(MODULES|BLK_DEV_INITRD) is not set'
+if [ ! -e /proc/modules ]; then printf 'proc_modules=absent\n'; fi
+if [ -r /boot/limine/limine.conf ] && [ -f /boot/vmlinuz-fortis ] &&
+   ! grep -Eq '^[[:space:]]*module_path:' /boot/limine/limine.conf &&
+   [ ! -e /boot/initramfs-virt ]; then
+  printf 'boot_initramfs=absent\n'
+fi
 printf 'firmware=%s\n' "$(if [ -d /sys/firmware/efi ]; then echo uefi; else echo bios; fi)"
 test -e /var/lib/cloud/.bootstrap-complete
 printf 'cloud=%s\n' "$(cat /var/lib/cloud/.autodetect)"
@@ -104,6 +122,20 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     grep -Fxq "kernel=$kernel" "$report/health.txt" || fail "unexpected guest kernel"
     grep -Fxq "firmware=$firmware" "$report/health.txt" || fail "unexpected firmware"
     grep -Eq "^root=$root_pattern$" "$report/health.txt" || fail "unexpected root device"
+    tail_sectors=$(sed -n 's/^root_tail_sectors=//p' "$report/health.txt")
+    case "$tail_sectors" in ''|*[!0-9]*) fail "invalid root partition geometry" ;; esac
+    [ "$tail_sectors" -le 2048 ] || fail "first boot did not grow the root partition"
+    grep -Fxq 'root_growth=complete' "$report/health.txt" || fail "ext4 root growth did not complete"
+    partuuid=$(sed -n 's/^root_partuuid=//p' "$report/health.txt")
+    printf '%s\n' "$partuuid" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' ||
+      fail "mounted root has no GPT partition UUID"
+    grep -Fxq "root_argument=PARTUUID=$partuuid" "$report/health.txt" || fail "kernel did not boot by root PARTUUID"
+    grep -Fxq "fstab_root=PARTUUID=$partuuid" "$report/health.txt" || fail "fstab did not use root PARTUUID"
+    grep -Fxq "kernel_root_partuuid=$partuuid" "$report/health.txt" || fail "root PARTUUID did not match image metadata"
+    grep -Fxq '# CONFIG_MODULES is not set' "$report/health.txt" || fail "running kernel supports modules"
+    grep -Fxq 'proc_modules=absent' "$report/health.txt" || fail "/proc/modules exists"
+    grep -Fxq '# CONFIG_BLK_DEV_INITRD is not set' "$report/health.txt" || fail "running kernel supports an initramfs"
+    grep -Fxq 'boot_initramfs=absent' "$report/health.txt" || fail "expected the installed boot files without an initramfs"
     grep -Fxq 'cloud=nocloud' "$report/health.txt" || fail "NoCloud bootstrap was not selected"
     if grep -Eq '"runsIn"[[:space:]]*:[[:space:]]*"machine"' "$report/health.txt" &&
        grep -Eq '"state"[[:space:]]*:[[:space:]]*"serving"' "$report/health.txt" &&

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Read the pinned Linux archive and x86_64 configuration. Build a kernel and
-# matching modules in an offline container and write them to a new directory.
+# its provenance in an offline container and write them to a new directory.
 # Never install a package or change the source or configuration during a build.
 set -eu
 
@@ -17,6 +17,7 @@ case "$hash" in
 esac
 [ "${#hash}" -eq 64 ] || { echo "Expected a sha256 Docker toolchain image ID" >&2; exit 2; }
 docker image inspect "$toolchain" >/dev/null
+python3 "$root/tools/kernel_config.py" "$here/config.x86_64" >&2
 archive=$(python3 "$root/tools/fetch_sources.py" linux)
 output=$2
 mkdir -p -- "$(dirname -- "$output")"
@@ -41,12 +42,10 @@ docker run --rm --init --network none \
     export SOURCE_DATE_EPOCH=1796039728 KBUILD_BUILD_TIMESTAMP="Mon Nov 30 11:55:28 UTC 2026"
     export KBUILD_BUILD_USER=fortis KBUILD_BUILD_HOST=builder KBUILD_BUILD_VERSION=1
     export ARCH=x86 CROSS_COMPILE=x86_64-linux-gnu-
-    # scripts/Makefile.btf uses JOBS for pahole independently of make -j.
-    # Parallel BTF encoding in pahole 1.25 can assign different type IDs.
-    set -- CC=/kernel-cc JOBS=1
+    set -- CC=/kernel-cc
     export KCFLAGS="-fdebug-prefix-map=/tmp/linux=/usr/src/linux"
     export KAFLAGS="$KCFLAGS"
-    mkdir /tmp/linux /tmp/modules
+    mkdir /tmp/linux
     tar -xf /kernel.tar.xz -C /tmp/linux --strip-components=1
     cd /tmp/linux
     cp /kernel.config .config
@@ -56,13 +55,8 @@ docker run --rm --init --network none \
       echo "Committed kernel configuration changed in olddefconfig" >&2
       exit 1
     fi
-    make "$@" -j"$BUILD_JOBS" bzImage modules
+    make "$@" -j"$BUILD_JOBS" bzImage
     make "$@" -s kernelrelease > /artifacts/kernel.release
-    make "$@" INSTALL_MOD_PATH=/tmp/modules INSTALL_MOD_STRIP=1 DEPMOD=true modules_install
-    release=$(cat /artifacts/kernel.release)
-    rm -f "/tmp/modules/lib/modules/$release/build" "/tmp/modules/lib/modules/$release/source"
-    tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
-      -C /tmp/modules -cf /artifacts/modules.tar lib/modules
     cp arch/x86/boot/bzImage /artifacts/bzImage
     {
       printf "toolchain=%s\n" "$TOOLCHAIN_ID"
@@ -70,7 +64,7 @@ docker run --rm --init --network none \
       printf "config_sha256=%s\n" "$(sha256sum /kernel.config | cut -d " " -f 1)"
     } > /artifacts/kernel.provenance
     cd /artifacts
-    sha256sum bzImage modules.tar kernel.release kernel.provenance > SHA256SUMS
+    sha256sum bzImage kernel.release kernel.provenance > SHA256SUMS
   '
 mv -- "$stage" "$output"
 trap - EXIT

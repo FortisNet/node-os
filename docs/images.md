@@ -11,7 +11,7 @@ differs, and so does the processor they are built for.
 | Used for | A new virtual machine on a cloud (a DigitalOcean Droplet, for example). The main way to run a node | A server that already runs Docker, with an Intel or AMD processor | A server that already runs Docker, with an ARM processor |
 | How it is started | The cloud boots it | `docker load`, then `docker run` | `docker load`, then `docker run` |
 | Size | About 124 MB | About 14 MB | About 14 MB |
-| Contains a kernel | Pinned source build, with the Alpine recovery entry | Uses the host kernel | Uses the host kernel |
+| Contains a kernel | Pinned source build. Direct ext4 root mount by PARTUUID | Uses the host kernel | Uses the host kernel |
 
 **Why one image per processor.** A program is a list of instructions for
 one family of processors. Intel and AMD processors understand one set of

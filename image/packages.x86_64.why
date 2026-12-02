@@ -1,0 +1,14 @@
+# Packages removed from the x86_64 release filesystem. Each "-name" removes
+# a reason from packages.why and a package from the APK image inventory.
+-cryptsetup-libs
+-device-mapper-libs
+-kmod
+-kmod-libs
+-lddtree
+-limine-bios-updater
+-limine-efi-updater
+-limine-tool
+-linux-virt
+-mkinitfs
+-xz-libs
+-zstd-libs

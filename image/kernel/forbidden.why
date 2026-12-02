@@ -1,0 +1,3 @@
+# Disabled features. CONFIG_name, a tab, and the reason the release keeps it off.
+CONFIG_MODULES	All required drivers are built in so the x86_64 disk does not need module loading
+CONFIG_BLK_DEV_INITRD	The kernel resolves the GPT root PARTUUID and mounts ext4 directly without early userspace

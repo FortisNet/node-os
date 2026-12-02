@@ -5,13 +5,13 @@ storage, and a way for an operator to recover it. Alpine supplies the operating
 system used by the host. FortisNet supplies the controller, identity service,
 firewall policy, and one signed release of the node.
 
-This describes the images built by the current branch. The x86_64 disk
-boots Linux from the source manifest and keeps Alpine's `linux-virt` as a
-Limine recovery entry. The exact installed package names and sizes come from
-the [image package tables](image/README.md#packages). The package reasons
-used to check the build are in [packages.why](image/packages.why),
-[packages.host.why](image/packages.host.why) and
-[packages.aarch64.why](image/packages.aarch64.why).
+The x86_64 disk boots Linux from the source manifest. Its built-in drivers
+let it mount the GPT root partition directly. Exact installed package names
+and sizes are in each build's package inventory.
+[Base package reasons](image/packages.why) ·
+[Host package reasons](image/packages.host.why) ·
+[x86_64 differences](image/packages.x86_64.why) ·
+[aarch64 differences](image/packages.aarch64.why)
 
 - [Image formats and startup](#image-formats-and-startup)
 - [Boot and the kernel](#boot-and-the-kernel)
@@ -45,7 +45,7 @@ On a VM, the handoff looks like this.
 
 ```text
 VM firmware
-  -> Limine -> Linux + initramfs -> ext4 root -> Alpine / OpenRC
+  -> Limine -> Linux -> ext4 root by PARTUUID -> Alpine / OpenRC
      -> device discovery, local mounts and cgroup setup
      -> firewall, cloud provisioning, network and time
      -> fortis-native -> native-controller
@@ -64,11 +64,11 @@ own first-boot setup. [Controller service](image/files/fortis-native.openrc) ·
 
 | Component | Why it is here and what uses it |
 | --- | --- |
-| **GPT and the EFI System Partition** | The disk has an ext4 root, a FAT EFI System Partition and a BIOS boot partition. On the pinned x86_64 base, the EFI System Partition carries the Limine configuration, kernel and initramfs. The root filesystem's `/boot` mount point is where the running guest sees that partition. |
-| **Limine and its tools** | `limine-bios` and `limine-efi-x86_64` supply the two x86 boot paths. Limine reads its config, loads Linux and the initramfs, and passes the kernel command line. `limine-tool` and the BIOS and EFI updater packages support Alpine's bootloader maintenance. The aarch64 base has the ARM EFI package during assembly. |
-| **Linux (`linux-virt`)** | Schedules the programs, manages memory and filesystems, and drives virtual disks and NICs. It also provides namespaces, cgroups, seccomp, netfilter, and WireGuard. The default disk kernel is built from upstream Linux 6.18.66. The pinned base supplies the Alpine `6.18.58-0-virt` recovery kernel. `crun`, the controller and other host programs depend on the kernel's interfaces. |
-| **Early userspace and modules** | The initramfs provides the code and drivers needed to find and mount the root disk before the normal system starts. `mkinitfs` builds it for Alpine. `kmod` and `kmod-libs` handle modules. `xz-libs` and `zstd-libs` support compressed modules. |
-| **Boot support libraries and tools** | `cryptsetup-libs` and `device-mapper-libs` support the generic initramfs tooling. `lddtree` and `scanelf` help it collect shared libraries. `json-c` serves both the boot tooling and NVMe utilities. `dosfstools` maintains the FAT partition. |
+| **GPT and the EFI System Partition** | The disk has an ext4 root, a FAT EFI System Partition and a BIOS boot partition. The EFI partition contains Limine's configuration and Linux. In the running guest, it is mounted at `/boot`. The assembler reads the root partition's GPT UUID and puts it in both the kernel command line and `/etc/fstab`. That identity survives a change in the disk's Linux device name across virtual controllers. |
+| **Limine** | The two x86 packages, `limine-bios` and `limine-efi-x86_64`, supply the boot paths for BIOS and UEFI. Limine reads its configuration, loads the kernel and passes the command line. The aarch64 base contains the ARM EFI package during assembly. |
+| **Source-built Linux** | Linux 6.18.66 schedules processes, manages memory and filesystems, and drives virtual disks, NICs and consoles. Built-in GPT, storage and ext4 support lets it mount root before starting Alpine and OpenRC. The same kernel provides namespaces, cgroups and seccomp for crun, and netfilter and WireGuard for the host network. |
+| **Alpine boot support for diagnostic builds** | The independent boot-check disk uses the Alpine `linux-virt` package and its initramfs. That path uses `mkinitfs` to prepare early userspace, `kmod` to load drivers, and the Alpine Limine updater tools to maintain the bootloader. The x86_64 release filesystem uses direct boot with these packages removed. |
+| **Disk tools** | `dosfstools` maintains FAT. The NVMe user tools use `json-c` and expose disk information for applicable provider profiles. The x86 first-boot service resolves the mounted root in sysfs, uses sfdisk and partx to extend the partition, then uses resize2fs to expand ext4. Cloud provisioning continues through Tiny Cloud. |
 
 A provider can expose the root disk as VirtIO block, SCSI, NVMe, Hyper-V
 storage or another device. The corresponding kernel driver must be usable
@@ -188,10 +188,11 @@ installation. [Controller architecture](docs/development.md#how-the-orchestrator
 
 The assembler verifies and opens a pinned Alpine base disk. It updates the
 userspace package set from Alpine, verifies the signed node release, installs
-the FortisNet files, and writes the VM and container artifacts. Alpine's
-kernel, Limine and `mkinitfs` stay at the base versions. The x86_64 disk
-gets the source-built kernel and its initramfs at the front of the Limine
-menu. Assembly runs without guest package scripts.
+the FortisNet files, and writes the VM and container artifacts. The x86_64
+disk keeps the Limine binaries from the pinned base and replaces the
+Alpine boot files with the source-built kernel. It records the kernel
+release, its source and config hashes, and the GPT root UUID in
+`/etc/fortis-image`. Assembly runs without guest package scripts.
 
 The source manifest records an authenticated upstream Linux 6.18.66 archive
 and planned entries for musl, Limine, OpenSSH, `crun`, nftables, libnftnl,

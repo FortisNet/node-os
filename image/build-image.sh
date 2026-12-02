@@ -26,8 +26,8 @@
 # from Alpine's ARM disk image. The orchestrator finds out at start whether
 # it runs in a container or on a machine.
 #
-# The x86 disk boots our pinned Linux build. The Alpine entry remains on the
-# disk for recovery. FORTIS_KERNEL_ARTIFACTS can supply kernel build outputs
+# The x86 disk boots our pinned Linux build. FORTIS_KERNEL_ARTIFACTS can
+# supply kernel build outputs
 # produced by CI. The build verifies their checksums and source and config pins.
 #
 # The userspace packages are Alpine's newest at the time of the build: their versions
@@ -181,8 +181,8 @@ docker run --rm --privileged \
     # working on the mounted files; no script from any package is run.
     root="apk --root /mnt/root --no-scripts --no-cache"
     # Security fixes Alpine has published since the base image was made.
-    # Keep the Alpine bootloader and recovery kernel at the base versions.
-    # The source-built default is installed separately, without package scripts.
+    # Keep the base bootloader. The release kernel is installed separately,
+    # without package scripts.
     held=$(sed -n "s/^P://p" /mnt/root/lib/apk/db/installed | grep -E "^(linux-|limine-|mkinitfs$)" | tr "\n" " ")
     $root upgrade --ignore $held >/dev/null
     # Node OS owns the interface. Block the automatic Alpine ifupdown hook.
@@ -194,6 +194,17 @@ docker run --rm --privileged \
     cat /image/packages.why /image/packages.host.why > why.all
     if [ -f "/image/packages.$ARCHITECTURE.why" ]; then
       sed -n "s/^-//p" "/image/packages.$ARCHITECTURE.why" > absent
+      if [ "$DISK" = yes ]; then
+        # These packages served the Alpine kernel. Its boot files live on
+        # the unmounted ESP and are removed by install-kernel.sh.
+        xargs $root del < absent >/dev/null
+        rm -f /mnt/root/etc/runlevels/boot/modules /mnt/root/etc/runlevels/sysinit/hwdrivers
+        # Tiny Cloud expects root device names from the Alpine initramfs.
+        # Use sysfs to find the actual root device on a direct-boot disk.
+        printf "\nSKIP_INIT_ACTIONS=expand_root\n" >> /mnt/root/etc/tiny-cloud.conf
+        install -m 755 /image/files/fortis-grow-root.openrc /mnt/root/etc/init.d/fortis-grow-root
+        ln -s /etc/init.d/fortis-grow-root /mnt/root/etc/runlevels/boot/fortis-grow-root
+      fi
       awk -F"\t" "NR==FNR {absent[\$1]=1; next} !(\$1 in absent)" absent why.all > why
       grep -v "^-" "/image/packages.$ARCHITECTURE.why" >> why
     else

@@ -96,7 +96,9 @@ HTTPS before rerunning it. For **Build the x86_64 kernel twice**, compare
 the checksums in the run log and look for a change from `olddefconfig`.
 For a failed **Boot x86_64 release disk** job, download the
 `boot-FIRMWARE-BUS` artifact for the serial, SSH and guest health logs.
-The same six disk jobs must pass before CI publishes images.
+Check whether the kernel mounted ext4, then compare the actual root GPT
+UUID with the reported command line. The health report also includes the
+kernel switches for module and initramfs support. The same six disk jobs must pass before CI publishes images.
 
 ## What is published
 
@@ -190,7 +192,7 @@ cosign verify ghcr.io/fortisnet/node-os:edge \
 package in the images of that processor family, with its version and
 license. The image metadata identifies the FortisNet programs and their
 hashes. The x86_64 disk's metadata also records the default kernel release,
-source SHA-256 and configuration SHA-256. The container SBOM covers the
+source SHA-256, configuration SHA-256 and root PARTUUID. The container SBOM covers the
 container's packages. Use the disk metadata when checking the source-built
 kernel.
 

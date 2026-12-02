@@ -1,7 +1,7 @@
 #!/bin/sh
 # Read an already assembled Node OS disk and verified kernel build outputs.
-# Assemble a new disk with the new kernel, modules and initramfs. Leave the
-# input disk and its Alpine fallback untouched. Run as root on Linux with
+# Assemble a disk whose kernel mounts its root partition directly.
+# Leave the input disk untouched. Run as root on Linux with
 # the tools in Dockerfile.disk. Never execute a program from the guest.
 set -eu
 
@@ -16,7 +16,7 @@ if [ -e "$output" ] || [ -L "$output" ]; then
 fi
 (
   cd -- "$kernel"
-  if [ "$(awk '{print $2}' SHA256SUMS)" != "$(printf '%s\n' bzImage modules.tar kernel.release kernel.provenance)" ]; then
+  if [ "$(awk '{print $2}' SHA256SUMS)" != "$(printf '%s\n' bzImage kernel.release kernel.provenance)" ]; then
     echo "Unexpected kernel checksum manifest" >&2
     exit 2
   fi
@@ -37,23 +37,42 @@ trap 'exit 1' INT HUP TERM
 
 qemu-img convert -f qcow2 -O raw "$disk" "$tmp/disk.raw"
 sfdisk --dump "$tmp/disk.raw" > "$tmp/partitions"
-geometry() {
+partition() {
   awk -F '[=, ]+' -v type="$1" '
-    toupper($0) ~ ("TYPE=" type) { start=$4; sectors=$6; count++ }
-    END { if (count != 1 || start !~ /^[0-9]+$/ || sectors !~ /^[0-9]+$/) exit 1; print start, sectors }
+    toupper($7) == "TYPE" && toupper($8) == type {
+      start=$4; sectors=$6; uuid=tolower($10); count++
+    }
+    END {
+      if (count != 1 || start !~ /^[0-9]+$/ || sectors !~ /^[0-9]+$/) exit 1
+      print start, sectors, uuid
+    }
   ' "$tmp/partitions"
 }
-root=$(geometry 0FC63DAF-8483-4772-8E79-3D69D8477DE4) || { echo "Root partition not found" >&2; exit 1; }
-esp=$(geometry C12A7328-F81F-11D2-BA4B-00A0C93EC93B) || { echo "EFI partition not found" >&2; exit 1; }
-dd if="$tmp/disk.raw" of="$tmp/root.img" bs=512 skip="${root% *}" count="${root#* }" status=none
-esp_start=${esp% *}
+root=$(partition 0FC63DAF-8483-4772-8E79-3D69D8477DE4) || { echo "Root partition not found" >&2; exit 1; }
+esp=$(partition C12A7328-F81F-11D2-BA4B-00A0C93EC93B) || { echo "EFI partition not found" >&2; exit 1; }
+partuuid=${root##* }
+printf '%s\n' "$partuuid" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' ||
+  { echo "Root partition has no valid GPT UUID" >&2; exit 1; }
+root_geometry=${root% *}
+root_start=${root_geometry% *}
+root_sectors=${root_geometry#* }
+dd if="$tmp/disk.raw" of="$tmp/root.img" bs=512 skip="$root_start" count="$root_sectors" status=none
+esp_start=${esp%% *}
 efi_image=$tmp/disk.raw@@$((esp_start * 512))
 mcopy -i "$efi_image" ::/limine/limine.conf "$tmp/limine.conf"
-awk '
+awk -v uuid="$partuuid" '
   /^\/Alpine Linux[[:space:]]*$/ { seen++; in_alpine=1; next }
   /^\// { in_alpine=0 }
-  in_alpine && $1 == "cmdline:" { cmdline=$0; count++ }
-  END { if (seen != 1 || count != 1) exit 1; print cmdline }
+  in_alpine && $1 == "cmdline:" {
+    count++
+    cmdline="    cmdline: root=PARTUUID=" uuid " rootfstype=ext4 rootwait"
+    for (i=2; i<=NF; i++) {
+      if ($i ~ /^root=/) { if ($i == "root=LABEL=/") roots++; continue }
+      if ($i ~ /^(modules|autodetect_serial)=/) continue
+      cmdline=cmdline " " $i
+    }
+  }
+  END { if (seen != 1 || count != 1 || roots != 1) exit 1; print cmdline }
 ' "$tmp/limine.conf" > "$tmp/cmdline" || { echo "Unexpected Alpine Limine entry" >&2; exit 1; }
 
 mkdir "$tmp/guest"
@@ -65,33 +84,32 @@ if grep -q '^kernel_version=' "$guest/etc/fortis-image"; then
   echo "Use a Node OS disk without a FortisNet kernel already installed" >&2
   exit 2
 fi
-[ ! -e "$guest/lib/modules/$version" ] || { echo "Kernel already installed: $version" >&2; exit 1; }
-tar -xf "$kernel/modules.tar" -C "$guest"
-depmod -b "$guest" "$version"
-export SOURCE_DATE_EPOCH=1796039728 LC_ALL=C TZ=UTC
-mkinitfs -b "$guest" -c "$guest/etc/mkinitfs/mkinitfs.conf" \
-  -P "$guest/etc/mkinitfs/features.d" -o "$tmp/initramfs-fortis" "$version"
+# The bootloader and OpenRC must refer to the same GPT root partition.
+awk -v uuid="$partuuid" '
+  $1 == "LABEL=/" && $2 == "/" && $3 == "ext4" { sub(/LABEL=\//, "PARTUUID=" uuid); roots++ }
+  { print }
+  END { if (roots != 1) exit 1 }
+' "$guest/etc/fstab" > "$tmp/fstab"
+cat "$tmp/fstab" > "$guest/etc/fstab"
 for key in source_sha256 config_sha256; do
   digest=$(sed -n "s/^$key=//p" "$kernel/kernel.provenance")
   printf '%s\n' "$digest" | grep -Eq '^[0-9a-f]{64}$'
   printf 'kernel_%s=%s\n' "$key" "$digest" >> "$guest/etc/fortis-image"
 done
-printf 'kernel_version=%s\n' "$version" >> "$guest/etc/fortis-image"
+printf 'kernel_version=%s\nkernel_root_partuuid=%s\n' "$version" "$partuuid" >> "$guest/etc/fortis-image"
 umount "$guest"
 mounted=no
 
 {
   sed '/^\/Alpine Linux[[:space:]]*$/,$d' "$tmp/limine.conf"
-  printf '/FortisNet Linux\n    protocol: linux\n    path: boot():/vmlinuz-fortis\n    module_path: boot():/initramfs-fortis\n'
+  printf '/FortisNet Linux\n    protocol: linux\n    path: boot():/vmlinuz-fortis\n'
   cat "$tmp/cmdline"
-  printf '\n'
-  sed -n '/^\/Alpine Linux[[:space:]]*$/,$p' "$tmp/limine.conf"
 } > "$tmp/fortis.conf"
+mdel -i "$efi_image" ::/vmlinuz-virt ::/initramfs-virt '::/config-*-virt' '::/System.map-*-virt'
 mcopy -i "$efi_image" "$kernel/bzImage" ::/vmlinuz-fortis
-mcopy -i "$efi_image" "$tmp/initramfs-fortis" ::/initramfs-fortis
 mcopy -o -i "$efi_image" "$tmp/fortis.conf" ::/limine/limine.conf
 e2fsck -fn "$tmp/root.img" >/dev/null
-dd if="$tmp/root.img" of="$tmp/disk.raw" bs=512 seek="${root% *}" conv=notrunc status=none
+dd if="$tmp/root.img" of="$tmp/disk.raw" bs=512 seek="$root_start" conv=notrunc status=none
 qemu-img convert -f raw -O qcow2 -c "$tmp/disk.raw" "$stage"
 qemu-img check "$stage"
 chmod 644 "$stage"

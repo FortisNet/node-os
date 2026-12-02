@@ -56,8 +56,8 @@ its package manager.
 
 There is no Docker, no compiler, no Python, no `curl` and no `git` in it.
 The x86_64 release disk boots the [source-built Linux kernel](../docs/kernel.md).
-The `linux-virt` package supplies the recovery entry and the kernel for the
-separate boot-check image.
+It mounts the ext4 root by GPT PARTUUID. The separate boot-check image
+boots Alpine’s `linux-virt`.
 
 ### Not tied to one cloud
 
@@ -85,9 +85,12 @@ records the hardware and provisioning profiles to test.
 
 ### Packages
 
-Every installed package is listed with the reason it is there. The build
-fails if a package is installed without a reason, so this table cannot fall
-behind the image. Sizes are as installed, read from the built image.
+The table lists packages in the Alpine-based boot-check image. Sizes
+come from its installed packages. The release adds the
+[host packages](packages.host.why). Its [x86_64 list](packages.x86_64.why)
+removes the Alpine kernel, initramfs and update tools. The
+[aarch64 list](packages.aarch64.why) accounts for the ARM base.
+Assembly checks every installed package against the applicable reasons.
 
 <!-- packages:begin -->
 
