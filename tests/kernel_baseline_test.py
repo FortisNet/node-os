@@ -24,7 +24,7 @@ class KernelBaselineTest(unittest.TestCase):
         self.assertEqual(name, "config.x86_64.baseline")
         self.assertEqual(hashlib.sha256((KERNEL / name).read_bytes()).hexdigest(), expected)
 
-    def test_module_free_config_preserves_untrimmed_baseline_features(self):
+    def test_module_free_config_preserves_baseline_drivers_outside_audio(self):
         baseline = enabled_features(KERNEL / "config.x86_64.baseline")
         current = enabled_features(KERNEL / "config.x86_64")
         # See docs/kernel.md for options Kconfig drops with modules,
@@ -44,7 +44,9 @@ class KernelBaselineTest(unittest.TestCase):
             RD_LZMA RD_LZO RD_XZ RD_ZSTD STRICT_MODULE_RWX USB_KBD USB_MOUSE
         """.split())
         lost = {name for name in baseline.keys() - current.keys() if not name.startswith("CONFIG_CC_")}
-        self.assertEqual(lost, {"CONFIG_" + name for name in unavailable})
+        audio = {name for name in baseline if name == "CONFIG_SND" or name.startswith("CONFIG_SND_")}
+        audio.update({"CONFIG_SOUND", "CONFIG_AC97_BUS", "CONFIG_ACPI_NHLT", "CONFIG_REGMAP"})
+        self.assertEqual(lost, {"CONFIG_" + name for name in unavailable} | audio)
         self.assertNotIn("m", current.values())
         self.assertEqual(current["CONFIG_ACPI_BUTTON"], "y")
         self.assertEqual(current["CONFIG_USB_HID"], "y")

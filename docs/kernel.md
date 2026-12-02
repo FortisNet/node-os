@@ -31,6 +31,12 @@ retained ACPI button driver. `USB_KBD` and `USB_MOUSE` are the legacy
 boot-protocol drivers. USB keyboards and mice use the retained USB HID
 and generic HID drivers.
 
+The audio-only commit disables `CONFIG_SOUND` and removes the dependent
+ALSA, MIDI and audio codec options. Node OS has no audio service and the VM
+profiles require no sound device. Kconfig also drops the AC97 bus,
+Intel's ACPI audio topology helper and the register-map helper selected by
+these drivers. The baseline test checks for additional losses.
+
 [hardware.why](../image/kernel/hardware.why) records the built-in devices
 needed across the guest profiles. [required.why](../image/kernel/required.why)
 records the files that rely on the host's kernel interfaces. These cover

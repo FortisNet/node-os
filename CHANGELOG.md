@@ -16,6 +16,7 @@ their own history in the node repository.
   CI compares two offline kernel builds and boots the release disk under
   BIOS and UEFI with VirtIO block, VirtIO SCSI and NVMe. Each verifies the
   direct ext4 mount by PARTUUID with modules and initramfs disabled.
+  The x86_64 release kernel drops the audio drivers.
 - A [source manifest](docs/sources.md) and verified archive cache for the
   FortisNet kernel build.
 - The sandbox runs an agent's own application
