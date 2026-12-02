@@ -10,8 +10,24 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-02
+
+Node OS images bundle signed FortisNet Node `0.0.1`.
+
 ### Added
 
+- Managed WireGuard peer leases, renewal, traffic limits, and a host dashboard.
+  The pilot starts disabled. Mobile enrollment requires a compatible node
+  release. [WireGuard operator guide](docs/wireguard.md)
+- The `fortis` operator console and service controls for compatible node
+  releases. The console shows the running release, identity, services, and
+  host health. [Operator guide](docs/operating.md)
+- A local Docker development lab can install a node from a checkout or
+  an existing package and verify the running version over HTTPS.
+  [Docker lab](docs/manual-node-debug-test.md#quick-docker-lab)
+- Firewall reporting and a bounded cache for selected HTTPS responses
+  while a node update is in progress.
+  [Maintenance cache](docs/maintenance-cache.md)
 - The sandbox runs an agent's own application
   ([docs/sandbox.md](docs/sandbox.md)). A request (`schemaVersion` 2) can
   name one program file by its SHA-256; the node leaves the file in a spool
@@ -30,8 +46,9 @@ their own history in the node repository.
   upload. The broker's `features` lists the approved images and the
   processor architecture.
 - `fortis sandbox` inspects and manages jobs, and the host's page
-  `/sandbox` shows limits and totals. **The sandbox is not in the images
-  yet.**
+  `/sandbox` shows limits and totals. The broker and gVisor require a
+  [separate host installation](docs/sandbox.md#installing). The HTTP
+  sandbox service also requires a compatible Node release.
 
 - Manage persistent node environment overrides with `fortis env` or the
   console. A running node restarts to apply a change and restores its
@@ -47,15 +64,16 @@ their own history in the node repository.
   machine. It comes with a C++23 client library
   for the node, and the ML-DSA-87 and SQIsign-V reference code, copied
   unchanged and checked against NIST's and the SQIsign team's known answers.
-  **It is not in the images yet**: the orchestrator does not start it, and
-  the node does not use it.
+  Node OS images include the key service, and the orchestrator starts it
+  and displays the host identity.
 - Automatic updates of the node. A host that is given a release store
   (`FORTIS_NATIVE_RELEASE_STORE`) finds, downloads, verifies and installs
   the newest node release it can run by itself: on first start, before the
   release in its image, and afterwards at a regular check. Before an install
   it waits a random time, so hosts do not all restart together. A release
-  that fails to install is undone and not tried again. **No store is set by
-  default**, so a host changes nothing until it is given one.
+  that fails to install is rolled back and recorded so it is skipped on
+  later checks. The default store is `github:FortisNet/node` on the
+  `stable` channel.
 - `/node.json`, and a "Node" entry on the first page and the health page:
   which release runs, what this Node OS can run, and what the host is doing
   about newer releases (looking, waiting with a countdown, downloading,
@@ -137,4 +155,5 @@ The first numbered release.
 - The status page is plain HTTP until the certificate is issued.
 - The disk image has been started in an emulator, not yet on a real cloud.
 
+[0.2.0]: https://github.com/FortisNet/node-os/releases/tag/v0.2.0
 [0.1.0]: https://github.com/FortisNet/node-os/releases/tag/v0.1.0
