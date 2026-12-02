@@ -362,6 +362,7 @@ After `ssh alpine@ADDRESS`, as `doas fortis COMMAND` (in a container:
 | `fortis status` | The full health report and the running release, as JSON |
 | `fortis firewall [IP [BEFORE]]` | Show administrator-only source statistics and request history. The public page at `/firewall` uses rotating source hashes. [Firewall guide](docs/firewall.md) |
 | `fortis wireguard on\|off\|status\|counters\|peers` | Manage the optional WireGuard service, inspect its peers and view its traffic history. The interactive console has a WireGuard tab. [WireGuard commands and dashboard](docs/wireguard.md#administrator-commands) |
+| `fortis sandbox [status\|jobs\|job ID\|output ID\|stop ID\|remove ID\|doctor\|recover]` | Inspect and manage the sandbox that runs agent applications. The public page at `/sandbox` shows limits and totals without naming a job. [Sandbox](docs/sandbox.md) |
 | `fortis releases` | The releases the store offers, and which this host can run |
 | `fortis fetch VERSION` | Download and verify a release, without installing it |
 | `fortis update VERSION` | Install a downloaded release; `fortis update FOLDER` installs a release folder |
@@ -388,7 +389,7 @@ After `ssh alpine@ADDRESS`, as `doas fortis COMMAND` (in a container:
 | `fortis console snapshot` | Every console screen once, as plain text |
 | `fortis help` | The list of commands |
 
-The current node enables all eight services by default. Use
+The current node enables all nine services by default. Use
 `fortis service on ai` to turn AI back on, or `fortis help` to see all
 service IDs. The node reports its service state through `/node-services.json`.
 Node OS publishes that state in `/node.json`, on the first page, and on

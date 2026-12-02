@@ -4,8 +4,9 @@
 #   test-linux-sandboxes.sh [NODE_BINARY]
 #
 # With NODE_BINARY (a Linux build of the node for this machine's architecture)
-# the broker test also runs: the real node, unprivileged, asking a root broker
-# to run a job. Without it that one test is skipped and reported as skipped.
+# two more tests run: the real node, unprivileged, asking a root broker to run
+# jobs, and the node serving a user's applications by URL. Without it they
+# are skipped and reported as skipped.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 node=${1:-}
@@ -39,7 +40,7 @@ docker run --rm --privileged --cgroupns=private --network=none \
 cat "$results/process-results.json"
 
 if [ -z "$node" ]; then
-  echo "Broker test skipped: no node binary given." >&2
+  echo "Broker and application tests skipped: no node binary given." >&2
   exit 0
 fi
 node=$(CDPATH='' cd -- "$(dirname -- "$node")" && pwd)/$(basename -- "$node")
@@ -51,3 +52,12 @@ docker run --rm --privileged --cgroupns=private --network=none \
   "$image" python3 sandbox/tests/sandbox_broker_test.py "$build/fortis-sandbox" /node/fortis-node \
   > "$results/broker-results.json"
 cat "$results/broker-results.json"
+# A user rents two sandboxes from the node, uploads Python applications and
+# calls them by URL. Skipped, and said so, by a node without the sandbox service.
+docker run --rm --privileged --cgroupns=private --network=none \
+  -e FORTIS_DISPOSABLE_SANDBOX_TEST=1 \
+  --mount "type=bind,source=$root,target=/work,readonly" \
+  --mount "type=bind,source=$node,target=/node/fortis-node,readonly" \
+  "$image" python3 sandbox/tests/sandbox_apps_test.py "$build/fortis-sandbox" /node/fortis-node \
+  > "$results/apps-results.json"
+cat "$results/apps-results.json"

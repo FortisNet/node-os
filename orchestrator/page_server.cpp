@@ -113,6 +113,10 @@ std::string Answer(int challenges, int pages, std::string_view request) {
                                                            : "wireguard-history.json",
                              kPageBytes);
       if (!body.empty()) return Response(200, html ? "text/html; charset=utf-8" : "application/json", body, head);
+    } else if (target == "/sandbox" || target == "/sandbox.json") {
+      const bool html = target == "/sandbox";
+      const auto body = File(pages, html ? "sandbox.html" : "sandbox.json", kPageBytes);
+      if (!body.empty()) return Response(200, html ? "text/html; charset=utf-8" : "application/json", body, head);
     } else if (target == "/node.json") {
       // What runs here and what the host is doing about newer releases. It
       // is a description, not a verdict, so it is always answered with 200.

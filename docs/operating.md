@@ -128,7 +128,7 @@ continues to serve that report while the node is stopped.
 
 ## Node service controls
 
-All eight services default to on in the current node executable. To
+All nine services default to on in the current node executable. To
 disable one, pass its ID to `fortis service off`. To restore it, use
 `fortis service on`. For example:
 
@@ -145,8 +145,8 @@ docker exec fortis-node fortis service on ai
 ```
 
 `fortis help` lists the IDs `prices`, `news`, `ai`, `networks`, `wallet`,
-`cross-chain`, `stocks`,
-and `dash-payments`. [Service IDs, settings, and routes](https://github.com/FortisNet/node/blob/main/docs/node-home.md#service-list)
+`cross-chain`, `stocks`, `dash-payments`
+and `sandbox`. [Service IDs, settings, and routes](https://github.com/FortisNet/node/blob/main/docs/node-home.md#service-list)
 
 To do this in the console, run `doas fortis` on a machine or
 `docker exec -it fortis-node fortis` in Docker. Use **Left** and **Right**
@@ -177,6 +177,28 @@ Open `/firewall` for masked traffic statistics and the disk image's
 kernel threshold observations. Use `fortis firewall` or console tab
 **8** to inspect recent request metadata by IP as an administrator.
 [Firewall guide](firewall.md)
+
+## Sandbox for agent applications
+
+A host with the sandbox installed runs agents' programs as isolated jobs
+([sandbox.md](sandbox.md)). Open `/sandbox` from the node's landing page to
+see the limits, what is reserved and how many jobs are in each state;
+`/sandbox.json` is the same as data. Neither names a job. A host without
+the sandbox says so on that page.
+
+The node offers sandboxes to agents as one of its services. `fortis service
+off sandbox` and `fortis service on sandbox` switch that service; the host's
+sandbox itself keeps running. The node's settings for it are set like any
+other: `fortis env set FORTIS_SANDBOX_GRANT_TOKEN` reads from standard input
+the token with which a sandbox may be created (without one nobody can
+create a sandbox), and `fortis env unset FORTIS_SANDBOX_GRANT_TOKEN` removes
+it. While a node serves, `/sandbox` is its page for the service, with a
+chart of the service's traffic over the last 72 hours, and the host's report
+stays at `/sandbox.json`.
+
+`fortis sandbox` prints the limits, the reservations and every kept job.
+`fortis sandbox jobs`, `job ID`, `output ID`, `stop ID`, `remove ID`,
+`doctor` and `recover` inspect and manage jobs; they need root.
 
 ## WireGuard Protocol
 

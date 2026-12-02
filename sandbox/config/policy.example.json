@@ -13,5 +13,12 @@
   "maxProcesses": 256,
   "maxTimeoutSeconds": 3600,
   "maxScratchMiB": 512,
-  "maxOutputBytes": 1048576
+  "maxOutputBytes": 1048576,
+  "spoolRoot": "/var/lib/fortis-sandbox-spool",
+  "maxBundleMiB": 64,
+  "maxWorkMiB": 1024,
+  "diskBudgetMiB": 8192,
+  "retainJobs": 64,
+  "endpointRoot": "/run/fortis-sandbox/apps",
+  "programStoreMiB": 1024
 }

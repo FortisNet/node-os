@@ -7,7 +7,7 @@
 | [orchestrator/](../orchestrator) | One C++ program with several modes: it installs, starts, updates and recovers the node, owns the public ports, obtains certificates and serves a page when no node does |
 | [keys/](../keys) | The packaged key service, `fortis-keyd`, which holds the node's identity keys, and its client library in [keys/client/](../keys/client). See [fortis-did.md](fortis-did.md) for integration status |
 | [third_party/crypto/](../third_party/crypto) | ML-DSA-87 and SQIsign-V reference code, copied unchanged, only the files the key service links; [MANIFEST.json](../third_party/crypto/MANIFEST.json) pins each by hash |
-| [sandbox/](../sandbox) | The sandbox manager for running untrusted jobs under gVisor. Not part of the images yet |
+| [sandbox/](../sandbox) | The sandbox manager, which runs agent applications as untrusted jobs under gVisor ([sandbox.md](sandbox.md)). Not part of the images yet |
 | [lib/](../lib) | Source files copied from the node: an HTTPS client, a JSON reader and small support headers. `ORIGIN.json` records where each came from |
 | [image/](../image) | Builds the disk and container images. [image/README.md](../image/README.md) lists exactly what is in them and why |
 | [assets/](../assets) | The design of the page the orchestrator serves: one HTML file, the logo and one image |

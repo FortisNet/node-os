@@ -11,6 +11,7 @@
 #include "pages.h"
 #include "release_fetch.h"
 #include "release_ledger.h"
+#include "sandbox_report.h"
 #include "update_plan.h"
 #include "wireguard.h"
 #include <fstream>
@@ -124,7 +125,8 @@ struct Release {
 };
 struct Settings {
   std::map<std::string, std::string> values, environment, operator_environment;
-  fs::path config, root, data, backups, env, key, proc, sandbox_control, runtime_state;
+  fs::path config, root, data, backups, env, key, proc, sandbox_control, sandbox_spool, sandbox_tool, sandbox_policy,
+      runtime_state;
   fs::path certificates, challenges, acme_state, recovery_key, fetch_state, baked_release;
   // The key service's store: the pages show the public part of its identity.
   fs::path keys_state;
@@ -435,6 +437,28 @@ Settings Configure(const fs::path& path, bool stopping) {
       }
     }
   }
+  // Where the node leaves an agent's program for the sandbox broker to take.
+  // It is the one host directory besides its data that the node may write.
+  c.sandbox_spool = c.Value("FORTIS_NATIVE_SANDBOX_SPOOL");
+  if (!c.sandbox_spool.empty()) {
+    SafePath(c.sandbox_spool);
+    Require(!c.sandbox_control.empty(), "a sandbox spool needs the sandbox control directory");
+    Require(!c.require_mount || c.sandbox_spool == "/var/lib/fortis-sandbox-spool",
+            "production sandbox spool must use its dedicated directory");
+    if (!stopping) {
+      Require(fs::is_directory(c.sandbox_spool) && fs::canonical(c.sandbox_spool) == c.sandbox_spool,
+              "sandbox spool directory absent or symlinked");
+      struct stat spool {};
+      Check(lstat(c.sandbox_spool.c_str(), &spool), "inspect sandbox spool directory");
+      Require(
+          (spool.st_uid == 10001 || (!c.require_mount && spool.st_uid == geteuid())) && (spool.st_mode & 0777) == 0700,
+          "sandbox spool must be the node's private directory");
+    }
+  }
+  c.sandbox_tool = c.Value("FORTIS_NATIVE_SANDBOX_TOOL", kSandboxTool);
+  c.sandbox_policy = c.Value("FORTIS_NATIVE_SANDBOX_POLICY", kSandboxPolicy);
+  SafePath(c.sandbox_tool);
+  SafePath(c.sandbox_policy);
   c.domain = c.Environment("FORTIS_HTTPS_DOMAIN");
   c.ca = c.Value("FORTIS_NATIVE_TLS_CA", "/etc/ssl/certs/ca-certificates.crt");
   if (c.https) {
@@ -542,6 +566,7 @@ NodeContainer NodeRuntime(const Settings& c) {
   node.mounts.push_back(Bound("/data", c.data, true));
   node.mounts.push_back(Bound("/deployment", c.root / "deployment/public", false));
   if (!c.sandbox_control.empty()) node.mounts.push_back(Bound("/run/fortis-sandbox", c.sandbox_control, false));
+  if (!c.sandbox_spool.empty()) node.mounts.push_back(Bound("/var/lib/fortis-sandbox-spool", c.sandbox_spool, true));
   if (wireguard_socket) {
     wireguard::PrepareSocketDirectory();
     node.mounts.push_back(Bound(wireguard::kSocketDirectory, wireguard::kSocketDirectory, false));
@@ -1587,6 +1612,9 @@ void Controller::PublishHealth(std::string_view state) {
   try {
     wireguard::PublishDashboard(c_.root / "wireguard", ledger_->PublicDirectory(), c_.https && c_.wireguard_enabled);
   } catch (const std::exception& error) { std::cerr << "WireGuard dashboard not updated: " << error.what() << '\n'; }
+  try {
+    PublishSandbox(ledger_->PublicDirectory(), c_.sandbox_tool, c_.sandbox_policy, NowMs());
+  } catch (const std::exception& error) { std::cerr << "Sandbox report not updated: " << error.what() << '\n'; }
 }
 /** While no node serves, the page server shows the pages on the public HTTP
  * port. The keeper stops it again when a node starts. */
@@ -3358,6 +3386,10 @@ int main(int argc, char** argv) {
       std::cout << "WireGuard configuration saved. The supervisor applies it automatically.\n";
       return 0;
     }
+    if (argc >= 3 && std::string_view(argv[2]) == "sandbox") {
+      const auto settings = Configure(argv[1], true);
+      return SandboxOperator(settings.sandbox_tool, settings.sandbox_policy, argc - 3, argv + 3);
+    }
     if (argc >= 3 && std::string_view(argv[2]) == "wireguard") {
       Require(geteuid() == 0, "WireGuard administration requires root");
       const auto settings = Configure(argv[1], true);
@@ -3400,16 +3432,17 @@ int main(int argc, char** argv) {
         return wireguard::OfflineOperator(settings.root / "wireguard", argc - 3, argv + 3);
       return wireguard::Operator(argc - 3, argv + 3);
     }
-    Require(argc >= 3 &&
-                (argc <= 4 ||
-                 (argc == 5 && (std::string_view(argv[2]) == "update-commit" ||
-                                std::string_view(argv[2]) == "service" || std::string_view(argv[2]) == "env" ||
-                                std::string_view(argv[2]) == "firewall" || std::string_view(argv[2]) == "cache" ||
-                                (std::string_view(argv[2]) == "update" && std::string_view(argv[3]) == "--unsigned")))),
-            "usage: native-controller CONFIG "
-            "start|stop|update|update-commit|auto-update|cache|service|env|firewall|wireguard|recover|status|adopt|"
-            "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
-            "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]|--unsigned /absolute/FOLDER]");
+    Require(
+        argc >= 3 &&
+            (argc <= 4 ||
+             (argc == 5 && (std::string_view(argv[2]) == "update-commit" || std::string_view(argv[2]) == "service" ||
+                            std::string_view(argv[2]) == "env" || std::string_view(argv[2]) == "firewall" ||
+                            std::string_view(argv[2]) == "cache" ||
+                            (std::string_view(argv[2]) == "update" && std::string_view(argv[3]) == "--unsigned")))),
+        "usage: native-controller CONFIG "
+        "start|stop|update|update-commit|auto-update|cache|service|env|firewall|wireguard|sandbox|recover|status|adopt|"
+        "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
+        "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]|--unsigned /absolute/FOLDER]");
     const fs::path config = argv[1];
     const std::string action = argv[2];
     std::error_code unresolved;

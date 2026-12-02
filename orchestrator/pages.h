@@ -72,6 +72,7 @@ inline constexpr NodeServiceDetails kNodeServices[] = {
      "FORTIS_NATIVE_CROSS_CHAIN_CANARY"},
     {"Tokenized stocks", "Stock and instrument interfaces", "/doc", "stocks", "FORTIS_NATIVE_ROBINHOOD_CANARY"},
     {"Dash payments", "Payment resolution and proofs", "/doc", "dash-payments", "FORTIS_NATIVE_DASHPAY_CANARY"},
+    {"Sandboxes", "Isolated places for agents' applications", "/sandbox", "sandbox", "FORTIS_NATIVE_SANDBOX_CANARY"},
 };
 /** Everything the pages say, gathered by the administrator's side. */
 struct HostFacts {

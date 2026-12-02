@@ -58,7 +58,7 @@ MLDSA_SOURCES := $(addprefix $(MLDSA)/,sign.c packing.c polyvec.c poly.c ntt.c r
 MLDSA_DEFINES := -DDILITHIUM_MODE=5 -Drandombytes=fortis_mldsa_randombytes
 CRYPTO_LIBS := $(BUILD)/libfortis_sqisign.a $(BUILD)/libfortis_mldsa.a
 
-ORCHESTRATOR_SOURCES := $(addprefix orchestrator/,native_update.cpp node_keeper.cpp acme_client.cpp page_server.cpp release_ledger.cpp backup.cpp release_fetch.cpp update_plan.cpp pages.cpp first_boot.cpp console.cpp firewall.cpp maintenance_cache.cpp cache_https.cpp wireguard.cpp wireguard_leases.cpp wireguard_stats.cpp)
+ORCHESTRATOR_SOURCES := $(addprefix orchestrator/,native_update.cpp node_keeper.cpp acme_client.cpp page_server.cpp release_ledger.cpp backup.cpp release_fetch.cpp update_plan.cpp pages.cpp first_boot.cpp console.cpp firewall.cpp maintenance_cache.cpp cache_https.cpp wireguard.cpp wireguard_leases.cpp wireguard_stats.cpp sandbox_report.cpp)
 SANDBOX_SOURCES := sandbox/sandbox_spec.cpp sandbox/sandbox_manager.cpp
 LIB_SOURCES := lib/bounded_json.cpp lib/outbound_https.cpp lib/sandbox_socket.cpp
 # What the node copies (docs/fortis-did.md, section 12), and the key service.

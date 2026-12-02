@@ -9,6 +9,7 @@
 #include <optional>
 #include <set>
 #include <sys/resource.h>
+#include <tuple>
 #ifdef __linux__
 #include <linux/magic.h>
 #include <sys/syscall.h>
@@ -127,7 +128,29 @@ struct Record {
   int exit_code = -1;
   uint32_t owner_uid = 0;
   std::string request_hash;
+  /// The job's whole time limit in seconds; grows when the limit is extended. Zero in records written before it
+  /// existed.
+  uint64_t timeout = 0;
+  /// Disk reserved for the job in MiB, released when it finishes.
+  uint64_t disk = 0;
+  /// Rolling output only: bytes from the start of the stream that are no longer kept.
+  uint64_t output_dropped = 0;
+  bool rolling = false;
+  /// The job has a socket directory under the policy's endpointRoot.
+  bool endpoint = false;
+  /// Why a job ended as it did, where the state alone does not say. See docs/sandbox.md.
+  std::string reason;
 };
+
+/// The smallest memory limit under gVisor. The runtime's own share was 25 to 29 MiB in measurements.
+constexpr uint64_t kGvisorMemoryMiB = 128;
+/// A rolling output file starts with the stream position of its first byte: 20 decimal digits and a newline.
+constexpr size_t kSegmentHeader = 21;
+
+bool ReasonText(std::string_view value) {
+  return value.size() <= 32 &&
+         std::all_of(value.begin(), value.end(), [](char c) { return (c >= 'a' && c <= 'z') || c == '_'; });
+}
 
 bool Terminal(std::string_view state) {
   return state == "succeeded" || state == "failed" || state == "timed_out" || state == "cancelled" ||
@@ -144,6 +167,10 @@ std::string RecordJson(const Record& r) {
          ",\"deadlineMonotonicMs\":" + std::to_string(r.deadline_mono_ms) +
          ",\"taskLimitHits\":" + std::to_string(r.task_limit_hits) +
          ",\"metricsSampled\":" + std::string(r.metrics_sampled ? "true" : "false") +
+         ",\"timeoutSeconds\":" + std::to_string(r.timeout) + ",\"diskMiB\":" + std::to_string(r.disk) +
+         ",\"outputMode\":" + (r.rolling ? "\"rolling\"" : "\"capped\"") +
+         ",\"outputDroppedBytes\":" + std::to_string(r.output_dropped) +
+         ",\"httpEndpoint\":" + (r.endpoint ? "true" : "false") + ",\"reason\":" + Quote(r.reason) +
          ",\"exitCode\":" + std::to_string(r.exit_code) + "}";
 }
 
@@ -186,6 +213,16 @@ Record Load(const fs::path& job, const Policy& policy) {
   r.task_limit_hits = json.Unsigned(field("taskLimitHits"));
   r.deadline_mono_ms = json.Unsigned(field("deadlineMonotonicMs"));
   r.metrics_sampled = json.Is(field("metricsSampled"), codec::BoundedJsonType::kTrue);
+  // Absent in records written before these members existed.
+  if (field("timeoutSeconds") != codec::kBoundedJsonNoToken) {
+    r.timeout = json.Unsigned(field("timeoutSeconds"));
+    r.disk = json.Unsigned(field("diskMiB"));
+    r.output_dropped = json.Unsigned(field("outputDroppedBytes"));
+    r.rolling = json.String(field("outputMode")) == "rolling";
+    r.reason = json.String(field("reason"));
+    Require(ReasonText(r.reason) && r.timeout <= policy.limits.timeout_seconds, "invalid sandbox record");
+  }
+  r.endpoint = json.Is(field("httpEndpoint"), codec::BoundedJsonType::kTrue);
   const auto code = json.Get().token(field("exitCode"));
   Require(code != nullptr, "missing sandbox exit code");
   const auto literal = std::string_view(bytes).substr(code->start, code->length);
@@ -203,7 +240,7 @@ std::vector<fs::path> Jobs(const Policy& policy) {
   for (const auto& entry : fs::directory_iterator(fs::path(policy.state_root) / "jobs")) {
     Require(Identifier(entry.path().filename().string()), "unexpected sandbox state entry");
     jobs.push_back(entry.path());
-    Require(jobs.size() <= 128, "sandbox history capacity exhausted");
+    Require(jobs.size() <= kHistoryCapacity, "sandbox history capacity exhausted");
   }
   std::sort(jobs.begin(), jobs.end());
   return jobs;
@@ -279,14 +316,33 @@ void ReservedIds(const Policy& policy) {
 void Installation(const Policy& policy) {
   Require(geteuid() == 0, "sandbox host operations require root");
   ReservedIds(policy);
-  for (const auto& path :
-       {fs::path(policy.state_root), fs::path(policy.state_root) / "jobs", fs::path(policy.state_root) / "runtime"}) {
+  for (const auto& path : {fs::path(policy.state_root), fs::path(policy.state_root) / "jobs",
+                           fs::path(policy.state_root) / "runtime", fs::path(policy.state_root) / "programs"}) {
     TrustedPath(path, true);
     struct stat permissions {};
     Check(stat(path.c_str(), &permissions), "inspect private sandbox directory");
     Require((permissions.st_mode & 0777) == 0700, "sandbox state must be private");
   }
   TrustedPath(policy.image_root, true);
+  if (!policy.spool_root.empty()) {
+    // The directory itself belongs to the caller that leaves bundles in it;
+    // everything above it must be the administrator's.
+    TrustedPath(fs::path(policy.spool_root).parent_path(), true);
+    struct stat spool {};
+    Check(lstat(policy.spool_root.c_str(), &spool), "inspect sandbox spool");
+    Require(S_ISDIR(spool.st_mode) && !(spool.st_mode & 0022), "sandbox spool must be a private directory");
+  }
+  if (!policy.endpoint_root.empty()) {
+    // Root's directory, which only the authorized caller's group may enter:
+    // each job's socket directory is made inside it.
+    TrustedPath(policy.endpoint_root, true);
+    struct stat endpoints {};
+    Check(stat(policy.endpoint_root.c_str(), &endpoints), "inspect sandbox endpoint directory");
+    Require(!(endpoints.st_mode & 0007), "sandbox endpoint directory must be closed to other users");
+  }
+  if (policy.limits.work_mib)
+    Require(io::Command({"mkfs.ext4", "-V"}, 5, 4096, {}, true).exit == 0,
+            "mkfs.ext4 is required for sandbox work disks");
   Require(FileDigest(policy.runtime) == policy.runtime_sha256, "sandbox runtime hash mismatch");
   const auto version = io::Command({policy.runtime, "--version"}, 5, 4096);
   Require(version.exit == 0 &&
@@ -328,6 +384,412 @@ void Image(const fs::path& root) {
   for (const char* name : {"proc", "tmp", "dev"}) TrustedPath(root / name, true);
   Require(fs::is_empty(root / "proc") && fs::is_empty(root / "tmp") && fs::is_empty(root / "dev"),
           "sandbox mount targets must be empty");
+}
+
+/// The places in an approved image where this job's bundle and work disk are mounted.
+void MountTargets(const fs::path& root, const Spec& spec) {
+  if (!spec.bundle_sha256.empty()) {
+    TrustedPath(root / "bundle", false);
+    Require(fs::file_size(root / "bundle") == 0, "image has no empty /bundle file for a bundle");
+  }
+  if (spec.work_mib) {
+    TrustedPath(root / "work", true);
+    Require(fs::is_empty(root / "work"), "image has no empty /work directory for a work disk");
+  }
+  if (spec.http_endpoint) {
+    TrustedPath(root / "run" / "app", true);
+    Require(fs::is_empty(root / "run" / "app"), "image has no empty /run/app directory for an HTTP endpoint");
+  }
+}
+
+class Sha256 {
+ public:
+  Sha256() {
+    mbedtls_sha256_init(&context_);
+    Require(mbedtls_sha256_starts(&context_, 0) == 0, "hash initialization failed");
+  }
+  Sha256(const Sha256&) = delete;
+  Sha256& operator=(const Sha256&) = delete;
+  ~Sha256() { mbedtls_sha256_free(&context_); }
+  void Update(const unsigned char* bytes, size_t size) {
+    Require(mbedtls_sha256_update(&context_, bytes, size) == 0, "hash failed");
+  }
+  std::string Hex() {
+    std::array<unsigned char, 32> sum{};
+    Require(mbedtls_sha256_finish(&context_, sum.data()) == 0, "hash finish failed");
+    std::string out;
+    out.reserve(64);
+    for (unsigned char c : sum) {
+      out += "0123456789abcdef"[c >> 4];
+      out += "0123456789abcdef"[c & 15];
+    }
+    return out;
+  }
+
+ private:
+  mbedtls_sha256_context context_{};
+};
+
+/** Copy the job's bundle out of the spool into its private directory and
+ * compare it with the hash in the request. The spool belongs to the caller,
+ * so nothing in it is trusted: the file is opened without following links,
+ * must be a regular file within the reserved size, and only the bytes that
+ * were hashed are kept. On failure `record.reason` says which step refused.
+ */
+/** The program store: files that jobs brought, kept under their SHA-256 in
+ * `programs/`. A job's `bundle` is a hard link to the stored file, so a file
+ * in use has more than one link. Files no job uses are deleted, least
+ * recently used first, until the store fits the policy's size; with a size of
+ * zero that is as soon as their last job ends. Callers hold `programs.lock`.
+ */
+void TrimPrograms(const Policy& policy) {
+  struct Kept {
+    int64_t used = 0;
+    uint64_t bytes = 0;
+    fs::path path;
+    bool idle = false;
+  };
+  std::vector<Kept> files;
+  uint64_t total = 0;
+  for (const auto& entry : fs::directory_iterator(fs::path(policy.state_root) / "programs")) {
+    struct stat info {};
+    if (!io::Hex(entry.path().filename().string(), 64) || lstat(entry.path().c_str(), &info) != 0 ||
+        !S_ISREG(info.st_mode))
+      continue;
+    Require(files.size() < 4096, "sandbox program store entry bound exceeded");
+    files.push_back({info.st_mtime, static_cast<uint64_t>(info.st_size), entry.path(), info.st_nlink == 1});
+    total += static_cast<uint64_t>(info.st_size);
+  }
+  std::sort(files.begin(), files.end(), [](const Kept& a, const Kept& b) { return a.used < b.used; });
+  for (const auto& file : files) {
+    if (total <= policy.program_store_mib * 1024 * 1024) break;
+    if (!file.idle) continue;
+    Check(unlink(file.path.c_str()), "delete stored sandbox program");
+    total -= file.bytes;
+  }
+}
+
+void TrimProgramsLocked(const Policy& policy) noexcept {
+  try {
+    auto store = Lock(fs::path(policy.state_root) / "programs.lock");
+    TrimPrograms(policy);
+  } catch (...) { return; }
+}
+
+/// Link a stored program into the job, if the store has this hash. The file was hashed when it was stored.
+bool StoredBundle(const Policy& policy, const Spec& spec, const fs::path& job) {
+  const auto kept = fs::path(policy.state_root) / "programs" / spec.bundle_sha256;
+  auto store = Lock(fs::path(policy.state_root) / "programs.lock");
+  struct stat info {};
+  if (lstat(kept.c_str(), &info) != 0) return false;
+  Require(S_ISREG(info.st_mode) && info.st_uid == 0 && !(info.st_mode & 0222) &&
+              static_cast<uint64_t>(info.st_size) <= spec.bundle_mib * 1024 * 1024,
+          "stored sandbox program does not fit the request");
+  Check(link(kept.c_str(), (job / "bundle").c_str()), "link stored sandbox program");
+  // Its use is what keeps it: the least recently used file goes first.
+  Check(utimensat(AT_FDCWD, kept.c_str(), nullptr, AT_SYMLINK_NOFOLLOW), "mark stored sandbox program used");
+  return true;
+}
+
+void TakeBundle(const Policy& policy, const Spec& spec, const fs::path& job, uint32_t owner_uid, Record& record) {
+  record.reason = "bundle_missing";
+  if (StoredBundle(policy, spec, job)) {
+    record.reason.clear();
+    return;
+  }
+  TrustedPath(fs::path(policy.spool_root).parent_path(), true);
+  FileDescriptor spool(
+      Check(open(policy.spool_root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC), "open sandbox spool"));
+  struct stat directory {};
+  Check(fstat(spool.get(), &directory), "inspect sandbox spool");
+  Require(
+      S_ISDIR(directory.st_mode) && !(directory.st_mode & 0022) && (owner_uid == 0 || directory.st_uid == owner_uid),
+      "sandbox spool does not belong to the caller");
+  FileDescriptor source(Check(openat(spool.get(), spec.id.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC),
+                              "open sandbox bundle"));
+  struct stat info {};
+  Check(fstat(source.get(), &info), "inspect sandbox bundle");
+  const uint64_t limit = spec.bundle_mib * 1024 * 1024;
+  Require(S_ISREG(info.st_mode) && info.st_size > 0 && static_cast<uint64_t>(info.st_size) <= limit,
+          "sandbox bundle is not a regular file within its reserved size");
+  record.reason = "bundle_mismatch";
+  FileDescriptor target(
+      Check(open((job / "bundle").c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0500),
+            "create sandbox bundle"));
+  Sha256 hash;
+  std::array<unsigned char, 65536> bytes{};
+  uint64_t total = 0;
+  for (;;) {
+    const ssize_t n = read(source.get(), bytes.data(), bytes.size());
+    if (n < 0 && errno == EINTR) continue;
+    Check(n < 0 ? -1 : 0, "read sandbox bundle");
+    if (!n) break;
+    // The file may still grow under us; never keep more than was reserved.
+    Require(static_cast<uint64_t>(n) <= limit - total, "sandbox bundle grew past its reserved size");
+    hash.Update(bytes.data(), static_cast<size_t>(n));
+    WriteAll(target.get(), bytes.data(), static_cast<size_t>(n));
+    total += static_cast<uint64_t>(n);
+  }
+  Require(hash.Hex() == spec.bundle_sha256, "sandbox bundle does not match the requested hash");
+  // Readable and executable inside the sandbox, where the host's root is nobody.
+  Check(fchmod(target.get(), 0555), "sandbox bundle permissions");
+  Check(fsync(target.get()), "sync sandbox bundle");
+  (void)unlinkat(spool.get(), spec.id.c_str(), 0);
+  {
+    // Keep it under its hash for later jobs. Another job may have stored the same bytes meanwhile.
+    auto store = Lock(fs::path(policy.state_root) / "programs.lock");
+    const auto kept = fs::path(policy.state_root) / "programs" / spec.bundle_sha256;
+    if (link((job / "bundle").c_str(), kept.c_str()) != 0 && errno != EEXIST) Check(-1, "store sandbox program");
+    TrimPrograms(policy);
+  }
+  record.reason.clear();
+}
+
+/** Give the job its /work: an ext4 image of the requested size, mounted on
+ * the job's `work` directory. The mount is synchronous on purpose: with
+ * delayed writes the unwritten pages count against the job's memory limit,
+ * and a program that writes fast is killed for memory it never asked for.
+ */
+void MakeWork(const fs::path& job, const Spec& spec, uint32_t uid_base, Record& record) {
+  record.reason = "work_setup";
+  const auto image = job / "work.img";
+  {
+    FileDescriptor file(Check(open(image.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600),
+                              "create sandbox work image"));
+    Check(ftruncate(file.get(), static_cast<off_t>(spec.work_mib * 1024 * 1024)), "size sandbox work image");
+  }
+  // The file system's root belongs to the job's user (1000 in its namespace).
+  const auto owner = std::to_string(uid_base + 1000);
+  Require(io::Command({"mkfs.ext4", "-q", "-F", "-m", "0", "-O", "^has_journal", "-E",
+                       "root_owner=" + owner + ":" + owner, image.string()},
+                      60, 8192)
+                  .exit == 0,
+          "cannot format sandbox work image");
+  if (mkdir((job / "work").c_str(), 0700) < 0) Check(-1, "create sandbox work directory");
+  Require(io::Command({"mount", "-t", "ext4", "-o", "loop,sync,nosuid,nodev", image.string(), (job / "work").string()},
+                      30, 8192)
+                  .exit == 0,
+          "cannot mount sandbox work image");
+  record.reason.clear();
+}
+
+/// Unmount what is mounted on `directory`, if anything, and remove the directory. False when the mount would not go
+/// away.
+bool Unmounted(const fs::path& directory) {
+  struct stat inside {
+  }, outside{};
+  if (lstat(directory.c_str(), &inside) != 0) return true;
+  Require(S_ISDIR(inside.st_mode), "sandbox mount point is not a directory");
+  Check(lstat(directory.parent_path().c_str(), &outside), "inspect sandbox mount parent");
+  // The runtime's file server may hold the mount for a moment after it is killed.
+  for (unsigned attempt = 0; attempt < 40 && inside.st_dev != outside.st_dev; ++attempt) {
+    (void)io::Command({"umount", directory.string()}, 10, 8192);
+    Check(lstat(directory.c_str(), &inside), "inspect sandbox mount point");
+    if (inside.st_dev != outside.st_dev) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  if (inside.st_dev != outside.st_dev) return false;
+  (void)rmdir(directory.c_str());
+  return true;
+}
+
+/// Unmount and delete what MakeWork and TakeBundle left. False when the mount would not go away.
+bool ReleaseDisk(const fs::path& job) noexcept {
+  try {
+    if (!Unmounted(job / "work")) return false;
+    (void)unlink((job / "work.img").c_str());
+    (void)unlink((job / "bundle").c_str());
+    return true;
+  } catch (...) { return false; }
+}
+
+/// Remove a job's socket directory. False when its mount would not go away.
+bool ReleaseEndpoint(const Policy& policy, std::string_view id) noexcept {
+  try {
+    return policy.endpoint_root.empty() || Unmounted(fs::path(policy.endpoint_root) / std::string(id));
+  } catch (...) { return false; }
+}
+
+/** Give the job the directory in which it creates its socket,
+ * `endpointRoot/ID`, mounted at /run/app. It is a memory file system of its
+ * own, a few kilobytes and a few entries large and owned by the job's user,
+ * so that a job cannot fill the host's runtime directory through it.
+ */
+fs::path MakeEndpoint(const Policy& policy, const Spec& spec, uint32_t uid_base, Record& record) {
+  record.reason = "endpoint_setup";
+  TrustedPath(policy.endpoint_root, true);
+  const auto directory = fs::path(policy.endpoint_root) / spec.id;
+  Require(ReleaseEndpoint(policy, spec.id), "an earlier sandbox endpoint is still mounted");
+  if (mkdir(directory.c_str(), 0755) < 0) Check(-1, "create sandbox endpoint");
+  const auto owner = std::to_string(uid_base + 1000);
+  Require(io::Command({"mount", "-t", "tmpfs", "-o",
+                       "size=64k,nr_inodes=16,mode=0755,uid=" + owner + ",gid=" + owner + ",nosuid,nodev,noexec",
+                       "tmpfs", directory.string()},
+                      30, 8192)
+                  .exit == 0,
+          "cannot mount sandbox endpoint");
+  record.reason.clear();
+  return directory;
+}
+
+/// Delete a finished job's record, output and disk. The caller holds the admission lock.
+void RemoveJob(const fs::path& job) {
+  TrustedPath(job, true);
+  Require(ReleaseDisk(job), "sandbox work disk is still mounted");
+  fs::remove_all(job);
+}
+
+/** A job's output on disk. Capped: one file, `output.log`, and Write refuses
+ * what does not fit. Rolling: two files, `output.0` and `output.1`, each
+ * beginning with the stream position of its first byte; when one is full the
+ * other is replaced, so at least `limit` of the newest bytes are always kept.
+ * A file is replaced by rename, so a reader that has one open keeps reading
+ * consistent bytes.
+ */
+class OutputLog {
+ public:
+  OutputLog(const fs::path& job, bool rolling, uint64_t limit) : job_(job), rolling_(rolling), limit_(limit) {
+    if (rolling_) Rotate();
+    else
+      file_.reset(Check(open((job / "output.log").c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600),
+                        "create bounded sandbox log"));
+  }
+  /// False when a capped log is full and some of these bytes were not kept.
+  bool Write(const char* data, size_t size) {
+    while (size) {
+      if (used_ == limit_) {
+        if (!rolling_) return false;
+        Rotate();
+      }
+      const size_t take = static_cast<size_t>(std::min<uint64_t>(size, limit_ - used_));
+      WriteAll(file_.get(), data, take);
+      used_ += take;
+      total_ += take;
+      data += take;
+      size -= take;
+    }
+    return true;
+  }
+  void Sync() const { Check(fsync(file_.get()), "sync bounded sandbox log"); }
+  uint64_t total() const { return total_; }
+  uint64_t dropped() const { return dropped_; }
+
+ private:
+  void Rotate() {
+    const auto temporary = job_ / "output.next";
+    (void)unlink(temporary.c_str());
+    FileDescriptor file(Check(open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600),
+                              "create rolling sandbox log"));
+    auto header = std::to_string(total_);
+    header.insert(0, kSegmentHeader - 1 - header.size(), '0');
+    header += '\n';
+    WriteAll(file.get(), header.data(), header.size());
+    Check(rename(temporary.c_str(), (job_ / ("output." + std::to_string(next_))).c_str()),
+          "publish rolling sandbox log");
+    // The file just replaced held everything before the previous file's first byte.
+    dropped_ = previous_;
+    previous_ = total_;
+    file_.reset(file.release());
+    used_ = 0;
+    next_ ^= 1U;
+  }
+  fs::path job_;
+  bool rolling_;
+  uint64_t limit_;
+  FileDescriptor file_;
+  uint64_t used_ = 0, total_ = 0, dropped_ = 0, previous_ = 0;
+  unsigned next_ = 0;
+};
+
+struct OutputSlice {
+  uint64_t from = 0, to = 0, skipped = 0, total = 0;
+  std::string data;
+};
+
+/** Read kept output from stream position `position`, at most `limit` bytes.
+ * A position before the oldest kept byte is moved forward and the distance
+ * reported as `skipped`; one past the end is moved back to the end. A file
+ * that is being replaced at this moment is left out, so the result may be
+ * short or empty: the caller asks again from `to`.
+ */
+OutputSlice ReadOutput(const fs::path& job, uint64_t position, size_t limit) {
+  struct Segment {
+    FileDescriptor file;
+    uint64_t base = 0, size = 0;
+    off_t offset = 0;
+  };
+  std::vector<Segment> segments;
+  segments.reserve(2);
+  const auto add = [&](const char* name, bool header) {
+    Segment segment;
+    segment.file.reset(open((job / name).c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    struct stat info {};
+    if (segment.file.get() < 0 || fstat(segment.file.get(), &info) != 0 || !S_ISREG(info.st_mode)) return;
+    if (header) {
+      std::array<char, kSegmentHeader> text{};
+      if (pread(segment.file.get(), text.data(), text.size(), 0) != static_cast<ssize_t>(text.size()) ||
+          text.back() != '\n' || static_cast<size_t>(info.st_size) < text.size())
+        return;
+      const auto parsed = std::from_chars(text.data(), text.data() + text.size() - 1, segment.base);
+      if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() - 1) return;
+      segment.offset = static_cast<off_t>(text.size());
+    }
+    segment.size = static_cast<uint64_t>(info.st_size - segment.offset);
+    segments.push_back(std::move(segment));
+  };
+  add("output.log", false);
+  if (segments.empty()) {
+    add("output.0", true);
+    add("output.1", true);
+  }
+  OutputSlice slice;
+  slice.from = slice.to = position;
+  if (segments.empty()) return slice;
+  std::sort(segments.begin(), segments.end(), [](const Segment& a, const Segment& b) { return a.base < b.base; });
+  slice.total = segments.back().base + segments.back().size;
+  position = std::min(position, slice.total);
+  if (position < segments.front().base) {
+    slice.skipped = segments.front().base - position;
+    position = segments.front().base;
+  }
+  slice.from = slice.to = position;
+  for (const auto& segment : segments) {
+    if (position < segment.base || position >= segment.base + segment.size) continue;
+    slice.data.resize(static_cast<size_t>(std::min<uint64_t>(limit, segment.base + segment.size - position)));
+    size_t have = 0;
+    while (have < slice.data.size()) {
+      const ssize_t n = pread(segment.file.get(), slice.data.data() + have, slice.data.size() - have,
+                              segment.offset + static_cast<off_t>(position - segment.base + have));
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) break;
+      have += static_cast<size_t>(n);
+    }
+    slice.data.resize(have);
+    slice.to = position + have;
+    break;
+  }
+  return slice;
+}
+
+/// Why a job was cancelled: who wrote the cancel file, or which signal reached the manager.
+std::string CancelReason(const fs::path& job, uint32_t owner_uid) {
+  std::string text;
+  try {
+    if (fs::exists(job / "cancel")) text = io::Read(job / "cancel", 64);
+  } catch (const std::exception&) { text.clear(); }
+  if (text == "shutdown\n") return "host_shutdown";
+  // A broker that stops signals the managers it started before it writes the file.
+  if (text == "broker-shutdown\n" || (text.empty() && owner_uid != 0)) return "broker_shutdown";
+  return "requested";
+}
+
+/// The total time limit an Extend left for the manager, or zero.
+uint64_t RequestedTimeout(const fs::path& job, const Policy& policy) {
+  try {
+    if (!fs::exists(job / "deadline")) return 0;
+    const auto text = io::Read(job / "deadline", 32);
+    if (text.empty() || text.back() != '\n') return 0;
+    return io::Integer(std::string_view(text).substr(0, text.size() - 1), policy.limits.timeout_seconds);
+  } catch (const std::exception&) { return 0; }
 }
 
 std::vector<std::string> RuntimeArgs(const Policy& policy) {
@@ -482,9 +944,10 @@ void WatchdogReady(const Policy& policy);
 int Run(const Policy& policy, const Spec& spec, uint32_t owner_uid = 0) {
   Validate(spec, policy.limits);
   if (policy.isolation == "gvisor")
-    Require(spec.memory_mib >= 256, "gVisor minimum reservation is 256 MiB including runtime");
+    Require(spec.memory_mib >= kGvisorMemoryMiB, "gVisor minimum reservation is 128 MiB including runtime");
   const auto image = fs::path(policy.image_root) / spec.image / "rootfs";
   Image(image);
+  MountTargets(image, spec);
   Record record;
   record.owner_uid = owner_uid;
   record.request_hash = Digest(SpecIdentity(spec));
@@ -492,6 +955,10 @@ int Run(const Policy& policy, const Spec& spec, uint32_t owner_uid = 0) {
   record.image = spec.image;
   record.cpu = spec.cpu_millicores;
   record.memory = spec.memory_mib;
+  record.timeout = spec.timeout_seconds;
+  record.disk = DiskReservation(spec);
+  record.rolling = spec.output_mode == OutputMode::kRolling;
+  record.endpoint = spec.http_endpoint;
   record.created = io::NowMs();
   record.deadline_mono_ms =
       static_cast<uint64_t>(
@@ -502,19 +969,37 @@ int Run(const Policy& policy, const Spec& spec, uint32_t owner_uid = 0) {
   {
     auto admission = Lock(fs::path(policy.state_root) / "admission.lock");
     WatchdogReady(policy);
-    uint64_t memory = 0, cpu = 0;
+    uint64_t memory = 0, cpu = 0, disk = 0;
     std::set<uint64_t> slots;
-    const auto jobs = Jobs(policy);
-    Require(jobs.size() < 128 && !fs::exists(job), "sandbox ID or history capacity unavailable");
+    // Finished jobs, oldest first: (finished, created, directory).
+    std::vector<std::tuple<uint64_t, uint64_t, fs::path>> finished;
+    auto jobs = Jobs(policy);
+    finished.reserve(jobs.size());
     for (const auto& existing : jobs) {
       const auto r = Load(existing, policy);
-      if (Terminal(r.state)) continue;
+      if (Terminal(r.state)) {
+        finished.emplace_back(r.finished, r.created, existing);
+        continue;
+      }
       memory += r.memory;
       cpu += r.cpu;
+      disk += r.disk;
       slots.insert(r.slot);
     }
+    // Keep the newest finished jobs and delete the rest, so that history
+    // never fills up. The request's own ID is never deleted to make room for itself.
+    std::sort(finished.begin(), finished.end());
+    size_t kept = finished.size();
+    for (const auto& [ended, created, path] : finished) {
+      if (kept <= policy.retain_jobs) break;
+      if (path == job) continue;
+      RemoveJob(path);
+      --kept;
+    }
+    Require(slots.size() + kept < kHistoryCapacity && !fs::exists(job), "sandbox ID or history capacity unavailable");
     Require(slots.size() < policy.limits.jobs && memory + record.memory <= policy.limits.memory_mib &&
-                cpu + record.cpu <= policy.limits.cpu_millicores,
+                cpu + record.cpu <= policy.limits.cpu_millicores &&
+                (policy.limits.disk_mib == 0 || disk + record.disk <= policy.limits.disk_mib),
             "sandbox admission capacity exhausted");
     while (slots.contains(record.slot)) ++record.slot;
     Require(record.slot < policy.limits.jobs, "no reserved sandbox identity");
@@ -533,18 +1018,25 @@ int Run(const Policy& policy, const Spec& spec, uint32_t owner_uid = 0) {
     SetControl(group / "pids.max", std::to_string(spec.processes));
     SetControl(group / "cgroup.subtree_control", "+cpu +memory +pids");
     if (mkdir((group / "launcher").c_str(), 0700) < 0) Check(-1, "create runtime resource group");
+    // A failure in either step is recorded with its reason by the handler below.
+    if (!spec.bundle_sha256.empty()) TakeBundle(policy, spec, job, owner_uid, record);
+    if (spec.work_mib) MakeWork(job, spec, uid_base, record);
+    const auto endpoint = spec.http_endpoint ? MakeEndpoint(policy, spec, uid_base, record).string() : std::string();
     io::AtomicFile(job / "config.json",
-                   OciConfig(spec, image.string(), policy.cgroup_parent + '/' + spec.id + "/payload", uid_base));
+                   OciConfig(spec, image.string(), policy.cgroup_parent + '/' + spec.id + "/payload", uid_base,
+                             spec.bundle_sha256.empty() ? "" : (job / "bundle").string(),
+                             spec.work_mib ? (job / "work").string() : "", endpoint));
     int descriptors[2]{};
     Check(pipe(descriptors), "sandbox output pipe");
     FileDescriptor input(descriptors[0]), output(descriptors[1]);
     Check(fcntl(input.get(), F_SETFD, FD_CLOEXEC), "sandbox pipe close-on-exec");
     Check(fcntl(output.get(), F_SETFD, FD_CLOEXEC), "sandbox pipe close-on-exec");
     Check(fcntl(input.get(), F_SETFL, O_NONBLOCK), "sandbox pipe nonblocking");
-    FileDescriptor log(
-        Check(open((job / "output.log").c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600),
-              "create bounded sandbox log"));
+    OutputLog log(job, record.rolling, spec.output_bytes);
     auto command = RuntimeArgs(policy);
+    // Only a job with an endpoint may create a socket that the host can see,
+    // and only in the one directory mounted for it. It can open none of the host's.
+    if (spec.http_endpoint && policy.isolation == "gvisor") command.emplace_back("--host-uds=create");
     command.insert(command.end(), {"run", "--bundle", job.string(), spec.id});
     const auto started = io::SteadyClock::now();
     Child child(command, output.get(), Cgroup(policy, spec.id) / "launcher");
@@ -552,42 +1044,83 @@ int Run(const Policy& policy, const Spec& spec, uint32_t owner_uid = 0) {
     record.state = "running";
     Store(job, record);
     std::cout << RecordJson(record) << '\n' << std::flush;
-    auto saved = started;
-    const auto drain = [&]() {
-      bool exhausted = true;
+    auto saved = started, refilled = started, consulted = started;
+    uint64_t timeout = spec.timeout_seconds;
+    // Bytes the job may still write now. It starts with one second's worth
+    // and never holds more, so a quiet job cannot save up a large burst.
+    uint64_t allowance = spec.output_rate;
+    bool throttled = false;
+    const auto drain = [&](bool limited) {
       std::array<char, 8192> buffer{};
+      limited = limited && spec.output_rate != 0;
+      throttled = false;
       for (size_t burst = 0; burst < 8; ++burst) {
-        const ssize_t n = read(input.get(), buffer.data(), buffer.size());
-        if (n < 0 && errno == EINTR) continue;
-        if ((n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) || n == 0) {
-          exhausted = false;
-          break;
+        size_t want = buffer.size();
+        if (limited) {
+          want = static_cast<size_t>(std::min<uint64_t>(want, allowance));
+          // Not reading is the limit: the pipe fills and the job's write blocks.
+          if (!want) {
+            throttled = true;
+            return false;
+          }
         }
+        const ssize_t n = read(input.get(), buffer.data(), want);
+        if (n < 0 && errno == EINTR) continue;
+        if ((n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) || n == 0) return false;
         Check(n < 0 ? -1 : 0, "read sandbox output");
-        const size_t take =
-            std::min(static_cast<size_t>(n), static_cast<size_t>(spec.output_bytes - record.output_bytes));
-        WriteAll(log.get(), buffer.data(), take);
-        record.output_bytes += take;
-        if (static_cast<size_t>(n) > take) {
+        if (limited) allowance -= static_cast<uint64_t>(n);
+        const bool kept = log.Write(buffer.data(), static_cast<size_t>(n));
+        record.output_bytes = log.total();
+        record.output_dropped = log.dropped();
+        if (!kept) {
           record.state = "output_limit";
           return false;
         }
       }
-      return exhausted;
+      return true;
+    };
+    // Take over a longer time limit that an Extend left for this job.
+    const auto extend = [&] {
+      consulted = io::SteadyClock::now();
+      const auto requested = RequestedTimeout(job, policy);
+      if (requested <= timeout) return;
+      record.deadline_mono_ms += (requested - timeout) * 1000;
+      record.timeout = timeout = requested;
+      Store(job, record);
     };
     bool done = false;
     while (!done) {
-      (void)drain();
+      const auto now = io::SteadyClock::now();
+      if (spec.output_rate) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - refilled).count();
+        const uint64_t earned = spec.output_rate * static_cast<uint64_t>(elapsed) / 1000;
+        if (earned) {
+          allowance = std::min(spec.output_rate, allowance + earned);
+          refilled = now;
+        }
+      }
+      (void)drain(true);
       Sample(policy, record);
       if (record.state == "output_limit") break;
       if (cancelled || fs::exists(job / "cancel")) {
         record.state = "cancelled";
+        record.reason = CancelReason(job, owner_uid);
         break;
       }
-      if (fs::exists(job / "expired") ||
-          io::SteadyClock::now() - started >= std::chrono::seconds(spec.timeout_seconds)) {
+      if (now - consulted >= std::chrono::milliseconds(100)) extend();
+      if (fs::exists(job / "expired")) {
         record.state = "timed_out";
+        record.reason = "watchdog";
         break;
+      }
+      if (now - started >= std::chrono::seconds(timeout)) {
+        // Look once more before giving up: an extension may be a moment old.
+        extend();
+        if (now - started >= std::chrono::seconds(timeout)) {
+          record.state = "timed_out";
+          record.reason = "deadline";
+          break;
+        }
       }
       if (child.Poll(record.exit_code)) {
         record.state = record.exit_code == 0 ? "succeeded" : "failed";
@@ -598,21 +1131,30 @@ int Run(const Policy& policy, const Spec& spec, uint32_t owner_uid = 0) {
         saved = io::SteadyClock::now();
       }
       if (!done) {
+        // While throttled the pipe is always readable; waiting on it would spin.
         pollfd fd{input.get(), POLLIN, 0};
-        (void)poll(&fd, 1, 20);
+        (void)poll(&fd, throttled ? 0 : 1, 20);
       }
     }
-    const bool cleaned = Cleanup(policy, record);
-    while (record.state != "output_limit" && drain()) {}
+    bool cleaned = Cleanup(policy, record);
+    while (record.state != "output_limit" && drain(false)) {}
     Sample(policy, record);
     if (record.task_limit_hits) record.state = "task_limit";
     if (record.oom_kills) record.state = "oom_killed";
+    if (record.task_limit_hits || record.oom_kills) record.reason.clear();
+    log.Sync();
+    cleaned = ReleaseDisk(job) && cleaned;
+    cleaned = ReleaseEndpoint(policy, spec.id) && cleaned;
+    TrimProgramsLocked(policy);
     if (!cleaned) record.state = "cleanup_failed";
-    Check(fsync(log.get()), "sync bounded sandbox log");
     record.finished = io::NowMs();
     Store(job, record);
   } catch (...) {
-    record.state = Cleanup(policy, record) ? "failed" : "cleanup_failed";
+    bool cleaned = Cleanup(policy, record);
+    cleaned = ReleaseDisk(job) && cleaned;
+    cleaned = ReleaseEndpoint(policy, spec.id) && cleaned;
+    TrimProgramsLocked(policy);
+    record.state = cleaned ? "failed" : "cleanup_failed";
     record.finished = io::NowMs();
     Store(job, record);
     throw;
@@ -629,9 +1171,13 @@ void Recover(const Policy& policy, std::optional<std::string_view> selected = st
     if (Terminal(record.state)) continue;
     auto owner = Lock(job / "owner.lock", false);
     if (owner.get() < 0) continue;
-    const bool cleaned = Cleanup(policy, record);
+    bool cleaned = Cleanup(policy, record);
+    cleaned = ReleaseDisk(job) && cleaned;
+    cleaned = ReleaseEndpoint(policy, record.id) && cleaned;
+    TrimProgramsLocked(policy);
     Sample(policy, record);
     record.state = cleaned ? "interrupted" : "cleanup_failed";
+    record.reason = "manager_lost";
     record.finished = io::NowMs();
     Store(job, record);
   }
@@ -677,7 +1223,11 @@ void Supervise(const Policy& policy) {
       auto admission = Lock(fs::path(policy.state_root) / "admission.lock");
       for (const auto& job : Jobs(policy)) {
         const auto record = Load(job, policy);
-        if (!Terminal(record.state) && record.deadline_mono_ms <= MonotonicMs()) {
+        // An extension the manager has not stored yet still counts.
+        const auto requested = RequestedTimeout(job, policy);
+        const auto deadline = record.deadline_mono_ms +
+                              (record.timeout && requested > record.timeout ? (requested - record.timeout) * 1000 : 0);
+        if (!Terminal(record.state) && deadline <= MonotonicMs()) {
           io::AtomicFile(job / "expired", "expired\n");
           if (fs::exists(Cgroup(policy, record.id))) SetControl(Cgroup(policy, record.id) / "cgroup.kill", "1");
         }
@@ -800,6 +1350,56 @@ class BrokerWorkers {
   size_t limit_;
 };
 
+/// The operator's limits, as the broker's Features reply and the summary publish them.
+std::string LimitsJson(const Policy& policy) {
+  const auto& l = policy.limits;
+  return "{\"maxJobs\":" + std::to_string(l.jobs) + ",\"cpuBudgetMillicores\":" + std::to_string(l.cpu_millicores) +
+         ",\"memoryBudgetMiB\":" + std::to_string(l.memory_mib) + ",\"maxProcesses\":" + std::to_string(l.processes) +
+         ",\"maxTimeoutSeconds\":" + std::to_string(l.timeout_seconds) +
+         ",\"maxScratchMiB\":" + std::to_string(l.scratch_mib) +
+         ",\"maxOutputBytes\":" + std::to_string(l.output_bytes) + ",\"maxBundleMiB\":" + std::to_string(l.bundle_mib) +
+         ",\"maxWorkMiB\":" + std::to_string(l.work_mib) + ",\"diskBudgetMiB\":" + std::to_string(l.disk_mib) +
+         ",\"retainJobs\":" + std::to_string(policy.retain_jobs) +
+         ",\"minMemoryMiB\":" + std::to_string(policy.isolation == "gvisor" ? kGvisorMemoryMiB : 64) + "}";
+}
+
+/** What unfinished jobs reserve now. `records`, when given, receives every
+ * job's record; `states`, the number of kept jobs in each state.
+ */
+std::string UsageJson(const Policy& policy, std::string* records = nullptr,
+                      std::map<std::string, uint64_t>* states = nullptr) {
+  uint64_t jobs = 0, cpu = 0, memory = 0, disk = 0, finished = 0;
+  for (const auto& job : Jobs(policy)) {
+    const auto record = Load(job, policy);
+    if (records) *records += (records->empty() ? "" : ",") + RecordJson(record);
+    if (states) ++(*states)[record.state];
+    if (Terminal(record.state)) {
+      ++finished;
+      continue;
+    }
+    ++jobs;
+    cpu += record.cpu;
+    memory += record.memory;
+    disk += record.disk;
+  }
+  return "{\"jobs\":" + std::to_string(jobs) + ",\"cpuMillicores\":" + std::to_string(cpu) +
+         ",\"memoryMiB\":" + std::to_string(memory) + ",\"diskMiB\":" + std::to_string(disk) +
+         ",\"finishedJobs\":" + std::to_string(finished) + "}";
+}
+
+/// The names of the approved images, so that a caller knows which runtimes a host offers.
+std::string ImagesJson(const Policy& policy) {
+  std::vector<std::string> names;
+  for (const auto& entry : fs::directory_iterator(policy.image_root)) {
+    const auto name = entry.path().filename().string();
+    if (names.size() < 64 && Identifier(name) && fs::is_directory(entry.path() / "rootfs")) names.push_back(name);
+  }
+  std::sort(names.begin(), names.end());
+  std::string out = "[";
+  for (const auto& name : names) out += (out.size() > 1 ? "," : "") + Quote(name);
+  return out + ']';
+}
+
 BrokerReply ExistingStart(const Policy& policy, const Spec& spec, uint32_t uid) {
   const auto record = Load(fs::path(policy.state_root) / "jobs" / spec.id, policy);
   if (record.owner_uid != uid) return BrokerError(wire::ReplyCode::Denied);
@@ -810,15 +1410,72 @@ BrokerReply ExistingStart(const Policy& policy, const Spec& spec, uint32_t uid) 
 BrokerReply DispatchBroker(const Policy& policy, wire::Operation operation, std::string_view body, uint32_t uid,
                            BrokerWorkers& workers, int listener, int peer, int broker_lock) {
   const auto jobs = fs::path(policy.state_root) / "jobs";
+  if (operation == wire::Operation::Features) {
+    if (body != "features") return BrokerError(wire::ReplyCode::BadRequest);
+    auto admission = Lock(fs::path(policy.state_root) / "admission.lock");
+    return {wire::ReplyCode::Ok,
+            "{\"protocol\":1,\"operations\":[1,2,3,4,5,6,7],\"requestVersions\":[1,2],\"outputChunkBytes\":" +
+                std::to_string(wire::kOutputChunk) + ",\"isolation\":" + Quote(policy.isolation) +
+                ",\"bundles\":" + (policy.spool_root.empty() ? "false" : "true") +
+                ",\"endpoints\":" + (policy.endpoint_root.empty() ? "false" : "true") +
+                ",\"architecture\":" + Quote(io::kArchitecture) + ",\"images\":" + ImagesJson(policy) +
+                ",\"limits\":" + LimitsJson(policy) + ",\"used\":" + UsageJson(policy) + "}"};
+  }
   if (operation != wire::Operation::Start) {
-    if (!Identifier(body)) return BrokerError(wire::ReplyCode::BadRequest);
-    const auto job = jobs / std::string(body);
+    // Output and Extend carry one number after the job ID.
+    const bool numbered = operation == wire::Operation::Output || operation == wire::Operation::Extend;
+    const auto space = body.find(' ');
+    if ((space != std::string_view::npos) != numbered) return BrokerError(wire::ReplyCode::BadRequest);
+    const auto id = body.substr(0, space);
+    uint64_t number = 0;
+    if (numbered) {
+      const auto text = body.substr(space + 1);
+      const auto parsed = std::from_chars(text.data(), text.data() + text.size(), number);
+      if (text.empty() || text.front() < '0' || text.front() > '9' || parsed.ec != std::errc{} ||
+          parsed.ptr != text.data() + text.size())
+        return BrokerError(wire::ReplyCode::BadRequest);
+    }
+    if (!Identifier(id)) return BrokerError(wire::ReplyCode::BadRequest);
+    const auto job = jobs / std::string(id);
     if (!fs::exists(job)) return BrokerError(wire::ReplyCode::NotFound);
     auto record = Load(job, policy);
     if (record.owner_uid != uid) return BrokerError(wire::ReplyCode::NotFound);
+    if (operation == wire::Operation::Output) {
+      // The record is read first: once it says the job has ended, the output read after it is complete.
+      const auto slice = ReadOutput(job, number, wire::kOutputChunk);
+      return {wire::ReplyCode::Ok, "{\"from\":" + std::to_string(slice.from) + ",\"to\":" + std::to_string(slice.to) +
+                                       ",\"skipped\":" + std::to_string(slice.skipped) +
+                                       ",\"total\":" + std::to_string(slice.total) +
+                                       ",\"state\":" + Quote(record.state) + "}\n" + slice.data};
+    }
+    if (operation == wire::Operation::Extend) {
+      // The number is the whole limit since the job started, so a repeated request changes nothing.
+      if (number > policy.limits.timeout_seconds) return BrokerError(wire::ReplyCode::BadRequest);
+      if (Terminal(record.state) || record.state == "cleanup_failed" || !record.timeout || number < record.timeout)
+        return BrokerError(wire::ReplyCode::Conflict);
+      if (number > record.timeout) {
+        io::AtomicFile(job / "deadline", std::to_string(number) + '\n');
+        // The manager stores the new limit within a moment; report it once it has.
+        for (unsigned attempt = 0; attempt < 50 && record.timeout != number && !Terminal(record.state); ++attempt) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(20));
+          record = Load(job, policy);
+        }
+        if (record.timeout != number) return BrokerError(wire::ReplyCode::Unavailable);
+      }
+      return {wire::ReplyCode::Ok, RecordJson(record)};
+    }
+    if (operation == wire::Operation::Remove) {
+      if (!Terminal(record.state)) return BrokerError(wire::ReplyCode::Conflict);
+      auto admission = Lock(fs::path(policy.state_root) / "admission.lock");
+      // The manager holds this lock until it has exited.
+      auto owner = Lock(job / "owner.lock", false);
+      if (owner.get() < 0) return BrokerError(wire::ReplyCode::Unavailable);
+      RemoveJob(job);
+      return {wire::ReplyCode::Ok, "{\"removed\":true}"};
+    }
     if (operation == wire::Operation::Stop && !Terminal(record.state)) {
       io::AtomicFile(job / "cancel", "local-control\n");
-      Recover(policy, body);
+      Recover(policy, id);
       record = Load(job, policy);
     }
     return {wire::ReplyCode::Ok, RecordJson(record)};
@@ -889,6 +1546,7 @@ void Broker(const Policy& policy, const fs::path& path, uint32_t uid) {
     const auto deadline = io::SteadyClock::now() + std::chrono::seconds(2);
     BrokerReply reply = BrokerError(wire::ReplyCode::Unavailable);
     bool dispatching = false;
+    size_t reply_limit = wire::kReplyLimit;
     try {
       if (channel::PeerUid(peer.get()) != uid) reply = BrokerError(wire::ReplyCode::Denied);
       else {
@@ -902,6 +1560,7 @@ void Broker(const Policy& policy, const fs::path& path, uint32_t uid) {
           channel::Receive(peer.get(), body.data(), body.size(), deadline);
           channel::EndOfMessage(peer.get(), deadline);
           dispatching = true;
+          reply_limit = wire::ReplyLimit(static_cast<wire::Operation>(code));
           reply = DispatchBroker(policy, static_cast<wire::Operation>(code), body, uid, workers, listener.get(),
                                  peer.get(), exclusive.get());
         }
@@ -911,7 +1570,7 @@ void Broker(const Policy& policy, const fs::path& path, uint32_t uid) {
     }
     try {
       const auto write_end = io::SteadyClock::now() + std::chrono::seconds(1);
-      Require(!reply.body.empty() && reply.body.size() <= wire::kReplyLimit, "invalid broker reply size");
+      Require(!reply.body.empty() && reply.body.size() <= reply_limit, "invalid broker reply size");
       const auto header =
           wire::Encode(true, static_cast<uint8_t>(reply.code), static_cast<uint32_t>(reply.body.size()));
       channel::Transmit(peer.get(), header.data(), header.size(), write_end);
@@ -946,12 +1605,12 @@ void StandardStreams() {
 int Main(int argc, char** argv) {
   StandardStreams();
   Require(argc >= 3,
-          "usage: fortis-sandbox validate SPEC | plan POLICY SPEC | POLICY init|doctor|run|status|list|stop|recover "
-          "[SPEC|ID]");
+          "usage: fortis-sandbox validate SPEC | plan POLICY SPEC | "
+          "POLICY init|doctor|summary|report|run|status|list|stop|output|remove|recover [SPEC|ID [POSITION]]");
   if (std::string_view(argv[1]) == "validate") {
     Require(argc == 3, "validate requires one specification");
     const auto spec = ParseSpec(io::Read(argv[2], 16384));
-    std::cout << "{\"valid\":true,\"schemaVersion\":1,\"id\":" << Quote(spec.id) << "}\n";
+    std::cout << "{\"valid\":true,\"schemaVersion\":" << spec.schema << ",\"id\":" << Quote(spec.id) << "}\n";
     return 0;
   }
   if (std::string_view(argv[1]) == "plan") {
@@ -982,11 +1641,46 @@ int Main(int argc, char** argv) {
   umask(0077);
   (void)signal(SIGPIPE, SIG_IGN);
   const std::string_view operation(argv[2]);
+  if (operation == "summary" || operation == "report") {
+    // What `fortis sandbox` (summary) and the host's public page (report)
+    // show. They are asked for often, so they do not hash the runtime as
+    // `doctor` does; `ready` is whether the supervisor's heartbeat is fresh,
+    // which is what a start requires. The report names no job: it holds
+    // limits, reservations and how many jobs are in each state.
+    Require(argc == 3, "summary and report take no job argument");
+    Require(geteuid() == 0, "sandbox host operations require root");
+    TrustedPath(fs::path(policy.state_root) / "jobs", true);
+    bool ready = true;
+    try {
+      WatchdogReady(policy);
+    } catch (const std::exception&) { ready = false; }
+    auto admission = Lock(fs::path(policy.state_root) / "admission.lock");
+    std::string records;
+    std::map<std::string, uint64_t> states;
+    const auto used = UsageJson(policy, &records, &states);
+    std::cout << "{\"schemaVersion\":1,\"ready\":" << (ready ? "true" : "false")
+              << ",\"isolation\":" << Quote(policy.isolation)
+              << ",\"bundles\":" << (policy.spool_root.empty() ? "false" : "true")
+              << ",\"limits\":" << LimitsJson(policy) << ",\"used\":" << used;
+    if (operation == "summary") std::cout << ",\"jobs\":[" << records << ']';
+    else {
+      std::cout << ",\"states\":{";
+      bool first = true;
+      for (const auto& [state, count] : states) {
+        std::cout << (first ? "" : ",") << Quote(state) << ':' << count;
+        first = false;
+      }
+      std::cout << '}';
+    }
+    std::cout << "}\n";
+    return 0;
+  }
   if (operation == "init") {
     Require(argc == 3, "init takes no job argument");
     MakeDirectory(policy.state_root, 0700);
     MakeDirectory(fs::path(policy.state_root) / "jobs", 0700);
     MakeDirectory(fs::path(policy.state_root) / "runtime", 0700);
+    MakeDirectory(fs::path(policy.state_root) / "programs", 0700);
     const auto parent = Cgroup(policy);
     TrustedPath(parent.parent_path(), true);
     if (mkdir(parent.c_str(), 0755) < 0 && errno != EEXIST) Check(-1, "create delegated cgroup");
@@ -1024,6 +1718,27 @@ int Main(int argc, char** argv) {
       std::cout << RecordJson(Load(job, policy));
     }
     std::cout << "]\n";
+  } else if (operation == "output") {
+    // Kept output from a stream position (default 0) to the end, raw, on standard output.
+    Require((argc == 4 || argc == 5) && Identifier(argv[3]), "valid sandbox ID required");
+    const auto job = fs::path(policy.state_root) / "jobs" / argv[3];
+    (void)Load(job, policy);
+    uint64_t position = argc == 5 ? io::Integer(argv[4]) : 0;
+    for (;;) {
+      const auto slice = ReadOutput(job, position, wire::kOutputChunk);
+      if (slice.data.empty()) break;
+      WriteAll(STDOUT_FILENO, slice.data.data(), slice.data.size());
+      position = slice.to;
+    }
+  } else if (operation == "remove") {
+    Require(argc == 4 && Identifier(argv[3]), "valid sandbox ID required");
+    const auto job = fs::path(policy.state_root) / "jobs" / argv[3];
+    auto admission = Lock(fs::path(policy.state_root) / "admission.lock");
+    Require(Terminal(Load(job, policy).state), "only a finished sandbox job can be removed");
+    auto owner = Lock(job / "owner.lock", false);
+    Require(owner.get() >= 0, "the job's manager is still running");
+    RemoveJob(job);
+    std::cout << "{\"removed\":true}\n";
   } else if (operation == "status" || operation == "stop") {
     Require(argc == 4 && Identifier(argv[3]), "valid sandbox ID required");
     const auto job = fs::path(policy.state_root) / "jobs" / argv[3];

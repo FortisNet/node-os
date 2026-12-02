@@ -12,6 +12,27 @@ their own history in the node repository.
 
 ### Added
 
+- The sandbox runs an agent's own application
+  ([docs/sandbox.md](docs/sandbox.md)). A request (`schemaVersion` 2) can
+  name one program file by its SHA-256; the node leaves the file in a spool
+  directory and the job finds it read-only at `/bundle`. A job can have a
+  disk of a fixed size at `/work`. Output can be `rolling`, which keeps the
+  newest bytes of a program that never stops, and can be limited to a rate
+  that slows the program down instead of stopping it. The broker gained
+  four operations: read output from a position, extend a running job's time
+  limit, remove a finished job, and report its features and limits. A
+  job's record says why it ended (`reason`). Version 1 requests and older
+  nodes work as before.
+- A sandbox job can answer HTTP requests without having a network
+  (`httpEndpoint`): it listens on a Unix socket in a directory that only the
+  node can enter. Program files are kept under their hash
+  (`programStoreMiB`), so an application is started again without another
+  upload. The broker's `features` lists the approved images and the
+  processor architecture.
+- `fortis sandbox` inspects and manages jobs, and the host's page
+  `/sandbox` shows limits and totals. **The sandbox is not in the images
+  yet.**
+
 - Manage persistent node environment overrides with `fortis env` or the
   console. A running node restarts to apply a change and restores its
   previous settings if the new settings fail startup.
@@ -65,6 +86,10 @@ their own history in the node repository.
   every Alpine update stopped the image build until the lock was refreshed
   by hand. [docs/next-steps.md](docs/next-steps.md) describes what replaces
   it.
+- The smallest memory limit of a sandbox job under gVisor is 128 MiB, down
+  from 256 MiB.
+- The sandbox deletes the oldest finished jobs beyond `retainJobs` (64).
+  Before, a host refused every job after its 128th.
 
 - On a host that updates itself, the health check "Releases" no longer
   reports the host as waiting when the store has not answered: an
