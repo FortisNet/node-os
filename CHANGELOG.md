@@ -12,8 +12,9 @@ their own history in the node repository.
 
 ### Added
 
-- A [baseline kernel build and QEMU trial](docs/kernel.md) for the x86_64 VM
-  disk, with the Alpine configuration recorded for future driver reviews.
+- The x86_64 release disk boots [Linux built from pinned source](docs/kernel.md).
+  CI compares two offline kernel builds and boots the release disk under
+  BIOS and UEFI with VirtIO block, VirtIO SCSI and NVMe.
 - A [source manifest](docs/sources.md) and verified archive cache for the
   FortisNet kernel build. Image builds still use the Alpine kernel.
 - The sandbox runs an agent's own application

@@ -62,7 +62,7 @@ mounted=yes
 guest=$tmp/guest
 grep -qx 'image=fortis-node-os' "$guest/etc/fortis-image"
 if grep -q '^kernel_version=' "$guest/etc/fortis-image"; then
-  echo "Use an original Node OS disk for this trial" >&2
+  echo "Use a Node OS disk without a FortisNet kernel already installed" >&2
   exit 2
 fi
 [ ! -e "$guest/lib/modules/$version" ] || { echo "Kernel already installed: $version" >&2; exit 1; }
@@ -94,6 +94,7 @@ e2fsck -fn "$tmp/root.img" >/dev/null
 dd if="$tmp/root.img" of="$tmp/disk.raw" bs=512 seek="${root% *}" conv=notrunc status=none
 qemu-img convert -f raw -O qcow2 -c "$tmp/disk.raw" "$stage"
 qemu-img check "$stage"
+chmod 644 "$stage"
 # Publish without replacing any disk that appeared while this one was built.
 ln -- "$stage" "$output"
 printf '%s\n' "$output"

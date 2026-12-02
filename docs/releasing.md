@@ -58,10 +58,10 @@ urgent fixes, documentation, release pins and changes to CI.
 
 **Node OS CI** is the single required check for the Build workflow. It
 collects the results of **Plan**, **Verify**, both **Orchestrator** jobs,
-**Images**, and both **Test container image** jobs. The summary reports
-which stages succeeded, failed, were cancelled or were skipped. The
-check requires a signed node image pin and both image tests, so a skipped
-job cannot stand in for a test. CodeQL is reported separately under
+**Images**, both **Test container image** jobs and all six **Boot x86_64
+release disk** jobs. **Images** also depends on two matching offline kernel
+builds. The check requires a signed node image pin and successful image
+tests. CodeQL is reported separately under
 **Security → Code scanning**.
 
 A pull request into `develop` is checked less: **Node OS CI** requires
@@ -92,7 +92,11 @@ If **Verify** fails, start with the failed stage in its report. If
 `image/node-release.conf` and repin to an existing signed release.
 If a **Test container image** job fails, read the container's startup
 logs and check node readiness, the test certificate authority and
-HTTPS before rerunning it.
+HTTPS before rerunning it. For **Build the x86_64 kernel twice**, compare
+the checksums in the run log and look for a change from `olddefconfig`.
+For a failed **Boot x86_64 release disk** job, download the
+`boot-FIRMWARE-BUS` artifact for the serial, SSH and guest health logs.
+The same six disk jobs must pass before CI publishes images.
 
 ## What is published
 
@@ -184,9 +188,11 @@ cosign verify ghcr.io/fortisnet/node-os:edge \
 
 **What is inside.** `fortis-node-os-ARCH-COMMIT.spdx.json` lists every Alpine
 package in the images of that processor family, with its version and
-license. The orchestrator, the node and Mbed TLS are static programs that a
-package scanner does not see; `/etc/fortis-image` names their versions and
-hashes.
+license. The image metadata identifies the FortisNet programs and their
+hashes. The x86_64 disk's metadata also records the default kernel release,
+source SHA-256 and configuration SHA-256. The container SBOM covers the
+container's packages. Use the disk metadata when checking the source-built
+kernel.
 
 ## Known vulnerabilities
 
@@ -201,6 +207,12 @@ build and publish new images: a build installs Alpine's current packages,
 so the fix is in them. Findings are listed under **Security**, **Code scanning**, together
 with those of [CodeQL](../.github/workflows/codeql.yml) and the
 [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/FortisNet/node-os).
+
+For the source-built kernel, follow the upstream stable release and CVE
+announcements in the [source manifest](../image/sources.json). Updating
+Alpine packages alone leaves the default kernel at its source pin. A kernel
+fix requires updating that pin, qualifying the rebuilt disk and shipping a
+new image. The manifest's kernel owner is currently unassigned.
 
 Every image also says what it is, inside: `/etc/fortis-image` holds the
 commit, the orchestrator's version and hash, the node release and its hash,

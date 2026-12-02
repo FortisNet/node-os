@@ -15,4 +15,11 @@ and copyright notices apply to those parts:
   runtime libraries: third_party/native-runtime/.
 - The sandbox manager packages gVisor: sandbox/third_party/gvisor-runtime/.
 - The images are built from Alpine Linux and its packages, each under its
-  own license; image/README.md lists them.
+  own license. image/README.md lists them.
+- The default kernel on the x86_64 disk is Linux (GPL-2.0-only, with the
+  Linux-syscall-note for qualifying UAPI headers). Its upstream source
+  archive is pinned in image/sources.json and can be downloaded with
+  tools/fetch_sources.py linux. The configuration and build scripts are in
+  image/kernel/ at the Node OS commit recorded in the disk. See
+  https://github.com/FortisNet/node-os for those files and docs/kernel.md
+  for the build instructions.

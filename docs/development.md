@@ -286,13 +286,16 @@ validation and archive handling without downloading an archive.
 ```
 
 `NODE_RELEASE` is a signed release of the FortisNet node holding `x86_64/`
-and `aarch64/`. The build installs Alpine's newest packages over the base image, except the
-kernel and the bootloader, whose replacement needs scripts the build does not
-run. Package versions are not pinned in this repository, so two builds of one
-commit can differ when Alpine has published an update in between. The exact
-versions in an image are in its SBOM. [next-steps.md](next-steps.md) explains
-the choice and what replaces it. See [image/README.md](../image/README.md) for the arguments
-and [images.md](images.md) for what comes out.
+and `aarch64/`. The build assembles Alpine userspace, keeps the base
+bootloader and recovery kernel, and installs the source-built default kernel
+into the x86_64 disk. CI supplies kernel artifacts from two matching offline
+builds. A local build compiles the kernel when no artifacts are supplied.
+
+Alpine package versions can vary with repository updates. The container
+SBOMs record installed package versions. The disk records the default
+kernel's release, source and configuration hashes in `/etc/fortis-image`.
+[Image build arguments](../image/README.md#the-node-host-image) ·
+[Kernel build](kernel.md) · [Image formats](images.md)
 
 ### Seeing the pages while you change them
 

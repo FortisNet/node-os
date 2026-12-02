@@ -55,6 +55,9 @@ C library the node is already built for, and gets security updates through
 its package manager.
 
 There is no Docker, no compiler, no Python, no `curl` and no `git` in it.
+The x86_64 release disk boots the [source-built Linux kernel](../docs/kernel.md).
+The `linux-virt` package supplies the recovery entry and the kernel for the
+separate boot-check image.
 
 ### Not tied to one cloud
 
@@ -76,7 +79,9 @@ it is first tested on. Three rules keep it that way:
   and VHD for the clouds that want each.
 
 A cloud counts as supported once the boot check image has booted on it and
-its report has been read. So far: an emulator only; DigitalOcean is pending.
+its report has been read. So far the coverage is in QEMU. DigitalOcean
+qualification is pending. The [provider matrix](../CLOUD_PROVIDERS_REQUIREMENTS.md)
+records the hardware and provisioning profiles to test.
 
 ### Packages
 
@@ -274,7 +279,10 @@ installation.
 | `RELEASE_PUBLIC_KEY` | The public half of the key that signed it. The host trusts releases signed by this key and no other, for its whole life |
 | `ORCHESTRATOR_RELEASE` | A release of this repository, `dist/VERSION`, from `make release VERSION=...`. It holds `x86_64/` and `aarch64/` |
 
-The build refuses a node release that the given key did not sign.
+The build refuses a node release that the given key did not sign. It builds
+the kernel from the pinned source by default. CI can supply the verified
+build directory with `FORTIS_KERNEL_ARTIFACTS`. The assembler checks the
+source pin, config hash and artifact checksums before packaging the disk.
 
 `NODE_RELEASE` likewise holds `x86_64/` and `aarch64/`, from
 `make native-release VERSION=...`, each signed. The build refuses a
@@ -355,8 +363,8 @@ network interface, so they are the same everywhere.
 A cloud boots a disk; Docker runs a folder of files on the server's own
 kernel. No single file serves both, so the build writes the same root
 filesystem out twice. The container image is the disk's files without `/boot`
-and the kernel modules, which a container cannot use. Both carry the same
-`/etc/fortis-image`, so both name the same commit.
+and the kernel modules. Both name the build commit in `/etc/fortis-image`.
+The x86_64 disk also records the default kernel's version and hashes.
 
 ```sh
 docker load -i fortis-node-os-x86_64-COMMIT.docker.tar.gz    # the aarch64 file on an ARM server

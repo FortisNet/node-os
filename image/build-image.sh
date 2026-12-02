@@ -26,7 +26,11 @@
 # from Alpine's ARM disk image. The orchestrator finds out at start whether
 # it runs in a container or on a machine.
 #
-# The packages are Alpine's newest at the time of the build: their versions
+# The x86 disk boots our pinned Linux build. The Alpine entry remains on the
+# disk for recovery. FORTIS_KERNEL_ARTIFACTS can supply kernel build outputs
+# produced by CI. The build verifies their checksums and source and config pins.
+#
+# The userspace packages are Alpine's newest at the time of the build: their versions
 # are not pinned in this repository. What an image holds is recorded with it,
 # in its SBOM. docs/next-steps.md says why, and what replaces this.
 #
@@ -36,8 +40,9 @@
 set -eu
 
 image_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+root_dir=$(CDPATH='' cd -- "$image_dir/.." && pwd)
 if [ "$#" -ne 3 ]; then
-  sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -eu$/p' "$0" | sed '$d; s/^# \{0,1\}//'
   exit 2
 fi
 node_release=$(CDPATH='' cd -- "$1" && pwd)
@@ -87,6 +92,35 @@ command -v docker >/dev/null || { echo 'Docker is required.' >&2; exit 1; }
 docker info >/dev/null 2>&1 || { echo 'Docker daemon is unavailable.' >&2; exit 1; }
 mkdir -p "$output_dir"
 output_dir=$(CDPATH='' cd -- "$output_dir" && pwd)
+
+kernel_work=$(mktemp -d "$output_dir/.release-kernel.XXXXXXXX")
+trap 'rm -rf -- "$kernel_work"' EXIT
+trap 'exit 1' HUP INT TERM
+if [ -n "${FORTIS_KERNEL_ARTIFACTS:-}" ]; then
+  kernel_artifacts=$(CDPATH='' cd -- "$FORTIS_KERNEL_ARTIFACTS" && pwd)
+else
+  toolchain=$(docker build -q - < "$image_dir/kernel/Dockerfile")
+  kernel_artifacts=$kernel_work/artifacts
+  "$image_dir/kernel/build-kernel.sh" "$toolchain" "$kernel_artifacts"
+fi
+kernel_pin=$(cd "$root_dir" && PYTHONDONTWRITEBYTECODE=1 python3 -c '
+from pathlib import Path
+from tools.fetch_sources import load_sources
+pin = load_sources(Path("image/sources.json"))["linux"]
+print(pin["version"], pin["sha256"])
+')
+kernel_version=${kernel_pin% *}
+kernel_release=$(cat "$kernel_artifacts/kernel.release")
+case "$kernel_release" in
+  "$kernel_version"|"$kernel_version"-*) ;;
+  *) echo "Kernel release $kernel_release does not match the Linux pin $kernel_version" >&2; exit 1 ;;
+esac
+if [ "$(field source_sha256 "$kernel_artifacts/kernel.provenance")" != "${kernel_pin#* }" ] ||
+   [ "$(field config_sha256 "$kernel_artifacts/kernel.provenance")" != "$(digest "$image_dir/kernel/config.x86_64")" ]; then
+  echo "Kernel artifacts do not match the pinned source and configuration" >&2
+  exit 1
+fi
+kernel_disk_tools=$(docker build -q - < "$image_dir/kernel/Dockerfile.disk")
 
 # build_one ARCHITECTURE DISK: one root filesystem, saved as a container
 # image and, when DISK is yes, as a disk image too.
@@ -147,8 +181,8 @@ docker run --rm --privileged \
     # working on the mounted files; no script from any package is run.
     root="apk --root /mnt/root --no-scripts --no-cache"
     # Security fixes Alpine has published since the base image was made.
-    # The kernel and the bootloader stay as the base has them: replacing
-    # them needs their install scripts, and nothing from the image is run.
+    # Keep the Alpine bootloader and recovery kernel at the base versions.
+    # The source-built default is installed separately, without package scripts.
     held=$(sed -n "s/^P://p" /mnt/root/lib/apk/db/installed | grep -E "^(linux-|limine-|mkinitfs$)" | tr "\n" " ")
     $root upgrade --ignore $held >/dev/null
     # Node OS owns the interface. Block the automatic Alpine ifupdown hook.
@@ -213,7 +247,14 @@ docker run --rm --privileged \
     qemu-img info "/out/$OUTPUT_NAME.tmp" | sed -n "1,4p"
   '
 if [ "$2" = yes ]; then
-  mv "$output_dir/$output_name.tmp" "$output_dir/$output_name"
+  docker run --rm --privileged --network none \
+    -v "$image_dir/kernel/install-kernel.sh:/install-kernel.sh:ro" \
+    -v "$output_dir/$output_name.tmp:/original.qcow2:ro" \
+    -v "$kernel_artifacts:/kernel:ro" -v "$kernel_work:/out" \
+    "$kernel_disk_tools" /install-kernel.sh /original.qcow2 /kernel /out/release.qcow2
+  # Only expose the final release name and checksum after installing the kernel.
+  mv "$kernel_work/release.qcow2" "$output_dir/$output_name"
+  rm -f -- "$output_dir/$output_name.tmp"
   (cd "$output_dir" && printf '%s  %s\n' "$(digest "$output_name")" "$output_name" > "$output_name.sha256")
   echo "Disk image: $output_dir/$output_name"
 fi

@@ -41,10 +41,10 @@ The node itself, the program wallets and applications talk to, is developed
 in [FortisNet/node](https://github.com/FortisNet/node). This repository is
 everything around it.
 
-Inside each: stock [Alpine Linux](https://alpinelinux.org) with the packages
-a node host does not need taken out, the **orchestrator** (one small C++
-program), one signed **node release**, and the public key future releases
-must be signed with. The disk image firewall opens ports 22, 80 and 443 by
+Each image includes [Alpine Linux](https://alpinelinux.org) userspace, the
+**orchestrator**, one signed **node release**, and the public key used to
+verify later node releases. The x86_64 disk boots [Linux built from pinned
+source](docs/kernel.md). Its firewall opens ports 22, 80 and 443 by
 default. The optional [WireGuard pilot](docs/wireguard.md) opens one
 configured UDP port. [image/README.md](image/README.md) lists every
 package and file, with the reason it is there.
