@@ -47,6 +47,7 @@ case "$needed" in
   *) printf 'Unexpected BusyBox runtime libraries: %s\n' "$needed" >&2; exit 1 ;;
 esac
 
+/output/busybox --list-path > /output/busybox.paths
 /output/busybox sh -ec 'test -r /etc/alpine-release'
 applets=$(/output/busybox --list)
 for applet in ash mdev syslogd udhcpc wget; do
@@ -67,4 +68,4 @@ grep -Fq 'Unencoded control character found in the URL' /tmp/wget-check
   printf 'patch_sha256=%s\n' "$(sha256sum /recipe/CVE-2025-60876.patch | cut -d ' ' -f 1)"
 } > /output/busybox.provenance
 cd /output
-sha256sum busybox bbsuid ssl_client busybox.provenance > SHA256SUMS
+sha256sum busybox bbsuid ssl_client busybox.provenance busybox.paths > SHA256SUMS

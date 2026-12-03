@@ -1,5 +1,6 @@
 #!/bin/sh
-# Run in the target architecture with APK tools v3 and networking disabled.
+# Run with APK tools v3 and networking disabled. Older build outputs without
+# an applet list require the target architecture.
 set -eu
 umask 022
 export APK_CONFIG=/dev/null LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1796039728
@@ -20,12 +21,24 @@ if [ "$#" -eq 4 ]; then
 else
   sign_key=
 fi
-arch=$(apk --print-arch)
-case "$arch" in x86_64|aarch64) ;; *) fail "Unsupported APK architecture: $arch" ;; esac
+elf_machine() { od -An -tu1 -j 18 -N 2 "$1" | awk '{print $1,$2}'; }
+machine=$(elf_machine "$artifacts/busybox")
+case "$machine" in
+  '62 0') arch=x86_64 ;;
+  '183 0') arch=aarch64 ;;
+  *) fail "Unsupported BusyBox ELF machine: $machine" ;;
+esac
+for executable in bbsuid ssl_client; do
+  [ "$(elf_machine "$artifacts/$executable")" = "$machine" ] ||
+    fail "Unexpected architecture for $executable."
+done
 (
   cd "$artifacts"
-  [ "$(awk '{print $2}' SHA256SUMS)" = "$(printf '%s\n' busybox bbsuid ssl_client busybox.provenance)" ] ||
-    fail "Unexpected BusyBox checksum manifest."
+  expected=$(printf '%s\n' busybox bbsuid ssl_client busybox.provenance)
+  if [ -f busybox.paths ]; then
+    expected=$(printf '%s\n' "$expected" busybox.paths)
+  fi
+  [ "$(awk '{print $2}' SHA256SUMS)" = "$expected" ] || fail "Unexpected BusyBox checksum manifest."
   sha256sum -c SHA256SUMS >&2
 )
 commit=$(sed -n 's/^aports_commit=//p' "$artifacts/busybox.provenance")
@@ -71,7 +84,13 @@ for hook in if-down.d if-post-down.d if-post-up.d if-pre-down.d if-pre-up.d; do
   mkdir -p "$root/etc/network/$hook"
 done
 mkdir -p "$root/etc/busybox-paths.d"
-"$root/bin/busybox" --list-path > "$root/etc/busybox-paths.d/busybox"
+paths=$root/etc/busybox-paths.d/busybox
+if [ -f "$artifacts/busybox.paths" ]; then
+  install -m 644 "$artifacts/busybox.paths" "$paths"
+else
+  [ "$arch" = "$(apk --print-arch)" ] || fail "A checked BusyBox applet list is required for cross-packaging."
+  "$root/bin/busybox" --list-path > "$paths"
+fi
 [ -s "$root/etc/busybox-paths.d/busybox" ] || fail "BusyBox did not produce an applet path list."
 package busybox --info "depends:$libc" --info "provides:cmd:busybox=$version"
 

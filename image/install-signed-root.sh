@@ -7,7 +7,9 @@ export APK_CONFIG=/dev/null
 
 fail() { echo "$*" >&2; exit 1; }
 
-[ "$#" -eq 5 ] || fail "Usage: $0 SNAPSHOT APK_PUBLIC_KEY ARCHITECTURE LOCK_TSV EMPTY_ROOT"
+[ "$#" -eq 5 ] || [ "$#" -eq 6 ] ||
+  fail "Usage: $0 SNAPSHOT APK_PUBLIC_KEY ARCHITECTURE LOCK_TSV EMPTY_ROOT [VENDOR_APK_KEYS]"
+vendor_keys=${6:-}
 case "$3" in
   x86_64|aarch64) architecture=$3 ;;
   *) fail "Unsupported APK architecture: $3" ;;
@@ -48,14 +50,27 @@ stage() {
     fail "APK signature verification failed: $1"
   ln -s "$snapshot/$1" "$repo/$1"
 }
+# Only the Fortis key may authenticate the repository index. Vendor trust
+# applies to packages referenced by that already authenticated index.
 stage Packages.adb
+if [ -n "$vendor_keys" ]; then
+  [ -d "$vendor_keys" ] || fail "The vendor APK key directory is missing."
+  for key in "$vendor_keys/"*.pub; do
+    [ -f "$key" ] || fail "No vendor APK public keys found."
+    name=$(basename -- "$key")
+    [ "$name" != fortis-apk.pub ] || fail "Vendor key conflicts with the Fortis key filename."
+    cp -- "$key" "$work/keys/$name"
+  done
+fi
 set --
 while IFS= read -r package; do
   stage "$(printf '%s' "$package" | tr '=' '-').apk"
   set -- "$@" "$package"
 done < "$work/world"
 
-printf 'v3 %s\n' "$work/repo" > "$work/repositories"
+# Resolve noarch packages alongside this architecture's index so the
+# per-architecture snapshot is self-contained.
+printf 'ndx %s\n' "$repo/Packages.adb" > "$work/repositories"
 # Starting from an empty root excludes system repositories, trusted keys,
 # caches and already-installed dependencies. The lock names the whole closure.
 apk --root "$root" --arch "$architecture" --keys-dir "$work/keys" \

@@ -248,5 +248,26 @@ includes the package lock rows and a list of BusyBox applet paths for root
 assembly. Root assembly must create those applet links after installing the
 full package set and preserve paths already owned by another package.
 
-Release image assembly has yet to adopt this installer. That requires the
-source-built APKs, their dependency locks, and a published signed snapshot.
+[The userspace packager](../tools/package_userspace.py) reads the verified
+source artifacts for musl, crun, Netfilter, WireGuard, e2fsprogs, OpenSSH,
+and Limine. It checks source provenance against `image/sources.json`,
+selects runtime files, and derives shared-library requirements and provides
+from ELF metadata. The source-built runtime packages use an APK revision of
+`r100`. The existing OpenRC integration and other inherited runtime files
+are pinned separately.
+
+The [architecture locks](../image/package-locks) list the exact packages
+installed in each candidate. The vendor locks record the original package
+URLs and SHA-256 digests. `python3 -m tools.fetch_apk_inputs ARCH OUTPUT`
+fetches those bytes for preparation. `python3 -m tools.build_apk_snapshot`
+checks the vendor signatures and signs the rebuilt packages and repository
+index in the offline signing environment. The [signing runner](../tools/sign-apk-snapshot.sh) verifies the prepared bundle, checks that the
+maintainer's key matches the pinned public key, and runs a package-only
+offline installation for each architecture before exposing the snapshot.
+
+[Candidate assembly](../image/assemble-snapshot-candidate.sh) installs the
+snapshot without network access and uses a verified Node OS image seed to
+supply the existing first-boot configuration. The x86_64 disk uses the
+packaged kernel and Limine firmware. The aarch64 container lock omits those
+boot packages. The release workflow still needs to switch to the published
+signed snapshot.

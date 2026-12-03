@@ -10,16 +10,17 @@ REPO = Path(__file__).resolve().parents[1]
 APK_IMAGE = "alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35"
 
 FIXTURE = r"""
-mkdir /trusted /targets /payload /payload/usr /payload/usr/share /payload/usr/share/fortis
+mkdir /trusted /vendor /vendor-root /targets /payload /payload/usr /payload/usr/share /payload/usr/share/fortis
 mkdir -p /dep/usr/share/fortis
 printf 'dependency payload\n' > /dep/usr/share/fortis/dependency
 cp /keys/fixture.pub /trusted/fixture.pub
+cp /keys/wrong.pub /vendor/wrong.pub
 
 make_package() {
   name=$1
   shift
   apk mkpkg --sign-key /keys/fixture.pem --info "name:$name" --info version:1-r0 \
-    --info "arch:$arch" --output "$packages/$name-1-r0.apk" "$@"
+    --output "$packages/$name-1-r0.apk" "$@"
 }
 
 must_fail() {
@@ -27,7 +28,9 @@ must_fail() {
   expected=$2
   shift 2
   mkdir "/targets/$case_name"
-  if /installer "$@" "/targets/$case_name" > /tmp/failed.log 2>&1; then
+  repository=$1 public_key=$2 target_arch=$3 packages_lock=$4
+  shift 4
+  if /installer "$repository" "$public_key" "$target_arch" "$packages_lock"       "/targets/$case_name" "$@" > /tmp/failed.log 2>&1; then
     echo "$case_name unexpectedly succeeded" >&2
     exit 1
   fi
@@ -36,10 +39,10 @@ must_fail() {
 
 for arch in x86_64 aarch64; do
   packages=/snapshot/$arch
-  mkdir -p "$packages" "/root/$arch"
+  mkdir -p "$packages" "/root/$arch" "/vendor-index/$arch"
   printf 'test payload\n' > /payload/usr/share/fortis/fixture
-  make_package fixture --files /payload --info depends:dependency
-  make_package dependency --files /dep
+  make_package fixture --info "arch:$arch" --files /payload --info depends:dependency
+  make_package dependency --info arch:noarch --files /dep
   apk --keys-dir /trusted mkndx --sign-key /keys/fixture.pem \
     -o "$packages/Packages.adb" "$packages/"*.apk
   printf 'fixture\t1-r0\ndependency\t1-r0\n' > /lock.tsv
@@ -62,7 +65,7 @@ for arch in x86_64 aarch64; do
 
   cp "$packages/fixture-1-r0.apk" /original.apk
   printf 'replacement payload\n' > /payload/usr/share/fortis/fixture
-  make_package fixture --files /payload --info depends:dependency
+  make_package fixture --info "arch:$arch" --files /payload --info depends:dependency
   must_fail "$arch-signed-substitution" 'ADB integrity error' \
     /snapshot /keys/fixture.pub "$arch" /lock.tsv
   mv /original.apk "$packages/fixture-1-r0.apk"
@@ -73,6 +76,20 @@ for arch in x86_64 aarch64; do
   printf 'broken\n' > "$packages/Packages.adb"
   must_fail "$arch-invalid-index" 'APK signature verification failed: Packages.adb' \
     /snapshot /keys/fixture.pub "$arch" /lock.tsv
+
+  vendor_repo=/vendor-index/$arch
+  apk mkpkg --sign-key /keys/wrong.pem --info name:vendor --info version:1-r0 \
+    --info arch:noarch --files /dep --output "$vendor_repo/vendor-1-r0.apk"
+  apk --keys-dir /vendor mkndx --sign-key /keys/fixture.pem \
+    -o "$vendor_repo/Packages.adb" "$vendor_repo/vendor-1-r0.apk"
+  printf 'vendor\t1-r0\n' >/vendor.tsv
+  mkdir "/vendor-root/$arch"
+  /installer /vendor-index /keys/fixture.pub "$arch" /vendor.tsv "/vendor-root/$arch" /vendor
+  grep -qx 'dependency payload' "/vendor-root/$arch/usr/share/fortis/dependency"
+  apk --keys-dir /vendor mkndx --sign-key /keys/wrong.pem \
+    -o "$vendor_repo/Packages.adb" "$vendor_repo/vendor-1-r0.apk"
+  must_fail "$arch-vendor-index" 'APK signature verification failed: Packages.adb' \
+    /vendor-index /keys/fixture.pub "$arch" /vendor.tsv /vendor
 done
 
 mkdir -p /artifact /unsigned-first /unsigned-second /kernel-snapshot/x86_64 /kernel-root
