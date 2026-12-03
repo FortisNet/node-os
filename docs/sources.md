@@ -194,7 +194,7 @@ over the DER public key is `d9d25f2a8c2bb1a92f606172a8b5e8053568a36c15f685f6f91e
 The existing Fortis node release key continues to authenticate node release
 manifests.
 
-Use `https://blockchain.fortisnet.io/node-os/snapshots/<YYYY-MM-DD>.<revision>/` as the
+Use `https://packages.fortisnet.io/node-os/snapshots/<YYYY-MM-DD>.<revision>/` as the
 repository base URL. Take the publication date in UTC using the
 [RFC 3339 full-date format](https://www.rfc-editor.org/rfc/rfc3339.html#section-5.6).
 Start the revision at `1` each day and increment it for each additional
