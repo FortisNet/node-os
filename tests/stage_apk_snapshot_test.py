@@ -57,6 +57,7 @@ class SnapshotStageTest(unittest.TestCase):
             lock.write_text("fixture\t1-r0\n")
             with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
                 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.minimum_version = ssl.TLSVersion.TLSv1_2
                 context.load_cert_chain(cert, key)
                 server.socket = context.wrap_socket(server.socket, server_side=True)
                 worker = Thread(target=server.serve_forever, daemon=True)
