@@ -161,6 +161,7 @@ tool-tests: all $(BUILD)/key_client_tool
 	FORTIS_NATIVE_CONTROLLER=$(abspath $(BUILD)/native-controller) python3 tests/native_update_test.py
 	python3 tests/verify_test.py
 	python3 tests/sources_test.py
+	python3 tests/release_artifacts_test.py
 	python3 tests/stage_apk_snapshot_test.py
 	python3 tests/kernel_baseline_test.py
 	python3 tests/kernel_config_test.py
