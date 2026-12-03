@@ -310,7 +310,7 @@ Steps (the same for both, but for an exposed key do 1 right away):
    and the pin tool writes a new `node-release.conf`.
 5. New images are built and published with the new key.
 6. **Existing hosts must be rebuilt from the new images.** Move their data
-   across: on the old host `fortis backup`, copy the folder over, then
+   across: on the old host use `fortis node_backup` and copy the folder over, then
    `fortis restore FOLDER` on the new one ([backup.md](backup.md)). The DID
    and machine keys live in `/var/lib/fortis/keys`. See
    [fortis-did.md](fortis-did.md) for moving an identity to another

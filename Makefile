@@ -170,6 +170,8 @@ tool-tests: all $(BUILD)/key_client_tool
 	python3 sandbox/tests/sandbox_cli_test.py $(BUILD)/fortis-sandbox
 	python3 sandbox/tests/sandbox_service_test.py
 	python3 sandbox/tests/gvisor_package_test.py
+	python3 tests/backup_plan_test.py
+	shellcheck tools/run-backup-plan.sh
 	shellcheck image/build-source.sh image/check-source.sh image/install-signed-root.sh image/apply-snapshot-root.sh image/assemble-snapshot-candidate.sh image/busybox/compile.sh image/busybox/package-busybox.sh image/crun/compile.sh image/e2fsprogs/compile.sh image/limine/compile.sh image/musl/compile.sh image/nftables/compile.sh image/openssh/compile.sh image/wireguard-tools/compile.sh image/kernel/build-kernel.sh image/kernel/compile-x86.sh image/kernel/install-kernel.sh image/kernel/package-kernel.sh image/test-boot.sh tools/fetch-mbedtls.sh tools/pin-node-release.sh image/build-bootcheck-image.sh image/build-dev-image.sh image/build-image.sh image/fetch-node-release.sh image/test-container.sh image/files/fortis image/files/container-start.sh image/bootcheck/fortis-bootcheck.sh image/files/manage-native-node.sh image/files/run-native-service.sh image/files/fortis-native.openrc image/files/fortis-grow-root.openrc build-release.sh sign-release.sh tools/sign-apk-snapshot.sh sandbox/test-linux-sandboxes.sh
 test: unit-tests tool-tests
 

@@ -44,7 +44,8 @@ fortis env get NAME         Print one effective value, including a secret if req
 fortis env set NAME         Read one value from stdin, save it, and restart a running node
 fortis env unset NAME       Remove the override and restart a running node
 fortis retry FOLDER        Install a release folder that was refused before
-fortis backup              Back up the node's database; prints the folder it wrote
+fortis node_backup         Stop the node briefly for a full database-directory backup
+fortis data_backup         Checkpoint the running node's database without stopping it
 fortis restore FOLDER      Put a backup back, checking it first
 fortis stop                Stop the node; it stays stopped until started
 fortis start               Start the node

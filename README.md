@@ -293,7 +293,8 @@ Use the provisioned SSH account as `VM_USER` in the login example below.
 | Switch a node service off | `doas fortis service off ai` | `docker exec fortis-node fortis service off ai` |
 | Control automatic signed updates | `doas fortis auto-update status\|on\|off` | `docker exec fortis-node fortis auto-update status\|on\|off` |
 | Control the HTTPS maintenance cache | `doas fortis cache status\|on\|off` | `docker exec fortis-node fortis cache status\|on\|off` |
-| Back up the database | `doas fortis backup` | `docker exec fortis-node fortis backup` |
+| Back up the running database | `doas fortis data_backup` | `docker exec fortis-node fortis data_backup` |
+| Stop the node for a full database backup | `doas fortis node_backup` | `docker exec fortis-node fortis node_backup` |
 | See everything at once, with the commands a key away | `doas fortis` | `docker exec -it fortis-node fortis` |
 
 ### How HTTPS requests and caching work
@@ -388,7 +389,8 @@ On a VM, run `doas fortis COMMAND` after logging in. For a container, run
 | `fortis env set NAME` | Read a value from stdin, persist it, and restart a running node |
 | `fortis env unset NAME` | Remove an override and apply the first-boot value if one exists |
 | `fortis retry FOLDER` | Install a release folder that was refused before |
-| `fortis backup` | Back up the node's database, and print the folder it wrote ([docs/backup.md](docs/backup.md)) |
+| `fortis data_backup` | Checkpoint the database while the node is serving ([backup guide](docs/backup.md)) |
+| `fortis node_backup` | Stop the node for a full database-directory backup and restart it |
 | `fortis restore FOLDER` | Put a backup back, checking it first; the database it replaces is kept |
 | `fortis stop` | Stop the node; it stays stopped until it is started |
 | `fortis start` | Start the node |

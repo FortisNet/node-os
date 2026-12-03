@@ -1,5 +1,7 @@
 #include "backup.h"
 
+#include <sys/socket.h>
+
 namespace fortis::host::updates {
 namespace {
 constexpr size_t kManifestLimit = 64 * 1024 * 1024;
@@ -68,7 +70,98 @@ std::vector<std::string_view> Fields(std::string_view line) {
   }
   return fields;
 }
+
+size_t Receive(int socket, void* output, size_t capacity, SteadyClock::time_point deadline) {
+  for (;;) {
+    Require(!interrupted && SteadyClock::now() < deadline, "online backup timed out or was interrupted");
+    const ssize_t count = recv(socket, output, capacity, 0);
+    if (count < 0 && errno == EINTR) continue;
+    Require(count > 0, "online checkpoint unavailable or incomplete; check that the running node supports data_backup");
+    return static_cast<size_t>(count);
+  }
+}
+
+std::string CheckpointLine(int socket, SteadyClock::time_point deadline) {
+  std::string line;
+  while (line.size() < 96) {
+    char next = 0;
+    (void)Receive(socket, &next, 1, deadline);
+    if (next == '\n') return line;
+    line.push_back(next);
+  }
+  throw std::runtime_error("invalid online checkpoint header");
+}
+
+void ReceiveLog(int socket, const fs::path& path, uint64_t remaining, SteadyClock::time_point deadline) {
+  FileDescriptor output(
+      Check(::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600), "create checkpoint log"));
+  std::array<char, 64 * 1024> buffer;
+  while (remaining) {
+    const auto count = Receive(socket, buffer.data(), std::min<uint64_t>(remaining, buffer.size()), deadline);
+    WriteAll(output.get(), buffer.data(), count);
+    remaining -= count;
+  }
+  Check(fsync(output.get()), "sync checkpoint log");
+}
 }  // namespace
+
+sockaddr_un DataBackupAddress(const fs::path& root) {
+  const auto path = (root / "data.sock").string();
+  sockaddr_un address{};
+  Require(path.size() < sizeof(address.sun_path), "data backup socket path too long");
+  address.sun_family = AF_UNIX;
+  std::copy(path.begin(), path.end(), address.sun_path);
+  return address;
+}
+
+void ReceiveDataCheckpoint(const fs::path& root, const fs::path& data, const fs::path& destination) {
+  const auto address = DataBackupAddress(root);
+  FileDescriptor socket(Check(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0), "open online backup socket"));
+  const timeval timeout{5, 0};
+  Check(setsockopt(socket.get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)), "checkpoint receive timeout");
+  Check(setsockopt(socket.get(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)), "checkpoint connect timeout");
+  Require(connect(socket.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0,
+          "online checkpoint socket unavailable; check that the node is running under the updated keeper");
+  const auto deadline = SteadyClock::now() + std::chrono::minutes(30);
+  const auto header = CheckpointLine(socket.get(), deadline);
+  constexpr std::string_view protocol = "FORTIS-DATA/1 ";
+  Require(header != "FORTIS-DATA/1 busy", "the node could not capture a durable database checkpoint");
+  Require(header.starts_with(protocol), "unknown online checkpoint protocol");
+  const auto lengths = std::string_view(header).substr(protocol.size());
+  const auto separator = lengths.find(' ');
+  Require(separator != std::string_view::npos, "checkpoint store sizes are missing");
+  const auto primary_bytes = Integer(lengths.substr(0, separator));
+  const auto price_length = lengths.substr(separator + 1);
+  const bool active_prices = price_length != "-";
+  const auto source_prices = data / "prices-v1";
+  const auto target_prices = destination / "prices-v1";
+  const bool dormant_prices = !active_prices && fs::is_directory(source_prices);
+  FileDescriptor dormant_lock;
+  uint64_t price_bytes = active_prices ? Integer(price_length) : 0;
+  if (dormant_prices) {
+    Require(fs::canonical(source_prices) == source_prices, "invalid dormant price store path");
+    dormant_lock.reset(Check(::open((source_prices / "fortis.kv.lock").c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC),
+                             "open dormant price store lock"));
+    Require(flock(dormant_lock.get(), LOCK_EX | LOCK_NB) == 0, "another price store writer is active");
+    price_bytes = TreeBytes(source_prices);
+  }
+  const auto available = AvailableBytes(destination);
+  constexpr uint64_t reserve = 64ULL * 1024 * 1024;
+  Require(
+      available > reserve && primary_bytes <= available - reserve && price_bytes <= available - reserve - primary_bytes,
+      "insufficient space for checkpoint and database reserve");
+  ReceiveLog(socket.get(), destination / "fortis.kv", primary_bytes, deadline);
+  if (active_prices) {
+    Directory(target_prices, 0700);
+    ReceiveLog(socket.get(), target_prices / "fortis.kv", price_bytes, deadline);
+    SyncDirectory(target_prices);
+  }
+  Require(CheckpointLine(socket.get(), deadline) == "OK", "online checkpoint did not complete");
+  if (dormant_prices) {
+    Directory(target_prices, 0700);
+    CopyTree(source_prices, target_prices, deadline);
+  }
+}
 
 BackupSummary WriteBackupManifest(const fs::path& directory, std::string_view release,
                                   std::string_view release_sha256) {

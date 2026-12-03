@@ -245,9 +245,9 @@ bool OperatorEnvName(std::string_view name) {
   for (const auto prefix : {"FORTIS_NATIVE_", "FORTIS_HTTPS_", "FORTIS_ACME_", "FORTIS_KEYS_", "FORTIS_SANDBOX_",
                             "FORTIS_FIREWALL_", "LD_"})
     if (name.starts_with(prefix)) return false;
-  return name != "FORTIS_ACTIVATION_FD" && name != "FORTIS_KV_DIR" && name != "FORTIS_KV_LOCK_MODE" &&
-         name != "FORTIS_RELEASE_STATUS_DIR" && name != "FORTIS_LISTEN_FDS" && name != "FORTIS_HEALTH_PORT" &&
-         name != "FORTIS_HTTP_REDIRECT_PORT" && name != "GLIBC_TUNABLES";
+  return name != "FORTIS_ACTIVATION_FD" && name != "FORTIS_DATA_BACKUP_FD" && name != "FORTIS_KV_DIR" &&
+         name != "FORTIS_KV_LOCK_MODE" && name != "FORTIS_RELEASE_STATUS_DIR" && name != "FORTIS_LISTEN_FDS" &&
+         name != "FORTIS_HEALTH_PORT" && name != "FORTIS_HTTP_REDIRECT_PORT" && name != "GLIBC_TUNABLES";
 }
 bool OperatorEnvValue(std::string_view value) {
   return value.size() <= kNodeEnvValueBytes &&
@@ -538,6 +538,7 @@ NodeContainer NodeRuntime(const Settings& c) {
   node.args = {"/app/current/fortis-node", "8080"};
   auto environment = c.environment;
   environment.erase("FORTIS_ACTIVATION_FD");
+  environment.erase("FORTIS_DATA_BACKUP_FD");
   environment.erase("FORTIS_FIREWALL_AUDIT_FD");
   environment.erase("FORTIS_FIREWALL_AUDIT_STATS");
   environment.erase("FORTIS_WIREGUARD_SOCKET");
@@ -1124,8 +1125,10 @@ class Controller final {
   // what the first page says the host is waiting for.
   bool announce_as_setup_ = false;
   fs::path CopyDatabase(const std::string& label);
+  void RecordBackupManifest(const fs::path& folder);
   FileDescriptor LockDatabase() const;
-  void Backup();
+  void NodeBackup();
+  void DataBackup();
   void Restore(const fs::path& folder);
   void Preflight(const fs::path& directory, uint64_t id);
   void CleanPreflight(uint64_t id);
@@ -2683,14 +2686,7 @@ fs::path Controller::CopyDatabase(const std::string& label) {
   Directory(backup, 0700);
   try {
     CopyTree(c_.data, backup, SteadyClock::now() + std::chrono::seconds(180));
-    // The release that last wrote this data: whichever is selected now.
-    const auto selected = Target(c_.root / "app/current");
-    if (selected == "NONE") (void)WriteBackupManifest(backup, "none", "none");
-    else {
-      const auto release = Verify(c_, c_.root / "app" / selected, ReleaseTrust::Installed);
-      (void)WriteBackupManifest(backup, release.version, release.digest);
-    }
-    SyncDirectory(backup);
+    RecordBackupManifest(backup);
     SyncDirectory(c_.backups);
   } catch (const std::exception&) {
     fs::remove_all(backup);
@@ -2698,9 +2694,19 @@ fs::path Controller::CopyDatabase(const std::string& label) {
   }
   return backup;
 }
-/** `backup`: a coherent copy of the database, with the node stopped for as
+void Controller::RecordBackupManifest(const fs::path& folder) {
+  const auto selected = Target(c_.root / "app/current");
+  if (selected == "NONE") (void)WriteBackupManifest(folder, "none", "none");
+  else {
+    const auto release = Verify(c_, c_.root / "app" / selected, ReleaseTrust::Installed);
+    (void)WriteBackupManifest(folder, release.version, release.digest);
+  }
+  SyncDirectory(folder);
+}
+
+/** `node_backup`: a coherent copy of the database, with the node stopped for as
  * long as the copy takes and started again whatever the outcome. */
-void Controller::Backup() {
+void Controller::NodeBackup() {
   Require(fs::exists(c_.root / "storage-epoch"), "nothing is installed to back up");
   const bool serving = Running();
   if (serving) Stop("backup");
@@ -2712,6 +2718,27 @@ void Controller::Backup() {
   } catch (...) { failure = std::current_exception(); }
   if (serving) Start("backup");
   if (failure) std::rethrow_exception(failure);
+  std::cout << "Backup written: " << folder.string() << '\n';
+}
+
+void Controller::DataBackup() {
+  Require(fs::exists(c_.root / "storage-epoch") && Running(), "data_backup needs a running node");
+  std::string pattern = (c_.backups / ".data-backup-XXXXXX").string();
+  char* created = mkdtemp(pattern.data());
+  Require(created != nullptr, "could not create private checkpoint staging directory");
+  const fs::path staging(created);
+  const auto suffix = staging.filename().string().substr(std::string_view(".data-backup-").size());
+  const auto folder = c_.backups / (std::to_string(NowMs()) + "-data-" + suffix);
+  try {
+    ReceiveDataCheckpoint(c_.root, c_.data, staging);
+    RecordBackupManifest(staging);
+    fs::rename(staging, folder);
+    SyncDirectory(c_.backups);
+  } catch (...) {
+    std::error_code cleanup;
+    fs::remove_all(staging, cleanup);
+    throw;
+  }
   std::cout << "Backup written: " << folder.string() << '\n';
 }
 /** `restore FOLDER`: replace the database with a backup made by `backup` or
@@ -3293,8 +3320,13 @@ void Controller::Action(const std::string& action, const fs::path& package, cons
     PublishHealth();
     return;
   }
-  if (action == "backup") {
-    Backup();
+  if (action == "node_backup" || action == "backup") {
+    NodeBackup();
+    PublishHealth();
+    return;
+  }
+  if (action == "data_backup") {
+    DataBackup();
     PublishHealth();
     return;
   }
@@ -3441,7 +3473,7 @@ int main(int argc, char** argv) {
                             (std::string_view(argv[2]) == "update" && std::string_view(argv[3]) == "--unsigned")))),
         "usage: native-controller CONFIG "
         "start|stop|update|update-commit|auto-update|cache|service|env|firewall|wireguard|sandbox|recover|status|adopt|"
-        "retry|supervise|certificates|backup|restore|releases|fetch|console|first-boot|keeper "
+        "retry|supervise|certificates|node_backup|data_backup|restore|releases|fetch|console|first-boot|keeper "
         "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]|--unsigned /absolute/FOLDER]");
     const fs::path config = argv[1];
     const std::string action = argv[2];

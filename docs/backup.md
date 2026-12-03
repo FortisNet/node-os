@@ -7,14 +7,20 @@ Anything that can copy a folder can therefore move one: a volume snapshot,
 provider.
 
 ```sh
-native-controller CONFIG backup            # prints the folder it wrote
-native-controller CONFIG restore FOLDER    # a folder from here or elsewhere
+fortis data_backup       # capture a checkpoint while the node serves
+fortis node_backup       # stop, copy the database directory, restart
+fortis restore FOLDER    # restore a backup from here or elsewhere
 ```
 
-- **`backup`** stops the node, takes the database's own lock, copies, writes
-  the manifest and starts the node again. The node is down for as long as the
-  copy takes. The backup taken automatically before every update has the same
-  manifest, so every backup is restorable the same way.
+- **`data_backup`** pins the committed primary and price logs at one point in
+  time, then streams the checkpoint over an administrator-only socket while
+  the node continues serving. It excludes other files in the database
+  directory. An older node release without checkpoint support returns an
+  error and continues serving.
+- **`node_backup`** stops the node, takes its database lock, copies the full
+  directory, and restarts the node. The node is down while the copy runs.
+  Existing scripts can still call `fortis backup`. Backups taken before
+  updates use the same manifest and restore procedure.
 - **`restore`** checks the whole folder against its manifest before touching
   anything: a missing, changed or unlisted file, a path that leaves the
   folder, or an unsupported storage format is refused, and the node keeps
@@ -32,3 +38,35 @@ It is not encrypted and not signed. The manifest proves a backup is complete
 and undamaged; it does not prove who made it. Folders are readable by the
 administrator only, and guarding a backup that leaves the host is the
 operator's job.
+
+## Scheduled off-host backups
+
+Run [the backup plan runner](../tools/run-backup-plan.sh) from a scheduler in an
+environment with `fortis`, `restic`, `flock`, and access to the backup spool.
+For a container, **FORTIS_BACKUP_COMMAND** can name a wrapper around
+`docker exec`. The backup spool must also be available to the runner.
+Initialize a private Restic repository and give the runner
+`RESTIC_REPOSITORY`, a protected `RESTIC_PASSWORD_FILE`, any object-store
+credentials, and a unique `FORTIS_BACKUP_HOST`.
+
+Schedule it every six hours as a starting policy. The runner defaults to
+online backups and retains 14 daily and eight weekly recovery points.
+Set `FORTIS_BACKUP_KEEP_DAILY`, `FORTIS_BACKUP_KEEP_WEEKLY`, or
+`FORTIS_BACKUP_MODE` to change the policy. Set `FORTIS_BACKUP_ROOT` if the
+controller uses a custom spool. A failed upload leaves the local copy
+available for recovery. The runner promotes a Restic snapshot into the
+restore set only after upload succeeds, then removes its local copy and
+expires older snapshot references. Schedule `restic prune`
+separately to reclaim repository storage. [Restic retention](https://restic.readthedocs.io/en/stable/060_forget.html)
+
+For a restore drill, restore a Restic snapshot for the specific host and tag
+`fortis-node-database` to a disposable machine. Run `fortis restore` with the
+directory containing the manifest, then verify health and a known database
+record. Match the node's original `FORTIS_KV_DURABILITY` setting when
+restoring. Keep live DID recovery material separate from the drill.
+
+Use DigitalOcean Droplet Backups for VM recovery. Automated Droplet backups
+omit attached Volumes, so snapshot those separately. The same Restic runner
+can upload the application backup to a private S3-compatible repository such
+as Spaces. [Droplet backups](https://docs.digitalocean.com/products/backups/details/features/) ·
+[Volume snapshots](https://docs.digitalocean.com/products/snapshots/how-to/snapshot-volumes/)
