@@ -74,6 +74,29 @@ for arch in x86_64 aarch64; do
   must_fail "$arch-invalid-index" 'APK signature verification failed: Packages.adb' \
     /snapshot /keys/fixture.pub "$arch" /lock.tsv
 done
+
+mkdir -p /artifact /unsigned-first /unsigned-second /kernel-snapshot/x86_64 /kernel-root
+printf 'fixture kernel\n' > /artifact/bzImage
+printf '6.18.66-fortis\n' > /artifact/kernel.release
+printf 'fixture provenance\n' > /artifact/kernel.provenance
+(cd /artifact; sha256sum bzImage kernel.release kernel.provenance > SHA256SUMS)
+/kernel-packager /artifact 0 /unsigned-first
+touch -t 200001010000 /artifact/*
+/kernel-packager /artifact 0 /unsigned-second
+cmp /unsigned-first/fortis-linux-6.18.66-r0.apk /unsigned-second/fortis-linux-6.18.66-r0.apk
+/kernel-packager /artifact 0 /kernel-snapshot/x86_64 /keys/fixture.pem > /kernel-lock.tsv
+apk --keys-dir /trusted mkndx --sign-key /keys/fixture.pem \
+  -o /kernel-snapshot/x86_64/Packages.adb /kernel-snapshot/x86_64/fortis-linux-6.18.66-r0.apk
+/installer /kernel-snapshot /keys/fixture.pub x86_64 /kernel-lock.tsv /kernel-root
+(cd /kernel-root/usr/lib/fortis/kernel; sha256sum -c SHA256SUMS)
+
+printf 'damaged kernel\n' > /artifact/bzImage
+mkdir /bad-output
+if /kernel-packager /artifact 0 /bad-output; then
+  echo "Kernel packaging accepted a damaged input" >&2
+  exit 1
+fi
+test -z "$(ls -A /bad-output)"
 """
 
 
@@ -95,6 +118,7 @@ def main():
             ["docker", "run", "--rm", "--network", "none",
              "-v", f"{keys}:/keys:ro",
              "-v", f"{REPO / 'image/install-signed-root.sh'}:/installer:ro",
+             "-v", f"{REPO / 'image/kernel/package-kernel.sh'}:/kernel-packager:ro",
              APK_IMAGE, "sh", "-euc", FIXTURE],
             check=True,
         )

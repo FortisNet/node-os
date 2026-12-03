@@ -8,6 +8,7 @@ on:
       - 'image/build-source.sh'
       - 'image/check-source.sh'
       - 'image/install-signed-root.sh'
+      - 'image/kernel/package-kernel.sh'
       - 'tests/signed_apk_repository_test.py'
       - 'tests/stage_apk_snapshot_test.py'
       - 'tools/stage_apk_snapshot.py'

@@ -230,5 +230,13 @@ image on first use. The container itself runs without network access. Run
 `python3 tests/stage_apk_snapshot_test.py` to check the transport against a
 local HTTPS server.
 
+[The x86_64 kernel package recipe](../image/kernel/package-kernel.sh) takes
+the verified kernel build output, an APK revision number, and an existing
+output directory. It checks the kernel artifact hashes and packages the
+image, release string, provenance, and checksums under
+`/usr/lib/fortis/kernel`. Run it with APK tools v3 and networking disabled.
+For offline signing, the maintainer supplies the dedicated key as the fourth
+argument. The recipe prints the package name and version as one lock row.
+
 Release image assembly has yet to adopt this installer. That requires the
 source-built APKs, their dependency locks, and a published signed snapshot.
