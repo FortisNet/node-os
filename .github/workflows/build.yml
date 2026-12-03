@@ -656,7 +656,8 @@ jobs:
   retain-main-artifacts:
     name: Retain the current and previous main build artifacts
     needs: [plan, publish]
-    if: needs.plan.outputs.channel == 'edge'
+    # Tag verification is skipped on main. Check the edge publish result directly.
+    if: "!cancelled() && needs.plan.outputs.channel == 'edge' && needs.publish.result == 'success'"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # A retention API failure should not invalidate successfully published bytes.
