@@ -55,6 +55,9 @@ C library the node is already built for, and gets security updates through
 its package manager.
 
 There is no Docker, no compiler, no Python, no `curl` and no `git` in it.
+The x86_64 release disk boots the [source-built Linux kernel](../docs/kernel.md).
+It mounts the ext4 root by GPT PARTUUID. The separate boot-check image
+boots Alpine’s `linux-virt`.
 
 ### Not tied to one cloud
 
@@ -76,13 +79,18 @@ it is first tested on. Three rules keep it that way:
   and VHD for the clouds that want each.
 
 A cloud counts as supported once the boot check image has booted on it and
-its report has been read. So far: an emulator only; DigitalOcean is pending.
+its report has been read. So far the coverage is in QEMU. DigitalOcean
+qualification is pending. The [provider matrix](../CLOUD_PROVIDERS_REQUIREMENTS.md)
+records the hardware and provisioning profiles to test.
 
 ### Packages
 
-Every installed package is listed with the reason it is there. The build
-fails if a package is installed without a reason, so this table cannot fall
-behind the image. Sizes are as installed, read from the built image.
+The table lists packages in the Alpine-based boot-check image. Sizes
+come from its installed packages. The release adds the
+[host packages](packages.host.why). Its [x86_64 list](packages.x86_64.why)
+removes the Alpine kernel, initramfs and update tools. The
+[aarch64 list](packages.aarch64.why) accounts for the ARM base.
+Assembly checks every installed package against the applicable reasons.
 
 <!-- packages:begin -->
 
@@ -274,7 +282,12 @@ installation.
 | `RELEASE_PUBLIC_KEY` | The public half of the key that signed it. The host trusts releases signed by this key and no other, for its whole life |
 | `ORCHESTRATOR_RELEASE` | A release of this repository, `dist/VERSION`, from `make release VERSION=...`. It holds `x86_64/` and `aarch64/` |
 
-The build refuses a node release that the given key did not sign.
+The build verifies the bundled node release and installs the system packages
+from the [signed snapshot pin](apk-snapshot.conf), with network access
+disabled during assembly. The x86_64 disk uses the packaged Linux kernel and
+Limine. The assembler checks the kernel source pin, configuration hash and
+checksums. CI passes `FORTIS_KERNEL_ARTIFACTS` to compare the packaged
+kernel with its independent build.
 
 `NODE_RELEASE` likewise holds `x86_64/` and `aarch64/`, from
 `make native-release VERSION=...`, each signed. The build refuses a
@@ -290,9 +303,9 @@ disk. See [The container packaging](#the-container-packaging).
 
 | In the image | From | What it is |
 | --- | --- | --- |
-| `crun` (package) | Alpine | Starts the node and the orchestrator's helpers, each in its own container. There is no container daemon |
-| `wireguard-tools-wg` (package) | Alpine | Configures the kernel interface for the optional WireGuard pilot |
-| `nftables` and its five libraries (packages) | Alpine | The firewall. Reasons are in [packages.host.why](packages.host.why); the build fails when an added package has none |
+| `crun` (package) | Fortis source build | Starts the node and the orchestrator's helpers, each in its own container. There is no container daemon |
+| `wireguard-tools-wg` (package) | Fortis source build | Configures the kernel interface for the optional WireGuard pilot |
+| `nftables` and its libraries (packages) | Signed snapshot | The firewall. Reasons are in [packages.host.why](packages.host.why); the build fails when an added package has none |
 | `/etc/nftables.nft` | [files/nftables.nft](files/nftables.nft) | The rules: from outside, only ports 22, 80 and 443 are reachable |
 | `/usr/libexec/fortis/native-controller` | the orchestrator release | The orchestrator |
 | `/usr/libexec/fortis/fortis-keyd` | the orchestrator release | The identity service. The supervisor starts it as UID/GID 10005. Its persistent store is `/var/lib/fortis/keys` |
@@ -355,8 +368,8 @@ network interface, so they are the same everywhere.
 A cloud boots a disk; Docker runs a folder of files on the server's own
 kernel. No single file serves both, so the build writes the same root
 filesystem out twice. The container image is the disk's files without `/boot`
-and the kernel modules, which a container cannot use. Both carry the same
-`/etc/fortis-image`, so both name the same commit.
+and the kernel modules. Both name the build commit in `/etc/fortis-image`.
+The x86_64 disk also records the default kernel's version and hashes.
 
 ```sh
 docker load -i fortis-node-os-x86_64-COMMIT.docker.tar.gz    # the aarch64 file on an ARM server

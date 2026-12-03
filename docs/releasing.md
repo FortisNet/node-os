@@ -11,32 +11,32 @@ FortisNet Node release from the separate node repository.
 | --- | --- | --- | --- |
 | Pull request into `main` | Full Docker gate | Both architectures and image smoke tests | CI reports |
 | Pull request into `develop` | Full Docker gate | Both orchestrator builds, no images | CI reports |
-| Push to `main` | yes | yes | the rolling pre-release **edge**, replaced by every push |
-| Tag `vX.Y.Z` | yes | yes | release **vX.Y.Z** |
+| Push to `main` | Both architectures in parallel | Both architectures, image tests and six disk boots | The rolling pre-release **edge** and the tested artifacts for a stable release |
+| Tag `vX.Y.Z` | Verify the tested main run, version, commit and artifact digests | Reuse the exact tested artifacts | Release **vX.Y.Z** |
 
 ```mermaid
 flowchart LR
-    P["Push or pull request"] --> V["Verify<br/>two compilers, every test,<br/>sanitizers, fuzzing,<br/>analyzer, lint, cppcheck"]
-    V --> O1["Orchestrator, x86-64<br/>hardened static build"]
-    V --> O2["Orchestrator, ARM64<br/>hardened static build"]
+    P["Push or pull request"] --> O1["x86-64<br/>verify and build orchestrator"]
+    P --> O2["ARM64<br/>verify and build orchestrator"]
     O1 --> I["Images<br/>disk + two containers"]
     O2 --> I
     N["Pinned, signed node release"] --> I
     I --> B["Software list (SBOM)<br/>and vulnerability report"]
-    I --> T1["Test x86-64 container<br/>end to end"]
-    I --> T2["Test ARM64 container<br/>end to end"]
-    T1 --> R["Publish<br/>checksums, provenance, signatures,<br/>GitHub release, ghcr.io"]
-    T2 --> R
+    I --> T["Both container tests<br/>and all six disk boots"]
+    T --> A["Record artifact IDs and digests<br/>successful main build"]
+    A --> E["Publish edge"]
+    A --> R["Publish stable from the tested artifacts"]
+    S["Signed version tag"] --> R
 ```
 
 1. **Verify.** `make verify`: Clang and GCC builds, every test with both
    and again under sanitizers, a minute of fuzzing, the Clang Static
    Analyzer, clang-tidy, clang-format, cppcheck and pyflakes.
-2. **Orchestrator.** A hardened static release for each processor family,
-   each built on a runner of that family. The gate runs again there first: a
-   release is only built from files with a passing report.
+2. **Orchestrator.** The x86-64 and ARM64 jobs start in parallel. Each runs
+   verification once on its native architecture and builds a hardened
+   static release using that checkout's passing report.
 3. **Images.** The disk image and the two container images, from those
-   releases, the pinned node release and Alpine's current packages. Then a
+   releases, the pinned node release and the signed APK snapshot. Then a
    list of the software in each, with exact versions (an SBOM,
    in SPDX format) and a report of known vulnerabilities in it.
 4. **Test.** Each container image is started on a runner of its own
@@ -45,8 +45,10 @@ flowchart LR
    each image disables the bundled release and checks that the current signed
    stable node can be downloaded from GitHub. Both retain the same DID after
    restart.
-5. **Publish.** Only for pushes, and only when everything above passed.
-   For a disk image intended for a cloud provider, run the
+5. **Publish.** A successful push to `main` records the immutable artifact
+   IDs and SHA-256 digests in `release-inputs.json`. A version tag publishes
+   those same artifacts after checking the source commit, version and
+   hashes. For a disk image intended for a cloud provider, run the
    [cloud boot check](first-boot.md#checking-a-disk-image-on-a-test-vm) on a
    test VM provisioned from that exact image.
 
@@ -57,16 +59,16 @@ maintainer other than the author reviews it. Apply the same process to
 urgent fixes, documentation, release pins and changes to CI.
 
 **Node OS CI** is the single required check for the Build workflow. It
-collects the results of **Plan**, **Verify**, both **Orchestrator** jobs,
-**Images**, and both **Test container image** jobs. The summary reports
-which stages succeeded, failed, were cancelled or were skipped. The
-check requires a signed node image pin and both image tests, so a skipped
-job cannot stand in for a test. CodeQL is reported separately under
+collects the results of **Plan**, both **Orchestrator** jobs with verification,
+**Images**, both **Test container image** jobs and all six **Boot x86_64
+release disk** jobs. **Images** also depends on two matching offline kernel
+builds. The check requires a signed node image pin and successful image
+tests. CodeQL is reported separately under
 **Security → Code scanning**.
 
 A pull request into `develop` is checked less: **Node OS CI** requires
-**Plan**, **Verify** and both **Orchestrator** jobs, and the image jobs
-are skipped. The image build downloads from Alpine, GitHub and the
+**Plan** and both **Orchestrator** jobs with verification, and the image
+jobs are skipped. The image build downloads from the package host, GitHub and the
 scanner's servers, and a failure there says nothing about the change.
 The images are built and tested when `develop` goes into `main`. To
 build them for a branch before that, open **Actions → Build → Run
@@ -81,18 +83,25 @@ make verify
 
 This runs the same verification gate as CI and writes
 `build-verify/report.json` and `build-verify/logs/`. In GitHub Actions,
-download the **verify-report** artifact to see the same files. To rerun a
+download **verify-report-x86_64** or **verify-report-aarch64** to see
+the files for that architecture. To rerun a
 single failing stage, for example lint, use `python3 verify.py --stage lint`.
 The development guide shows how to build and run a local image. A local
 test on one CPU architecture covers only that architecture.
 [Local builds and tests](development.md#building-the-images)
 
-If **Verify** fails, start with the failed stage in its report. If
+If **Verify on this architecture** fails, start with the failed stage in its report. If
 **Images** fails with HTTP 404, check the release URL in
 `image/node-release.conf` and repin to an existing signed release.
 If a **Test container image** job fails, read the container's startup
 logs and check node readiness, the test certificate authority and
-HTTPS before rerunning it.
+HTTPS before rerunning it. For **Build the x86_64 kernel twice**, compare
+the checksums in the run log and look for a change from `olddefconfig`.
+For a failed **Boot x86_64 release disk** job, download the
+`boot-FIRMWARE-BUS` artifact for the serial, SSH and guest health logs.
+Check whether the kernel mounted ext4, then compare the actual root GPT
+UUID with the reported command line. The health report also includes the
+kernel switches for module and initramfs support. The same six disk jobs must pass before CI publishes images.
 
 ## What is published
 
@@ -184,9 +193,11 @@ cosign verify ghcr.io/fortisnet/node-os:edge \
 
 **What is inside.** `fortis-node-os-ARCH-COMMIT.spdx.json` lists every Alpine
 package in the images of that processor family, with its version and
-license. The orchestrator, the node and Mbed TLS are static programs that a
-package scanner does not see; `/etc/fortis-image` names their versions and
-hashes.
+license. The image metadata identifies the FortisNet programs and their
+hashes. The x86_64 disk's metadata also records the default kernel release,
+source SHA-256, configuration SHA-256 and root PARTUUID. The container SBOM covers the
+container's packages. Use the disk metadata when checking the source-built
+kernel.
 
 ## Known vulnerabilities
 
@@ -197,10 +208,16 @@ on its own day, not by a commit.
 [scan.yml](../.github/workflows/scan.yml) therefore scans the published
 `edge` and `latest` images every week. It fails when a package has a high or
 critical vulnerability that Alpine has already fixed. The answer is to
-build and publish new images: a build installs Alpine's current packages,
-so the fix is in them. Findings are listed under **Security**, **Code scanning**, together
+prepare a new signed APK snapshot containing the fix, update the snapshot
+pin, and build and publish new images. Findings are listed under **Security**, **Code scanning**, together
 with those of [CodeQL](../.github/workflows/codeql.yml) and the
 [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/FortisNet/node-os).
+
+For the source-built kernel, follow the upstream stable release and CVE
+announcements in the [source manifest](../image/sources.json). Updating
+the userspace does not update the packaged kernel. A kernel fix requires
+updating the source pin, signing a new snapshot, qualifying the disk and
+shipping a new image. The manifest's kernel owner is currently unassigned.
 
 Every image also says what it is, inside: `/etc/fortis-image` holds the
 commit, the orchestrator's version and hash, the node release and its hash,
@@ -294,25 +311,25 @@ flowchart LR
 
 ## Making a release
 
-1. Update [CHANGELOG.md](../CHANGELOG.md) in a pull request. Explain what
-   changes for operators and check that the image pin refers to the
-   intended published node. Merge after review and a passing **Node OS CI**.
-2. Choose an unused OS version and tag the reviewed commit on `main`.
-   This example uses an OS version of `v1.2.3`. Use a Git signing key
-   configured for your account.
+1. Add the unused release version to [CHANGELOG.md](../CHANGELOG.md) in a
+   pull request, for example `## [1.2.3] - YYYY-MM-DD`. Check the image pin
+   and merge after review and a passing **Node OS CI**.
+2. Wait for the **Build** workflow for the push to `main`. Confirm the
+   **Record tested artifacts** step lists the intended version and the
+   exact commit SHA. Tag that commit with a configured Git signing key.
 
    ```sh
    git fetch origin main --tags
-   git tag -s v1.2.3 origin/main -m "FortisNet Node OS v1.2.3"
+   git tag -s v1.2.3 TESTED_COMMIT_SHA -m "FortisNet Node OS v1.2.3"
    git push origin refs/tags/v1.2.3
    ```
 
-3. Open the **Build** workflow run for the tag. The pipeline verifies the
-   code, builds both architectures, packages and tests the images,
-   and publishes the release and its verification files after those jobs
-   succeed. If the run fails before publishing, fix the cause through a
-   pull request. Use a fresh version for any correction to an already
-   published release.
+3. Open the **Build** workflow run for the tag. It verifies the tag's
+   commit is on `main`, finds the successful build of that commit, validates
+   the version and digests, then publishes its tested files with signed
+   checksums. If a tag job starts before the main build completes, rerun
+   the tag job once the main build is green. Use a fresh version for any
+   correction to an already published release.
 4. Confirm the release is listed in `FortisNet/node-os` and check the
    published files using the verification steps above.
 
@@ -324,6 +341,10 @@ flowchart LR
 Version numbers follow [Semantic Versioning](https://semver.org).
 A published OS release keeps the same content for its lifetime.
 The rolling `edge` build is refreshed by subsequent merges.
+After successful publication of an edge build, Actions retains the
+current and previous successful main build's artifacts for up to 14 days
+from upload. GitHub Release downloads and the signed `release-inputs.json`
+included with them remain available separately.
 
 ## How the pipeline is kept safe
 

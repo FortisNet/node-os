@@ -4,10 +4,10 @@
 #                     elsewhere: verify and build the orchestrator, no images
 #                     nothing is published
 #   push to main      the same, then published as the rolling "edge" pre-release
-#   tag vX.Y.Z        the same, then published as release vX.Y.Z
+#   tag vX.Y.Z        publish the tested main build of the tagged commit
 #
-# Every action is pinned to a commit. Jobs get no permissions beyond reading
-# the repository, except the one job that publishes.
+# Every action is pinned to a commit. Publishing and Actions cleanup have
+# separate write permissions.
 name: Build
 on:
   pull_request:
@@ -40,17 +40,28 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
         run: |
-          short=$(git rev-parse HEAD | cut -c1-12)
+          commit=$(git rev-parse HEAD)
+          short=$(printf '%.12s' "$commit")
           case "$REF" in
             refs/tags/v*) version=$REF_NAME channel=release ;;
             refs/heads/main) version=$short; if [ "$EVENT" = push ]; then channel=edge; else channel=none; fi ;;
             *) version=$short channel=none ;;
           esac
+          if [ "$channel" = edge ]; then
+            # Compile the pending release version into the artifacts so the
+            # tag can publish those exact bytes once the main build passes.
+            candidate=$(sed -nE 's/^## \[([0-9]+\.[0-9]+\.[0-9]+([-+][[:alnum:].+-]+)?)\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$/v\1/p' CHANGELOG.md | sed -n '1p')
+            if [ -n "$candidate" ]; then
+              existing=$(git ls-remote --tags origin "refs/tags/$candidate" "refs/tags/$candidate^{}")
+              tagged_commit=$(printf '%s\n' "$existing" | awk '/\^\{\}$/ { peeled=$1 } NF { ref=$1 } END { print (peeled ? peeled : ref) }')
+              if [ -z "$tagged_commit" ] || [ "$tagged_commit" = "$commit" ]; then version=$candidate; fi
+            fi
+          fi
           # Images need a node release to put inside. Until one is pinned in
           # image/node-release.conf, only the orchestrator is built.
           if [ -f image/node-release.conf ] && [ -f image/release-public.pem ]; then images=yes; else images=no; fi
           # A pull request builds images only on its way into main. The image
-          # build downloads from Alpine, GitHub and the scanner's servers, and
+          # build downloads the signed APK snapshot, a cloud seed and tools, and
           # a failure there says nothing about a change on its way to develop.
           # To build images for any branch, start this workflow by hand.
           if [ "$EVENT" = pull_request ] && [ "$BASE" != main ]; then images=no; fi
@@ -61,44 +72,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Version \`$version\`, channel \`$channel\`, images: $images" >> "$GITHUB_STEP_SUMMARY"
 
-  # The gate runs in a toolchain image that the "Gate image" workflow
-  # publishes. A run pulls it from ghcr.io; it installs nothing from Ubuntu's
-  # servers unless that image is missing. Steps that use the network have
-  # their own time limit, so one that stalls fails in minutes, not at the end
-  # of the job's hour.
-  verify:
-    name: Verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: read        # pull the gate's toolchain image
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Sign in to ghcr.io for the gate's image
-        # Without it the image is built here instead, as a fork's pull request does.
-        continue-on-error: true
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ACTOR: ${{ github.actor }}
-        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
-      - name: Build with two compilers, run every test, analyse and lint
-        timeout-minutes: 40
-        run: make verify
-      - name: Keep the report and logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: verify-report
-          path: |
-            build-verify/report.json
-            build-verify/logs/
-          retention-days: 14
-
   orchestrator:
     name: Orchestrator (${{ matrix.architecture }})
-    needs: [plan, verify]
+    needs: plan
+    if: needs.plan.outputs.channel != 'release'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -124,11 +101,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
-      # A release is built only from files with a passing report in the same
-      # checkout, so the gate runs here too, on this processor architecture.
+      # build-release.sh checks this report against the inputs in this checkout.
       - name: Verify on this architecture
         timeout-minutes: 40
         run: make verify
+      - name: Keep the report and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-report-${{ matrix.architecture }}
+          path: |
+            build-verify/report.json
+            build-verify/logs/
+          retention-days: 14
       - name: Hardened static release
         run: ./build-release.sh "$VERSION" "$ARCHITECTURE"
       - name: Pack it, keeping file modes
@@ -142,12 +127,44 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  kernel:
+    name: Build the x86_64 kernel twice
+    needs: plan
+    if: needs.plan.outputs.channel != 'release' && needs.plan.outputs.images == 'yes'
+    # Cross-compile in the same ARM64 toolchain used to qualify the baseline.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    outputs:
+      release: ${{ steps.kernel.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compare independent offline builds
+        id: kernel
+        run: |
+          export FORTIS_KERNEL_JOBS=$(nproc)
+          toolchain=$(docker build -q - < image/kernel/Dockerfile)
+          ./image/kernel/build-kernel.sh "$toolchain" dist/kernel/first
+          ./image/kernel/build-kernel.sh "$toolchain" dist/kernel/second
+          for file in bzImage kernel.release kernel.provenance SHA256SUMS; do
+            cmp "dist/kernel/first/$file" "dist/kernel/second/$file"
+          done
+          cat dist/kernel/first/SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "release=$(cat dist/kernel/first/kernel.release)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86-kernel
+          path: dist/kernel/first/
+          retention-days: 14
+          if-no-files-found: error
+
   images:
     name: Images
-    needs: [plan, orchestrator]
+    needs: [plan, orchestrator, kernel]
     if: needs.plan.outputs.images == 'yes'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      artifact-id: ${{ steps.image-artifact.outputs.artifact-id }}
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
@@ -168,11 +185,18 @@ jobs:
       - name: Fetch the pinned, signed node release
         timeout-minutes: 10
         run: ./image/fetch-node-release.sh
-      - name: Build the disk image and both container images
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: x86-kernel
+          path: dist/kernel/verified
+      - name: Build the disk and containers from the pinned signed APK snapshot
         id: build
         timeout-minutes: 30
+        env:
+          FORTIS_KERNEL_ARTIFACTS: dist/kernel/verified
         run: |
           ./image/build-image.sh dist/node-release image/release-public.pem "dist/$VERSION"
+          sed -n 's/^url=/APK snapshot: /p' image/apk-snapshot.conf >> "$GITHUB_STEP_SUMMARY"
           echo "commit=$(git rev-parse HEAD | cut -c1-12)" >> "$GITHUB_OUTPUT"
       # The next four steps each download their tool (syft or grype) from a
       # GitHub release. That server now and then answers with an error for a
@@ -286,6 +310,7 @@ jobs:
             } | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: image-artifact
         with:
           name: images
           path: |
@@ -310,7 +335,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: images
+          artifact-ids: ${{ needs.images.outputs.artifact-id }}
           path: dist/image
       # First start to a node answering over HTTPS, beside a stand-in
       # certificate authority, on the image's own processor architecture.
@@ -324,30 +349,69 @@ jobs:
           ./image/test-container.sh "$tag"
           FORTIS_TEST_MODE=stable ./image/test-container.sh "$tag" | tee -a "$GITHUB_STEP_SUMMARY"
 
+  test-disk:
+    name: Boot x86_64 release disk (${{ matrix.firmware }}, ${{ matrix.bus }})
+    needs: [kernel, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        firmware: [bios, uefi]
+        bus: [virtio-blk, virtio-scsi, nvme]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.images.outputs.artifact-id }}
+          path: dist/image
+      - name: Boot the checksummed release artifact through Limine
+        env:
+          EXPECTED_KERNEL: ${{ needs.kernel.outputs.release }}
+          FIRMWARE: ${{ matrix.firmware }}
+          BUS: ${{ matrix.bus }}
+        run: |
+          set -- dist/image/fortis-node-os-x86_64-*.qcow2
+          [ "$#" -eq 1 ]
+          [ -f "$1" ]
+          (cd dist/image && sha256sum -c "$(basename "$1").sha256")
+          boot_tools=$(docker build -q - < image/kernel/Dockerfile.boot)
+          mkdir -p build-boot
+          set -o pipefail
+          docker run --rm --init --network none \
+            -v "$PWD:/work:ro" -v "$PWD/build-boot:/reports" -w /work \
+            "$boot_tools" ./image/test-boot.sh "$1" "$EXPECTED_KERNEL" "$FIRMWARE" "$BUS" \
+            /reports/result | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: boot-${{ matrix.firmware }}-${{ matrix.bus }}
+          path: build-boot/result/
+          retention-days: 14
+
   pull-request-gate:
     name: Node OS CI
     if: always() && github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'develop')
-    needs: [plan, verify, orchestrator, images, test-images]
+    needs: [plan, orchestrator, images, test-images, test-disk]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     env:
       PLAN_RESULT: ${{ needs.plan.result }}
-      VERIFY_RESULT: ${{ needs.verify.result }}
       ORCHESTRATOR_RESULT: ${{ needs.orchestrator.result }}
       IMAGES_PLANNED: ${{ needs.plan.outputs.images }}
       IMAGE_BUILD_RESULT: ${{ needs.images.result }}
       IMAGE_TEST_RESULT: ${{ needs.test-images.result }}
+      DISK_TEST_RESULT: ${{ needs.test-disk.result }}
       BASE: ${{ github.base_ref }}
     steps:
       - name: Require verification and both architecture builds, and for main the image tests
         run: |
-          printf 'Into: %s\nPlan: %s\nVerify: %s\nOrchestrators: %s\nImages planned: %s\nImage build: %s\nImage tests: %s\n' \
-            "$BASE" "$PLAN_RESULT" "$VERIFY_RESULT" "$ORCHESTRATOR_RESULT" "$IMAGES_PLANNED" \
-            "$IMAGE_BUILD_RESULT" "$IMAGE_TEST_RESULT"
+          printf 'Into: %s\nPlan: %s\nVerified orchestrator builds: %s\nImages planned: %s\nImage build: %s\nContainer tests: %s\nDisk boots: %s\n' \
+            "$BASE" "$PLAN_RESULT" "$ORCHESTRATOR_RESULT" "$IMAGES_PLANNED" \
+            "$IMAGE_BUILD_RESULT" "$IMAGE_TEST_RESULT" "$DISK_TEST_RESULT"
           if [[ "$BASE" != main ]]; then
-            if [[ "$PLAN_RESULT" != success || "$VERIFY_RESULT" != success ||
-                  "$ORCHESTRATOR_RESULT" != success ]]; then
+            if [[ "$PLAN_RESULT" != success || "$ORCHESTRATOR_RESULT" != success ]]; then
               echo '::error::Node OS verification and both orchestrator builds must pass.'
               exit 1
             fi
@@ -358,23 +422,101 @@ jobs:
             echo '::error::A PR to main must test images built with a signed node release pin.'
             exit 1
           fi
-          if [[ "$PLAN_RESULT" != success || "$VERIFY_RESULT" != success ||
+          if [[ "$PLAN_RESULT" != success ||
                 "$ORCHESTRATOR_RESULT" != success || "$IMAGE_BUILD_RESULT" != success ||
-                "$IMAGE_TEST_RESULT" != success ]]; then
-            echo '::error::Node OS verification, both orchestrator builds, image packaging, and both image tests must pass.'
+                "$IMAGE_TEST_RESULT" != success || "$DISK_TEST_RESULT" != success ]]; then
+            echo '::error::Node OS verification, both orchestrator builds, image packaging, both container tests, and all six disk boots must pass.'
             exit 1
           fi
 
-  publish:
-    name: Publish
-    needs: [plan, orchestrator, images, test-images]
-    # Only pushes publish. Images are optional (see the plan job); when they
-    # were built they must also have passed their test.
+  tested-release:
+    name: Record tested artifacts
+    needs: [plan, orchestrator, images, test-images, test-disk]
     if: >-
-      always() && needs.plan.outputs.channel != 'none' &&
+      always() && !cancelled() && needs.plan.outputs.channel == 'edge' &&
       needs.orchestrator.result == 'success' &&
       (needs.plan.outputs.images == 'no' ||
-       (needs.images.result == 'success' && needs.test-images.result == 'success'))
+       (needs.images.result == 'success' && needs.test-images.result == 'success' &&
+        needs.test-disk.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      IMAGES: ${{ needs.plan.outputs.images }}
+      TESTED_IMAGES_ID: ${{ needs.images.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bind the tested artifacts to this commit and version
+        run: |
+          python3 tools/release_artifacts.py record "$GITHUB_RUN_ID" "$GITHUB_SHA" "$VERSION" "$IMAGES" release-inputs.json
+          if [ "$IMAGES" = yes ]; then
+            test "$(jq -r '.artifacts.images.id' release-inputs.json)" = "$TESTED_IMAGES_ID"
+          fi
+          cat release-inputs.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-release
+          path: release-inputs.json
+          retention-days: 14
+          if-no-files-found: error
+
+  promotion:
+    name: Verify the tagged release inputs
+    needs: plan
+    if: github.event_name == 'push' && needs.plan.outputs.channel == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      IMAGES: ${{ needs.plan.outputs.images }}
+    outputs:
+      run-id: ${{ steps.find.outputs.run-id }}
+      artifact-ids: ${{ steps.verify.outputs.artifact-ids }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find the successful main build of this tag's exact commit
+        id: find
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          python3 tools/release_artifacts.py find "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.find.outputs.run-id }}
+          artifact-ids: ${{ steps.find.outputs.receipt-id }}
+          digest-mismatch: error
+          path: tested
+      - name: Verify the version, source commit and artifact digests
+        id: verify
+        env:
+          SOURCE_RUN: ${{ steps.find.outputs.run-id }}
+          RECEIPT_ID: ${{ steps.find.outputs.receipt-id }}
+        run: |
+          ids=$(python3 tools/release_artifacts.py verify "$SOURCE_RUN" "$GITHUB_SHA" "$VERSION" "$IMAGES" tested/release-inputs.json)
+          printf '%s,%s\n' "$ids" "$RECEIPT_ID" >> "$GITHUB_OUTPUT"
+          printf 'Promoting tested artifacts from main run %s.\n' "$SOURCE_RUN" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish
+    needs: [plan, tested-release, promotion]
+    if: >-
+      always() && !cancelled() &&
+      ((needs.plan.outputs.channel == 'edge' && needs.tested-release.result == 'success') ||
+       (needs.plan.outputs.channel == 'release' && needs.promotion.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -382,6 +524,7 @@ jobs:
       packages: write       # push container images to ghcr.io
       id-token: write       # sign the provenance statements and the images
       attestations: write   # store them
+      actions: read         # download artifacts from the tested main run
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       CHANNEL: ${{ needs.plan.outputs.channel }}
@@ -390,20 +533,38 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.CHANNEL == 'release'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.promotion.outputs.run-id }}
+          artifact-ids: ${{ needs.promotion.outputs.artifact-ids }}
+          digest-mismatch: error
+          path: release
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.CHANNEL == 'edge'
         with:
           pattern: orchestrator-*
           path: release
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: env.IMAGES == 'yes'
+        if: env.CHANNEL == 'edge' && env.IMAGES == 'yes'
         with:
           name: images
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.CHANNEL == 'edge'
+        with:
+          name: tested-release
           path: release
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Write the checksum list
         working-directory: release
         run: |
-          # One list for everything; the per-file lists are folded into it.
+          if [ "$IMAGES" = yes ]; then
+            for checksum in *.sha256; do sha256sum -c -- "$checksum"; done
+          fi
+          # One list covers everything, including the tested artifact receipt.
           find . -maxdepth 1 -name '*.sha256' -delete
           sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
           mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
@@ -487,5 +648,26 @@ jobs:
             gh release delete edge --cleanup-tag --yes 2>/dev/null || true
             gh release create edge --target "$SHA" --prerelease --title "Edge (main)" --notes-file "$notes" release/*
           else
+            tag_commit=$(git ls-remote origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}" | awk '/\^\{\}$/ { peeled=$1 } NF { ref=$1 } END { print (peeled ? peeled : ref) }')
+            test "$tag_commit" = "$SHA"
             gh release create "$VERSION" --verify-tag --title "$VERSION" --notes-file "$notes" --generate-notes release/*
           fi
+
+  retain-main-artifacts:
+    name: Retain the current and previous main build artifacts
+    needs: [plan, publish]
+    if: needs.plan.outputs.channel == 'edge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # A retention API failure should not invalidate successfully published bytes.
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tools/release_artifacts.py prune "$GITHUB_RUN_ID"

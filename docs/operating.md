@@ -36,7 +36,8 @@ new host. If the address was used by an earlier host, SSH refuses with a
 
 | What | Command | Notes |
 | --- | --- | --- |
-| Which image this is | `cat /etc/fortis-image` | Docker build tag, source commit, modification flag, build time, and bundled node version |
+| Which image this is | `cat /etc/fortis-image` | Image tag, source commit, build time, and bundled node version. The x86_64 disk also records `kernel_version`, `kernel_source_sha256` and `kernel_config_sha256`. |
+| Which kernel is running | `uname -r` | On a VM, compare with `kernel_version` in `/etc/fortis-image`. The file also records the root PARTUUID and the source and config hashes. A container reports its host kernel. |
 | The boot report (boot check image) | `cat /var/log/fortis-bootcheck.txt` | Written once, a minute or two after first boot |
 | The system log | `doas tail -n 200 /var/log/messages` | Boot, network, SSH and first-boot messages |
 | First-boot messages only | `doas grep tiny-cloud /var/log/messages` | Network setup, the SSH key, disk growth |

@@ -1,0 +1,81 @@
+name: Source build candidates
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/source-builds.yml'
+      - 'image/build-source.sh'
+      - 'image/check-source.sh'
+      - 'image/install-signed-root.sh'
+      - 'image/apply-snapshot-root.sh'
+      - 'image/assemble-snapshot-candidate.sh'
+      - 'image/package-locks/**'
+      - 'image/kernel/package-kernel.sh'
+      - 'tests/signed_apk_repository_test.py'
+      - 'tests/stage_apk_snapshot_test.py'
+      - 'tools/stage_apk_snapshot.py'
+      - 'tools/build_apk_snapshot.py'
+      - 'tools/package_userspace.py'
+      - 'tools/fetch_apk_inputs.py'
+      - 'tools/sign-apk-snapshot.sh'
+      - 'image/Dockerfile.source'
+      - 'image/sources.json'
+      - 'image/*/compile.sh'
+      - 'image/*/Dockerfile'
+      - 'image/busybox/*.patch'
+      - 'image/busybox/package-busybox.sh'
+      - 'tools/fetch_sources.py'
+permissions:
+  contents: read
+jobs:
+  signed-apk-repository:
+    name: Signed APK repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check HTTPS snapshot staging on loopback
+        run: python3 tests/stage_apk_snapshot_test.py
+      - name: Check package installation with networking disabled
+        run: python3 tests/signed_apk_repository_test.py
+  rebuild:
+    name: ${{ matrix.component }} (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [musl, busybox, crun, nftables, wireguard-tools, e2fsprogs, openssh, limine]
+        platform: [linux/amd64, linux/arm64]
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compare two offline builds
+        shell: bash
+        env:
+          COMPONENT: ${{ matrix.component }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          export FORTIS_SOURCE_JOBS=$(nproc)
+          ./image/check-source.sh "$COMPONENT" "$PLATFORM" dist/source-check | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Compare BusyBox APKs from both builds
+        if: matrix.component == 'busybox'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          aports=$(python3 tools/fetch_sources.py alpine-aports)
+          docker run --rm --network none --platform "$PLATFORM" \
+            -v "$aports:/aports.tar.gz:ro" \
+            -v "$PWD/image/busybox/package-busybox.sh:/packager:ro" \
+            -v "$PWD/dist/source-check:/builds:ro" \
+            alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35 sh -euc '
+              /packager /builds/first /aports.tar.gz /tmp/first
+              /packager /builds/second /aports.tar.gz /tmp/second
+              diff -r /tmp/first /tmp/second
+              cat /tmp/first/packages.tsv
+            '

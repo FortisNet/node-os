@@ -160,12 +160,17 @@ tool-tests: all $(BUILD)/key_client_tool
 	python3 image/readme_packages.py check
 	FORTIS_NATIVE_CONTROLLER=$(abspath $(BUILD)/native-controller) python3 tests/native_update_test.py
 	python3 tests/verify_test.py
+	python3 tests/sources_test.py
+	python3 tests/release_artifacts_test.py
+	python3 tests/stage_apk_snapshot_test.py
+	python3 tests/kernel_baseline_test.py
+	python3 tests/kernel_config_test.py
 	python3 tests/key_service_test.py $(BUILD)/fortis-keyd $(BUILD)/key_client_tool
 	python3 tests/hardening_test.py
 	python3 sandbox/tests/sandbox_cli_test.py $(BUILD)/fortis-sandbox
 	python3 sandbox/tests/sandbox_service_test.py
 	python3 sandbox/tests/gvisor_package_test.py
-	shellcheck tools/fetch-mbedtls.sh tools/pin-node-release.sh image/build-bootcheck-image.sh image/build-dev-image.sh image/build-image.sh image/fetch-node-release.sh image/test-container.sh image/files/fortis image/files/container-start.sh image/bootcheck/fortis-bootcheck.sh image/files/manage-native-node.sh image/files/run-native-service.sh image/files/fortis-native.openrc build-release.sh sign-release.sh sandbox/test-linux-sandboxes.sh
+	shellcheck image/build-source.sh image/check-source.sh image/install-signed-root.sh image/apply-snapshot-root.sh image/assemble-snapshot-candidate.sh image/busybox/compile.sh image/busybox/package-busybox.sh image/crun/compile.sh image/e2fsprogs/compile.sh image/limine/compile.sh image/musl/compile.sh image/nftables/compile.sh image/openssh/compile.sh image/wireguard-tools/compile.sh image/kernel/build-kernel.sh image/kernel/compile-x86.sh image/kernel/install-kernel.sh image/kernel/package-kernel.sh image/test-boot.sh tools/fetch-mbedtls.sh tools/pin-node-release.sh image/build-bootcheck-image.sh image/build-dev-image.sh image/build-image.sh image/fetch-node-release.sh image/test-container.sh image/files/fortis image/files/container-start.sh image/bootcheck/fortis-bootcheck.sh image/files/manage-native-node.sh image/files/run-native-service.sh image/files/fortis-native.openrc image/files/fortis-grow-root.openrc build-release.sh sign-release.sh tools/sign-apk-snapshot.sh sandbox/test-linux-sandboxes.sh
 test: unit-tests tool-tests
 
 # For the gate: what to lint and analyse, and with which flags.

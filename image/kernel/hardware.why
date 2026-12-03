@@ -1,0 +1,54 @@
+# Built-in guest hardware. CONFIG_name, a tab, and the covered profile. See docs/kernel.md for provider sources.
+CONFIG_ACPI	Google Compute Engine requires ACPI and other virtual x86 platforms use it to describe devices
+CONFIG_PCI	Virtual PCI storage and NICs in AWS Nitro, Azure, Google Compute Engine and QEMU
+CONFIG_PCI_MSI	PCI interrupts for NVMe and provider and VirtIO NICs
+CONFIG_EFI	UEFI profiles in Azure Gen2, AWS, Google Compute Engine, OpenStack, Incus and QEMU
+CONFIG_EFI_STUB	Limine's UEFI loader starts the x86_64 Linux kernel
+CONFIG_EFI_PARTITION	GPT disk and root PARTUUID lookup under either firmware
+CONFIG_VIRTIO	VirtIO transport core for QEMU, Incus, Hetzner, OpenStack and OCI and candidate DigitalOcean profiles
+CONFIG_VIRTIO_PCI	VirtIO PCI devices in the QEMU, Google Compute Engine, Scaleway and common KVM profiles
+CONFIG_VIRTIO_BLK	VirtIO block root and seed in QEMU and candidate VirtIO disk profiles in Hetzner, OCI, OpenStack and DigitalOcean
+CONFIG_SCSI	SCSI core for VirtIO SCSI, Azure synthetic storage and config-drive readers
+CONFIG_SCSI_VIRTIO	VirtIO SCSI in QEMU, Incus, OpenStack, Google Compute Engine and candidate Scaleway SCSI profiles
+CONFIG_BLK_DEV_SD	SCSI disk for VirtIO SCSI, Azure synthetic storage and Scaleway block storage
+CONFIG_VIRTIO_NET	VirtIO NIC in QEMU, Incus, Hetzner, OpenStack, OCI, Scaleway and candidate DigitalOcean profiles
+CONFIG_BLK_DEV_NVME	AWS Nitro EBS, newer Google Compute Engine, compatible Azure remote NVMe and QEMU
+CONFIG_ENA_ETHERNET	AWS Nitro ENA network
+CONFIG_GVE	Google Compute Engine gVNIC network
+CONFIG_HYPERV	Hyper-V guest platform for Azure
+CONFIG_HYPERV_VMBUS	Azure synthetic device enumeration
+CONFIG_HYPERV_STORAGE	Azure synthetic SCSI root and data disks
+CONFIG_HYPERV_NET	Azure synthetic network
+CONFIG_HYPERV_TIMER	Azure Hyper-V timer and reference time
+CONFIG_HYPERV_UTILS	Azure Hyper-V guest integration and time synchronization
+CONFIG_MICROSOFT_MANA	Azure accelerated networking on MANA sizes
+CONFIG_MLX4_EN	Azure accelerated networking on mlx4 VF sizes
+CONFIG_MLX5_CORE	Azure accelerated networking on mlx5 VF sizes
+CONFIG_MLX5_CORE_EN	Azure mlx5 Ethernet VF
+CONFIG_XEN	Older AWS EC2 Xen guests
+CONFIG_XEN_PVHVM	AWS Xen HVM platform
+CONFIG_XEN_BLKDEV_FRONTEND	AWS Xen HVM root and data disks
+CONFIG_XEN_NETDEV_FRONTEND	AWS Xen HVM paravirtualized NIC
+CONFIG_HVC_XEN	AWS Xen guest virtual console
+CONFIG_HVC_XEN_FRONTEND	AWS Xen virtual console frontend
+CONFIG_IXGBEVF	Older AWS enhanced networking on Intel 82599 VFs
+CONFIG_ATA	Emulated disk and optical storage profiles in OCI and OpenStack
+CONFIG_SATA_AHCI	Emulated SATA disk profiles in OCI, OpenStack and QEMU
+CONFIG_ATA_PIIX	Legacy emulated ATA and optical profiles in OCI and OpenStack
+CONFIG_E1000	Emulated Ethernet profiles in OCI and OpenStack
+CONFIG_E1000E	PCIe emulated Ethernet profiles in OCI and OpenStack
+CONFIG_VFAT_FS	EFI System Partition and OpenStack VFAT config drives
+CONFIG_NLS_CODEPAGE_437	Default DOS character set for Limine's FAT boot partition and VFAT config drives
+CONFIG_NLS_ISO8859_1	Character set for FAT mounts and config drives
+CONFIG_ISO9660_FS	NoCloud seeds in QEMU and ISO OpenStack config drives
+CONFIG_UDF_FS	Retained for Azure provisioning media
+CONFIG_BLK_DEV_SR	Optical config drives in Azure and OpenStack
+CONFIG_SERIAL_8250	16550 serial interfaces in QEMU, Google Compute Engine and Azure
+CONFIG_SERIAL_8250_CONSOLE	Serial boot output in QEMU, Google Compute Engine and Azure
+CONFIG_VIRTIO_CONSOLE	VirtIO serial console or guest-agent transport in Incus and common KVM profiles
+CONFIG_KVM_GUEST	Paravirtualized KVM guest facilities for Hetzner, OpenStack, QEMU and Incus
+CONFIG_PARAVIRT	Guest clock and performance hooks in the KVM, Hyper-V and Xen profiles
+CONFIG_RTC_DRV_CMOS	Emulated PC real-time clock on x86 machines including QEMU
+CONFIG_PTP_1588_CLOCK	PHC interface for applicable AWS Nitro and Azure clock sources
+CONFIG_PTP_1588_CLOCK_KVM	Virtual precision clock on KVM profiles that expose it
+CONFIG_HW_RANDOM_VIRTIO	VirtIO seed entropy for Incus and compatible KVM profiles

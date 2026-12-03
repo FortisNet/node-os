@@ -1,7 +1,9 @@
 # Why each package is in the image. Name, a tab, the reason.
 # The image build fails when an installed package is missing here, or when
 # a package listed here is not installed, so this file always matches the
-# image. README.md is generated from it and from the built image's sizes.
+# image. The boot-check image uses this inventory. Release builds combine it
+# with packages.host.why and the differences for the architecture. The boot-
+# check inventory in README.md is generated from this file and installed sizes.
 
 # Kernel and boot
 linux-virt	The kernel, built for virtual machines

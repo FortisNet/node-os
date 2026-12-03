@@ -10,7 +10,7 @@ their own history in the node repository.
 
 ## Unreleased
 
-## [0.2.0] - 2026-12-02
+## [0.2.0] - 2026-12-03
 
 Node OS images bundle signed FortisNet Node `0.0.1`.
 
@@ -97,13 +97,16 @@ Node OS images bundle signed FortisNet Node `0.0.1`.
 
 ### Changed
 
-- The image build no longer pins the version of every Alpine package. The
-  lock files `image/packages.*.lock` and the setting
-  `FORTIS_UPDATE_PACKAGE_LOCK` are gone. A build installs Alpine's current
-  packages, and an image's SBOM lists the exact versions it holds. Before,
-  every Alpine update stopped the image build until the lock was refreshed
-  by hand. [docs/next-steps.md](docs/next-steps.md) describes what replaces
-  it.
+- Release images install exact package versions from the [signed APK
+  snapshot](docs/sources.md#signed-apk-repository) at
+  `packages.fortisnet.io`. The build verifies both index digests and
+  installs the architecture's locked packages with networking disabled.
+  The image records its snapshot URL and index digest.
+- The x86_64 disk boots a [source-built Linux kernel](docs/kernel.md)
+  through the packaged Limine firmware. It mounts ext4 by GPT PARTUUID with
+  built-in drivers, without an initramfs or loadable modules. CI compares
+  two kernel builds and boots the release disk through BIOS and UEFI on
+  virtio block, virtio SCSI, and NVMe.
 - The smallest memory limit of a sandbox job under gVisor is 128 MiB, down
   from 256 MiB.
 - The sandbox deletes the oldest finished jobs beyond `retainJobs` (64).
@@ -120,6 +123,8 @@ Node OS images bundle signed FortisNet Node `0.0.1`.
 
 ### Fixed
 
+- The source-built BusyBox packages for both architectures include the
+  CVE-2025-60876 fix for malformed HTTP request targets in `wget`.
 - A request to stop the supervisor that arrived while it was installing a
   release was forgotten once the install had been undone; the supervisor
   kept running until it was asked again.

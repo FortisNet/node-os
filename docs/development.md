@@ -277,18 +277,28 @@ shared library, no writable and executable segment.
 
 ### Building the images
 
+The [source manifest and fetch instructions](sources.md) cover the Linux
+source pin and planned userspace builds. The offline gate tests manifest
+validation, archive handling and kernel configuration rules without
+downloading source archives.
+
 ```sh
 ./image/build-image.sh NODE_RELEASE RELEASE_PUBLIC_KEY dist/1.2.3
 ```
 
 `NODE_RELEASE` is a signed release of the FortisNet node holding `x86_64/`
-and `aarch64/`. The build installs Alpine's newest packages over the base image, except the
-kernel and the bootloader, whose replacement needs scripts the build does not
-run. Package versions are not pinned in this repository, so two builds of one
-commit can differ when Alpine has published an update in between. The exact
-versions in an image are in its SBOM. [next-steps.md](next-steps.md) explains
-the choice and what replaces it. See [image/README.md](../image/README.md) for the arguments
-and [images.md](images.md) for what comes out.
+and `aarch64/`. The build assembles Alpine userspace, keeps the base
+bootloader and installs the source-built kernel into the x86_64 disk. The
+installer writes the GPT root PARTUUID to the Limine command line and
+fstab. CI supplies kernel artifacts from two matching offline builds. A
+local build compiles the kernel when no artifacts are supplied.
+
+Alpine package versions can vary with repository updates. The container
+SBOMs record installed package versions. The disk records the default
+kernel release, source and configuration hashes, and root PARTUUID in
+`/etc/fortis-image`.
+[Image build arguments](../image/README.md#the-node-host-image) ·
+[Kernel build](kernel.md) · [Image formats](images.md)
 
 ### Seeing the pages while you change them
 

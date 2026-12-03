@@ -1,6 +1,7 @@
-# What differs from packages.why in the ARM (aarch64) image. "-name" is a
-# package of the base list that the ARM base does not have; other lines are
-# name, a tab, the reason, as in packages.why.
+# Differences for the aarch64 release filesystem, checked by build-image.sh.
+# Each "-name" excludes a package absent from the ARM base. Other lines are
+# name, a tab, and the reason, as in packages.why. The aarch64 release is
+# a container image that uses the surrounding host kernel.
 -limine-bios
 -limine-bios-updater
 -limine-efi-x86_64

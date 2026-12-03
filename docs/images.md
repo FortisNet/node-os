@@ -10,8 +10,10 @@ differs, and so does the processor they are built for.
 | File | `fortis-node-os-x86_64-COMMIT.qcow2` | `fortis-node-os-x86_64-COMMIT.docker.tar.gz` | `fortis-node-os-aarch64-COMMIT.docker.tar.gz` |
 | Used for | A new virtual machine on a cloud (a DigitalOcean Droplet, for example). The main way to run a node | A server that already runs Docker, with an Intel or AMD processor | A server that already runs Docker, with an ARM processor |
 | How it is started | The cloud boots it | `docker load`, then `docker run` | `docker load`, then `docker run` |
-| Size | About 72 MB | About 14 MB | About 14 MB |
-| Contains a kernel | Yes | No | No |
+| Download size | About 63 MiB | About 14 MiB | About 14 MiB |
+| Contains a kernel | Pinned source build. Direct ext4 root mount by PARTUUID | Uses the host kernel | Uses the host kernel |
+
+Download sizes vary with the bundled release and the Alpine package versions.
 
 **Why one image per processor.** A program is a list of instructions for
 one family of processors. Intel and AMD processors understand one set of
@@ -27,6 +29,7 @@ flowchart LR
     O["Orchestrator release"] --> R
     N["Signed node release<br/>and its public key"] --> R
     R["build-image.sh<br/>assembles a root filesystem<br/>for each processor family"] --> Q["Disk image, x86 (.qcow2)<br/>root filesystem + kernel + bootloader"]
+    K["Pinned Linux source and config"] --> Q
     R --> D["Container image, x86 (.docker.tar.gz)<br/>root filesystem only"]
     R --> A["Container image, ARM (.docker.tar.gz)<br/>root filesystem only"]
     Q --> VM["Virtual machine on a cloud"]

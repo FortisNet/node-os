@@ -6,9 +6,10 @@
 
 # FortisNet Node OS
 
-The operating system for FortisNet nodes: a minimal Alpine-based image with
-an orchestrator that installs, updates and recovers the node. Also available
-as a container image.
+FortisNet Node OS is a Linux-based operating system for FortisNet nodes.
+Its orchestrator installs, updates and recovers the node. Node OS is
+available as an x86-64 virtual machine disk and as container images for
+x86-64 and ARM64.
 
 On first boot, the image configures the host, obtains a certificate
 when the configured authority can reach it, and verifies and starts the
@@ -41,13 +42,18 @@ The node itself, the program wallets and applications talk to, is developed
 in [FortisNet/node](https://github.com/FortisNet/node). This repository is
 everything around it.
 
-Inside each: stock [Alpine Linux](https://alpinelinux.org) with the packages
-a node host does not need taken out, the **orchestrator** (one small C++
-program), one signed **node release**, and the public key future releases
-must be signed with. The disk image firewall opens ports 22, 80 and 443 by
-default. The optional [WireGuard pilot](docs/wireguard.md) opens one
-configured UDP port. [image/README.md](image/README.md) lists every
-package and file, with the reason it is there.
+The x86-64 disk boots Linux 6.18.66, built from pinned upstream source.
+Limine starts the kernel under BIOS or UEFI. Built-in drivers let Linux
+mount the ext4 root partition by its GPT `PARTUUID` without an initramfs
+or loadable kernel modules. The container images use the host's kernel.
+[Kernel build and boot checks](docs/kernel.md)
+
+Each image includes the **orchestrator**, one signed **node release**,
+and the public key used to verify later node releases. On a VM, the
+firewall opens ports 22, 80 and 443 by default. The optional WireGuard
+pilot opens one configured UDP port.
+[Image contents](image/README.md) · [What runs in Node OS](OPERATING_SYSTEM.md) ·
+[WireGuard guide](docs/wireguard.md)
 
 ## Quick start
 
@@ -95,7 +101,7 @@ option is explained in [image/README.md](image/README.md#the-container-packaging
 | GitHub's x86-64 and ARM64 runners | Both container images | Automatically, on every build: first start to a node answering over HTTPS |
 | A DigitalOcean Droplet with Docker | Container, x86-64 | By hand, with a certificate from Let's Encrypt's staging service |
 | Docker Desktop on an Apple silicon Mac | Container, ARM64 | By hand |
-| QEMU | Disk image | By hand: it boots and configures itself |
+| QEMU | x86-64 disk image | CI checks BIOS and UEFI with VirtIO block, VirtIO SCSI, and NVMe. Each guest completes NoCloud setup and serves a healthy node |
 
 The disk image has not yet been started on a real cloud. If you try it on
 one, please [tell us](https://github.com/FortisNet/node-os/issues) how it
@@ -200,8 +206,9 @@ flowchart TD
     A["1. A change is proposed<br/>as a pull request"] --> B["2. The gate<br/>two compilers, every test,<br/>sanitizers, fuzzing, four analysers"]
     B --> C["3. The orchestrator is compiled<br/>on GitHub, once for each<br/>processor family"]
     N["The signed node release<br/>pinned by its hash"] --> D
-    C --> D["4. The three images are assembled<br/>from pinned Alpine packages"]
-    D --> E["5. Each container image is started<br/>and must serve a node over HTTPS"]
+    C --> D["4. Assemble the disk and two containers"]
+    K["Linux built from pinned source"] --> D
+    D --> E["5. Test both containers over HTTPS<br/>and boot the disk in six QEMU configurations"]
     E --> F["6. After the merge: published<br/>with checksums, provenance,<br/>signatures and a software list"]
 ```
 
@@ -215,16 +222,15 @@ flowchart TD
 3. **The orchestrator is compiled** on GitHub's own machines, separately on
    an Intel/AMD machine and on an ARM machine. The build checks that every
    source file was compiled with the hardening options.
-4. **The images are assembled.** The Alpine packages are the newest at the
-   time of the build; the exact version of each is listed in the image's
-   SBOM, not pinned in the repository
-   ([why, and what comes next](docs/next-steps.md)).
-   The node release that goes inside
-   is named by its hash in [image/node-release.conf](image/node-release.conf)
-   and its signature is checked before it is used.
-5. **The images are tried for real.** Each container image is started on a
-   machine of its own processor family and must get a certificate, install
-   the node and answer over HTTPS.
+4. **The images are assembled.** CI builds the pinned Linux kernel twice,
+   compares the outputs, and installs the kernel in the x86-64 disk.
+   Assembly installs the current userspace packages from the distribution
+   repositories and records their exact versions in the SBOM. It verifies
+   the signature on the bundled node release.
+   [Kernel build](docs/kernel.md) · [Node release pin](image/node-release.conf)
+5. **The images are tested.** Each container image must serve the node over
+   HTTPS on its target architecture. Six QEMU checks boot the x86-64 disk
+   through Limine and verify the root partition, first-boot setup, and node health.
 6. **Only then is anything published,** and only from `main`. A pull
    request cannot publish.
 
@@ -271,9 +277,12 @@ way as everything here, is the next step.
 
 ## Operating a host
 
+Use the provisioned SSH account as `VM_USER` in the login example below.
+[SSH account and access instructions](docs/operating.md#reaching-a-host-and-reading-its-logs)
+
 | To do this | On a machine | In a container |
 | --- | --- | --- |
-| Log in | `ssh alpine@ADDRESS`, key only | `docker exec -it fortis-node sh` |
+| Log in | `ssh VM_USER@ADDRESS`, key only | `docker exec -it fortis-node sh` |
 | See health | `doas fortis status`, or open `/health.json` | `docker exec fortis-node fortis status` |
 | Read the log | `doas tail -f /var/log/fortis-orchestrator.log` | `docker logs -f fortis-node` |
 | See which release runs and what the host is doing about newer ones | Open `/`, or `/node.json` | The same |
@@ -353,8 +362,8 @@ screen once, as plain text.
 
 ### Every command
 
-After `ssh alpine@ADDRESS`, as `doas fortis COMMAND` (in a container:
-`docker exec fortis-node fortis COMMAND`). `fortis help` prints this list.
+On a VM, run `doas fortis COMMAND` after logging in. For a container, run
+`docker exec fortis-node fortis COMMAND`. `fortis help` prints this list.
 
 | Command | What it does |
 | --- | --- |
@@ -562,9 +571,15 @@ settings come from `Configure` in
 [native_update.cpp](orchestrator/native_update.cpp). Check the release's
 source and its deployed configuration for the values in use.
 
-The updater installs node releases. Replacing the Alpine base or the
-orchestrator currently requires a replacement host image. Plan volume
-retention and recovery before replacing an image. See
+The source-built Linux kernel is part of the x86-64 disk build. The
+musl, BusyBox, crun, nftables, WireGuard tools, e2fsprogs, OpenSSH, and
+Limine source recipes produce separately verified candidates. Installing
+these candidates in release images is pending signed package integration.
+[Source build status](docs/sources.md#phase-3-userspace-candidates)
+
+The updater installs node releases. Updating the kernel, system userspace,
+or orchestrator requires a replacement host image. Plan volume retention
+and recovery before replacing an image. See
 [wallet continuity and recovery](docs/wallet-recovery-plan.md) for the
 next milestones and the [shared backlog](https://github.com/FortisNet/node/blob/main/TODO.md)
 for longer-term work.

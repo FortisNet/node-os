@@ -1,6 +1,6 @@
 # Next steps: a host system of our own
 
-Node OS is built on Alpine Linux today. The direction is a host system that holds only what a FortisNet host needs, built from sources we pin, with our own programs in place of a general-purpose distribution's. This document records where that stands, what was decided, and the steps that remain. It is a plan, not a description of the code: where a step is done, the document for that part of the code is the reference.
+Node OS uses a pinned Linux kernel and a signed package snapshot with a compatible Alpine cloud seed. The direction is a host system that holds only what a FortisNet host needs, built from sources we pin, with our own programs in place of a general-purpose distribution's. This document records where that stands, what was decided, and the steps that remain. It is a plan, not a description of the code: where a step is done, the document for that part of the code is the reference.
 
 ## Why
 
@@ -9,7 +9,7 @@ A host does one job: it boots, brings up the network, runs the orchestrator, and
 | What we want | What Alpine packages give us today |
 |---|---|
 | The same commit always builds the same image | Alpine replaces a package version when it publishes an update and removes the old one, so an old image cannot be built again |
-| Nothing changes on a host unless we change it | Each image build takes Alpine's packages of that day |
+| Nothing changes on a host unless we change it | The signed snapshot pins exact package versions |
 | A system small enough to read in full | About 80 packages, most of which the host never uses after boot |
 | No general-purpose tools for an intruder to use | A shell and a package manager are in every image |
 
@@ -17,14 +17,14 @@ A host does one job: it boots, brings up the network, runs the orchestrator, and
 
 Until December 2026 the repository held a list of the exact version of every package (`image/packages.*.lock`), and an image build stopped when Alpine had published anything newer. The list could detect a change but not prevent one, because Alpine no longer serves the old version. In practice every Alpine security update stopped the image build on whatever change happened to be in review, until someone refreshed the list by hand.
 
-The list and its switch (`FORTIS_UPDATE_PACKAGE_LOCK`) are removed. Until step 2:
+The old list and its switch (`FORTIS_UPDATE_PACKAGE_LOCK`) were removed. During that transition:
 
-- An image build installs Alpine's newest packages. Two builds of one commit can differ.
+- Image builds took the newest packages from Alpine. Builds of one commit could differ.
 - Which packages are in an image, and why, is still fixed and checked: [image/packages.why](../image/packages.why), [image/packages.remove](../image/packages.remove).
 - The exact versions in an image are in the SBOM published with it.
 - The base image is still pinned by its hash, and the weekly scan ([scan.yml](../.github/workflows/scan.yml)) still fails when an image holds a vulnerability that Alpine has fixed.
 
-This is deliberate for the development phase. It means a published image can contain a package version that nobody here reviewed. Step 2 ends that.
+The release pipeline now uses the immutable snapshot introduced in Step 2.
 
 ## Step 2: build what we ship from pinned sources
 
@@ -35,6 +35,15 @@ Keep Alpine's layout and tools for now, but stop taking binaries from Alpine's s
 3. Build them in a container whose own image is pinned, and keep the results in a package repository that we publish and sign. An image build installs from that repository only.
 4. Build the kernel from our own configuration, with only the drivers and features a host uses.
 5. Rebuild a released image from its commit and compare it with the published one, in CI.
+
+The [source manifest and fetch tool](sources.md) are in place. Linux has a
+verified source pin. The x86_64 release disk [boots the source-built
+kernel](kernel.md) directly from the GPT root PARTUUID, with built-in
+drivers. CI checks the kernel builds and the packaged disk. Phase 3 adds the pinned userspace recipes and the BusyBox security
+backport to the [source candidate checks](sources.md#phase-3-userspace-candidates).
+Release assembly installs the pinned [signed snapshot](sources.md#signed-apk-repository)
+with networking disabled. Full image comparisons remain pending. Further driver changes depend on the
+[cloud hardware evidence](../CLOUD_PROVIDERS_REQUIREMENTS.md).
 
 Done when: an image build reaches no third-party server, and building one commit twice gives the same files.
 

@@ -5,14 +5,15 @@
 *.o
 *.d
 
-# The pinned Mbed TLS archive, downloaded by tools/fetch-mbedtls.sh.
+# Pinned upstream source archives.
 /.deps/
 
 # Keys and local settings never belong here.
 *.pem
 *.key
-# The one exception: the public half of the release key, which images trust.
+# Public trust anchors used to verify node releases and APK packages.
 !/image/release-public.pem
+!/image/apk-repository-public.pem
 .env
 .env.*
 
