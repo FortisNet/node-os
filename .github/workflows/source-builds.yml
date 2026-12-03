@@ -7,6 +7,8 @@ on:
       - '.github/workflows/source-builds.yml'
       - 'image/build-source.sh'
       - 'image/check-source.sh'
+      - 'image/install-signed-root.sh'
+      - 'tests/signed_apk_repository_test.py'
       - 'image/Dockerfile.source'
       - 'image/sources.json'
       - 'image/*/compile.sh'
@@ -16,6 +18,13 @@ on:
 permissions:
   contents: read
 jobs:
+  signed-apk-repository:
+    name: Signed APK repository (offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 tests/signed_apk_repository_test.py
   rebuild:
     name: ${{ matrix.component }} (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}

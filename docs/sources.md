@@ -182,3 +182,30 @@ payloads required for the release QCOW2. Both firmware paths can be tested
 by the existing QEMU matrix.
 [OpenSSH release key](https://www.openssh.org/portable.html) ·
 [Signed Limine release](https://github.com/Limine-Bootloader/Limine/releases/tag/v12.11.3)
+
+### Signed APK repository
+
+The planned release repository uses a versioned static HTTPS endpoint. Each
+snapshot contains separate `x86_64/` and `aarch64/` directories with signed
+`Packages.adb` indexes and signed APK files. The maintainer holds the dedicated
+APK signing key offline. The installer receives the APK public key as a PEM
+file. The existing Fortis node release key continues to authenticate node
+release manifests.
+
+[The offline root installer](../image/install-signed-root.sh) takes the
+locally staged snapshot, APK public key, target architecture, package lock,
+and an empty target directory. The lock contains one package name and exact
+version per tab-separated line, including all transitive dependencies. Run the
+installer as root with APK tools v3 in a Docker container with networking
+disabled. Mount the snapshot, public key and lock read-only, and use a
+disposable target directory. Discard the target on failure since APK can
+write files before reporting an error. When installation succeeds, the
+installed inventory must match the lock exactly. Package scripts are disabled.
+
+Run `python3 tests/signed_apk_repository_test.py` to exercise both target
+architectures with disposable signing keys. Docker can fetch the pinned tools
+image on first use. The container itself runs without network access.
+
+Release image assembly has yet to adopt this installer. That requires the
+source-built APKs and their dependency locks, a signed snapshot, and the
+production public key and versioned endpoint.
