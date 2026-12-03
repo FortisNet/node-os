@@ -188,11 +188,13 @@ by the existing QEMU matrix.
 The planned release repository uses a versioned static HTTPS endpoint. Each
 snapshot contains separate `x86_64/` and `aarch64/` directories with signed
 `Packages.adb` indexes and signed APK files. The maintainer holds the dedicated
-APK signing key offline. The installer receives the APK public key as a PEM
-file. The existing Fortis node release key continues to authenticate node
-release manifests.
+APK signing key offline. The installer receives the
+[APK public key](../image/apk-repository-public.pem). Its SHA-256 fingerprint
+over the DER public key is `d9d25f2a8c2bb1a92f606172a8b5e8053568a36c15f685f6f91e4d5b9348ae1b`.
+The existing Fortis node release key continues to authenticate node release
+manifests.
 
-Use `https://<host>/node-os/snapshots/<YYYY-MM-DD>.<revision>/` as the
+Use `https://blockchain.fortisnet.io/node-os/snapshots/<YYYY-MM-DD>.<revision>/` as the
 repository base URL. Take the publication date in UTC using the
 [RFC 3339 full-date format](https://www.rfc-editor.org/rfc/rfc3339.html#section-5.6).
 Start the revision at `1` each day and increment it for each additional
@@ -229,5 +231,4 @@ image on first use. The container itself runs without network access. Run
 local HTTPS server.
 
 Release image assembly has yet to adopt this installer. That requires the
-source-built APKs and their dependency locks, a signed snapshot, and the
-configured production public key and versioned endpoint.
+source-built APKs, their dependency locks, and a published signed snapshot.
