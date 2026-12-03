@@ -86,9 +86,15 @@ class SourcesTest(unittest.TestCase):
         entries = fetch_sources.load_sources(ROOT / "image/sources.json")
         self.assertEqual(set(entries), {
             "linux", "musl", "limine", "openssh", "crun", "nftables",
-            "libnftnl", "libmnl", "wireguard-tools", "e2fsprogs",
+            "libnftnl", "libmnl", "wireguard-tools", "e2fsprogs", "alpine-aports",
         })
-        self.assertNotEqual(entries["linux"].get("status"), "planned")
+        recipe_dir = ROOT / "image"
+        built = {recipe.parent.name for recipe in recipe_dir.glob("*/compile.sh")}
+        inputs = {"linux", "alpine-aports", "libmnl", "libnftnl"}
+        self.assertEqual(set(entries), built | inputs)
+        self.assertEqual(built & inputs, set())
+        for component, entry in entries.items():
+            self.assertIsNone(entry.get("status"), component)
         references = json.loads((ROOT / "image/sources.json").read_text())["references"]
         self.assertEqual(set(references), {"gvisor", "mbedtls"})
         self.assertTrue(all((ROOT / path).is_file() for path in references.values()))

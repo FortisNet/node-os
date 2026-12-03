@@ -79,3 +79,91 @@ Kroah-Hartman's key, fingerprint
 `647F28654894E3BD457199BE38DBBDC86092693E`. Both public keys came from the
 kernel.org Web Key Directory. [Kernel release list](https://www.kernel.org/) ·
 [Kernel.org signature instructions](https://www.kernel.org/signature.html)
+
+## Phase 3 userspace candidates
+
+Build a candidate twice for one architecture. The check compares each
+artifact's SHA-256 across fresh source trees using the same toolchain image
+ID. Toolchain preparation uses Alpine 3.24 packages. Each build verifies
+the source archives and runs without networking.
+
+```sh
+./image/check-source.sh musl linux/amd64 dist/source-check/musl-x86_64
+```
+
+The candidate matrix runs independently of release publication. It builds
+every recipe for both architectures and checks the resulting manifests.
+Limine builds the x86 BIOS and UEFI payloads on either host architecture.
+[Source builds workflow](../.github/workflows/source-builds.yml)
+
+The candidates are build artifacts. The release installer still uses
+Alpine APKs. Package metadata, signatures and the release-image boot
+tests against these candidates are required before switching over.
+
+### musl 1.2.6
+
+The upstream detached signature verified over the release archive with
+fingerprint `836489290BB6B70F99FFDA0556BCDB593020450F`. The pinned Alpine
+recipe supplies the patch series used by Alpine's musl 1.2.6-r3, including
+security and compatibility fixes. The candidate uses `--prefix=/usr`
+for the existing development layout and `--syslibdir=/lib` for the
+existing ELF interpreter path. It retains the architecture-specific
+Alpine library name so the currently installed programs can load it.
+The build runs an existing dynamic executable through the staged loader
+and checks the shared library name.
+[Upstream release](https://www.openwall.com/lists/musl/2026/03/20/1) ·
+[Alpine musl recipe](https://github.com/alpinelinux/aports/blob/b52cea3aa8201f39769a614bd1a3d422eafc8a1c/main/musl/APKBUILD)
+
+### crun 1.31
+
+The detached archive and checksum signatures verified with fingerprint
+`C2428CD75720FACDCF76B6EA17DE5ECB75A1100E`. The host runs the CLI under
+OpenRC, uses the cgroup filesystem directly and needs OCI capability
+handling, seccomp and cgroup device BPF. The build omits systemd and CRIU,
+links the internal libcrun into the CLI and uses the upstream embedded
+BLAKE3 source. The CLI's sealed-memfd re-execution remains enabled.
+[Signed release](https://github.com/containers/crun/releases/tag/1.31)
+
+### nftables and its libraries
+
+The `nftables` 1.1.6 and `libnftnl` 1.3.1 archives verified with the
+Netfilter Core Team fingerprint `8C5F7146A1757A65E2422A94D70D1A666ACF2B21`.
+For `libmnl` 1.0.5, the signature was made in April 2022 while the
+previous Netfilter key `37D964ACC04981C75500FB9BD55D978A8A1420E4` was valid.
+The publisher later marked that key superseded. The signed archive also
+matches the SHA-256 still published on Netfilter's release page.
+The recipe builds `libmnl` and `libnftnl` as shared libraries before linking
+the nft CLI. It preserves JSON output, readline and full GMP arithmetic.
+[Netfilter signing keys](https://www.netfilter.org/about.html#gpg) ·
+[libmnl release checksums](https://www.netfilter.org/projects/libmnl/downloads.html)
+
+### WireGuard tools and e2fsprogs
+
+WireGuard tools 1.0.20260223 verified over the decompressed archive with
+signing fingerprint `AB9942E6D4A4CFC3412620A749FC7012A5DE03AE`. The build
+stages `wg`, which the controller uses for link settings and peer
+statistics. Node OS supplies its own interface setup.
+
+e2fsprogs 1.47.4 verified over the decompressed archive with signing subkey
+`2B69B954DBFE0879288137C9F2F95956950D81A3`, under primary fingerprint
+`3AB057B7E78D945C8C5591FBD36F769BC11804F0`. It keeps the shared ext4
+libraries and uses the existing util-linux UUID and block support. The
+smoke test creates and checks a disposable ext4 filesystem.
+[WireGuard release](https://lists.zx2c4.com/pipermail/wireguard/2026-February/009514.html) ·
+[e2fsprogs archive and signature](https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.4/)
+
+### OpenSSH and Limine
+
+The OpenSSH 10.3p1 archive verified with the OpenSSH release key
+`7168B983815A5EEF59A4ADFD2A3F414E736060BA`. The pinned Alpine recipe
+preserves its downstream security and compatibility patches. The build
+uses the image's existing configuration and helper paths, with PAM and
+Kerberos omitted for the VM's public-key login path. Host key creation
+remains a first-boot operation.
+
+Limine 12.11.3 verified with `05D29860D0A0668AAEFB9D691F3C021BECA23821`.
+It builds the native install utility and the BIOS and UEFI x86_64 disk
+payloads required for the release QCOW2. Both firmware paths can be tested
+by the existing QEMU matrix.
+[OpenSSH release key](https://www.openssh.org/portable.html) ·
+[Signed Limine release](https://github.com/Limine-Bootloader/Limine/releases/tag/v12.11.3)

@@ -194,9 +194,16 @@ Alpine boot files with the source-built kernel. It records the kernel
 release, its source and config hashes, and the GPT root UUID in
 `/etc/fortis-image`. Assembly runs without guest package scripts.
 
-The source manifest records an authenticated upstream Linux 6.18.66 archive
-and planned entries for musl, Limine, OpenSSH, `crun`, nftables, libnftnl,
-libmnl, WireGuard tools and e2fsprogs. The gVisor runtime and Mbed TLS pins
+The Phase 3 build recipes stage candidates for musl, crun,
+nftables and its libraries, WireGuard tools, e2fsprogs, OpenSSH and
+Limine.
+The recipes build from pinned inputs in offline containers. The
+release image still uses Alpine APKs for these components while
+signed package installation is pending. See the
+[source builds and provenance](docs/sources.md#phase-3-userspace-candidates).
+
+The source manifest records the authenticated Linux 6.18.66 archive
+and the userspace inputs. The gVisor runtime and Mbed TLS pins
 stay with their existing build inputs. Source preparation and the offline
 verification gate are separate from image deployment. The roadmap describes
 when source builds will substitute for Alpine packages and what is still
