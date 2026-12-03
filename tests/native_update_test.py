@@ -1045,9 +1045,17 @@ FORTIS_NATIVE_RELEASE_STORE=
         events = [f"{peer} GET 200 /v1/networks/:network" for _ in range(270)]
         events += ["198.51.100.23 GET 429 /v1/prices", f"{peer} GET 200 /unsafe?private=fixture-secret", "@stats 7 2 3"]
         (self.path / "firewall-events").write_text("\n".join(events) + "\n")
+
+        # Keep startup and snapshot polling within one 15-minute firewall window.
+        observation_timeout = 12
+        window_seconds = 15 * 60
+        until_rollover = window_seconds - time.time() % window_seconds
+        if until_rollover <= 20 + observation_timeout:
+            time.sleep(until_rollover + .1)
+
         self.run_action("update", self.release)
         self.assertIn("FORTIS_FIREWALL_AUDIT_STATS=1", self.launched()["config"]["process"]["env"])
-        deadline = time.monotonic() + 12
+        deadline = time.monotonic() + observation_timeout
         while time.monotonic() < deadline:
             report = json.loads(self.keeper("firewall").removeprefix("ok "))
             if report["retained"] == 271 and (path / "firewall.json").exists():
