@@ -50,7 +50,7 @@ jobs:
           # image/node-release.conf, only the orchestrator is built.
           if [ -f image/node-release.conf ] && [ -f image/release-public.pem ]; then images=yes; else images=no; fi
           # A pull request builds images only on its way into main. The image
-          # build downloads from Alpine, GitHub and the scanner's servers, and
+          # build downloads the signed APK snapshot, a cloud seed and tools, and
           # a failure there says nothing about a change on its way to develop.
           # To build images for any branch, start this workflow by hand.
           if [ "$EVENT" = pull_request ] && [ "$BASE" != main ]; then images=no; fi
@@ -202,13 +202,14 @@ jobs:
         with:
           name: x86-kernel
           path: dist/kernel/verified
-      - name: Build the disk image and both container images
+      - name: Build the disk and containers from the pinned signed APK snapshot
         id: build
         timeout-minutes: 30
         env:
           FORTIS_KERNEL_ARTIFACTS: dist/kernel/verified
         run: |
           ./image/build-image.sh dist/node-release image/release-public.pem "dist/$VERSION"
+          sed -n 's/^url=/APK snapshot: /p' image/apk-snapshot.conf >> "$GITHUB_STEP_SUMMARY"
           echo "commit=$(git rev-parse HEAD | cut -c1-12)" >> "$GITHUB_OUTPUT"
       # The next four steps each download their tool (syft or grype) from a
       # GitHub release. That server now and then answers with an error for a

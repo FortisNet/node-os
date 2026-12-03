@@ -282,10 +282,12 @@ installation.
 | `RELEASE_PUBLIC_KEY` | The public half of the key that signed it. The host trusts releases signed by this key and no other, for its whole life |
 | `ORCHESTRATOR_RELEASE` | A release of this repository, `dist/VERSION`, from `make release VERSION=...`. It holds `x86_64/` and `aarch64/` |
 
-The build refuses a node release that the given key did not sign. It builds
-the kernel from the pinned source by default. CI can supply the verified
-build directory with `FORTIS_KERNEL_ARTIFACTS`. The assembler checks the
-source pin, config hash and artifact checksums before packaging the disk.
+The build verifies the bundled node release and installs the system packages
+from the [signed snapshot pin](apk-snapshot.conf), with network access
+disabled during assembly. The x86_64 disk uses the packaged Linux kernel and
+Limine. The assembler checks the kernel source pin, configuration hash and
+checksums. CI passes `FORTIS_KERNEL_ARTIFACTS` to compare the packaged
+kernel with its independent build.
 
 `NODE_RELEASE` likewise holds `x86_64/` and `aarch64/`, from
 `make native-release VERSION=...`, each signed. The build refuses a
@@ -301,9 +303,9 @@ disk. See [The container packaging](#the-container-packaging).
 
 | In the image | From | What it is |
 | --- | --- | --- |
-| `crun` (package) | Alpine | Starts the node and the orchestrator's helpers, each in its own container. There is no container daemon |
-| `wireguard-tools-wg` (package) | Alpine | Configures the kernel interface for the optional WireGuard pilot |
-| `nftables` and its five libraries (packages) | Alpine | The firewall. Reasons are in [packages.host.why](packages.host.why); the build fails when an added package has none |
+| `crun` (package) | Fortis source build | Starts the node and the orchestrator's helpers, each in its own container. There is no container daemon |
+| `wireguard-tools-wg` (package) | Fortis source build | Configures the kernel interface for the optional WireGuard pilot |
+| `nftables` and its libraries (packages) | Signed snapshot | The firewall. Reasons are in [packages.host.why](packages.host.why); the build fails when an added package has none |
 | `/etc/nftables.nft` | [files/nftables.nft](files/nftables.nft) | The rules: from outside, only ports 22, 80 and 443 are reachable |
 | `/usr/libexec/fortis/native-controller` | the orchestrator release | The orchestrator |
 | `/usr/libexec/fortis/fortis-keyd` | the orchestrator release | The identity service. The supervisor starts it as UID/GID 10005. Its persistent store is `/var/lib/fortis/keys` |

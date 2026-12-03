@@ -36,7 +36,7 @@ flowchart LR
    each built on a runner of that family. The gate runs again there first: a
    release is only built from files with a passing report.
 3. **Images.** The disk image and the two container images, from those
-   releases, the pinned node release and Alpine's current packages. Then a
+   releases, the pinned node release and the signed APK snapshot. Then a
    list of the software in each, with exact versions (an SBOM,
    in SPDX format) and a report of known vulnerabilities in it.
 4. **Test.** Each container image is started on a runner of its own
@@ -205,16 +205,16 @@ on its own day, not by a commit.
 [scan.yml](../.github/workflows/scan.yml) therefore scans the published
 `edge` and `latest` images every week. It fails when a package has a high or
 critical vulnerability that Alpine has already fixed. The answer is to
-build and publish new images: a build installs Alpine's current packages,
-so the fix is in them. Findings are listed under **Security**, **Code scanning**, together
+prepare a new signed APK snapshot containing the fix, update the snapshot
+pin, and build and publish new images. Findings are listed under **Security**, **Code scanning**, together
 with those of [CodeQL](../.github/workflows/codeql.yml) and the
 [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/FortisNet/node-os).
 
 For the source-built kernel, follow the upstream stable release and CVE
 announcements in the [source manifest](../image/sources.json). Updating
-Alpine packages alone leaves the default kernel at its source pin. A kernel
-fix requires updating that pin, qualifying the rebuilt disk and shipping a
-new image. The manifest's kernel owner is currently unassigned.
+the userspace does not update the packaged kernel. A kernel fix requires
+updating the source pin, signing a new snapshot, qualifying the disk and
+shipping a new image. The manifest's kernel owner is currently unassigned.
 
 Every image also says what it is, inside: `/etc/fortis-image` holds the
 commit, the orchestrator's version and hash, the node release and its hash,

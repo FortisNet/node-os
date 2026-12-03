@@ -26,17 +26,14 @@
 # from Alpine's ARM disk image. The orchestrator finds out at start whether
 # it runs in a container or on a machine.
 #
-# The x86 disk boots our pinned Linux build. FORTIS_KERNEL_ARTIFACTS can
-# supply kernel build outputs
-# produced by CI. The build verifies their checksums and source and config pins.
+# System packages come from the published snapshot pinned in
+# image/apk-snapshot.conf. Assembly verifies the signatures and installs the
+# locked inventory with networking disabled. The pinned cloud base supplies
+# partitioning and first-boot defaults. The x86 disk gets its kernel and
+# Limine from the signed packages; FORTIS_KERNEL_ARTIFACTS optionally supplies
+# an independent kernel build for comparison.
 #
-# The userspace packages are Alpine's newest at the time of the build: their versions
-# are not pinned in this repository. What an image holds is recorded with it,
-# in its SBOM. docs/next-steps.md says why, and what replaces this.
-#
-# Unlike the boot check image, these add packages, so the root filesystem is
-# mounted while it is built: the build container runs privileged for that.
-# Nothing from the image is executed.
+# The build container runs privileged to mount the scratch disk filesystem.
 set -eu
 
 image_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -75,7 +72,8 @@ output_dir=${FORTIS_IMAGE_DIR:-$image_dir/../dist/image}
 base_url=https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud
 base_sha512_x86_64=82908bad6166949b41be00264c1990952c0df0e746a71d6051e9f8a6dadae56cac505f54fcf61b38db9c32d32face832c7cc9879e44bb935ff804fdc5741d93a
 base_sha512_aarch64=0476de642495fd3a328c79284bfd8389410a12975562862fe2d21931adb5a71b0622b117208d2799fafafdfc442a5a5765f09d970e373b19219e39cd1c8ae678
-tools_image=alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35
+snapshot_pin=$image_dir/apk-snapshot.conf
+snapshot_url=$(field url "$snapshot_pin")
 
 # Named after its commit and carrying it inside, like every image (README.md).
 commit=$(git -C "$image_dir" rev-parse HEAD 2>/dev/null || echo unknown)
@@ -93,34 +91,40 @@ docker info >/dev/null 2>&1 || { echo 'Docker daemon is unavailable.' >&2; exit 
 mkdir -p "$output_dir"
 output_dir=$(CDPATH='' cd -- "$output_dir" && pwd)
 
-kernel_work=$(mktemp -d "$output_dir/.release-kernel.XXXXXXXX")
-trap 'rm -rf -- "$kernel_work"' EXIT
+work=$(mktemp -d "$output_dir/.image-build.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
-if [ -n "${FORTIS_KERNEL_ARTIFACTS:-}" ]; then
-  kernel_artifacts=$(CDPATH='' cd -- "$FORTIS_KERNEL_ARTIFACTS" && pwd)
-else
-  toolchain=$(docker build -q - < "$image_dir/kernel/Dockerfile")
-  kernel_artifacts=$kernel_work/artifacts
-  "$image_dir/kernel/build-kernel.sh" "$toolchain" "$kernel_artifacts"
-fi
-kernel_pin=$(cd "$root_dir" && PYTHONDONTWRITEBYTECODE=1 python3 -c '
+# Use an x86_64 tool image so the packaged Limine utility can update the
+# BIOS boot stages even when the Docker host itself is arm64.
+disk_tools=$(docker build --platform linux/amd64 -q - < "$image_dir/kernel/Dockerfile.disk")
+mkdir "$work/boot"
+
+verify_kernel() {
+  packaged=$work/boot/kernel
+  kernel_pin=$(cd "$root_dir" && PYTHONDONTWRITEBYTECODE=1 python3 -c '
 from pathlib import Path
 from tools.fetch_sources import load_sources
 pin = load_sources(Path("image/sources.json"))["linux"]
 print(pin["version"], pin["sha256"])
 ')
-kernel_version=${kernel_pin% *}
-kernel_release=$(cat "$kernel_artifacts/kernel.release")
-case "$kernel_release" in
-  "$kernel_version"|"$kernel_version"-*) ;;
-  *) echo "Kernel release $kernel_release does not match the Linux pin $kernel_version" >&2; exit 1 ;;
-esac
-if [ "$(field source_sha256 "$kernel_artifacts/kernel.provenance")" != "${kernel_pin#* }" ] ||
-   [ "$(field config_sha256 "$kernel_artifacts/kernel.provenance")" != "$(digest "$image_dir/kernel/config.x86_64")" ]; then
-  echo "Kernel artifacts do not match the pinned source and configuration" >&2
-  exit 1
-fi
-kernel_disk_tools=$(docker build -q - < "$image_dir/kernel/Dockerfile.disk")
+  kernel_version=${kernel_pin% *}
+  kernel_release=$(cat "$packaged/kernel.release")
+  case "$kernel_release" in
+    "$kernel_version"|"$kernel_version"-*) ;;
+    *) echo "Kernel release $kernel_release does not match the Linux pin $kernel_version" >&2; exit 1 ;;
+  esac
+  if [ "$(field source_sha256 "$packaged/kernel.provenance")" != "${kernel_pin#* }" ] ||
+     [ "$(field config_sha256 "$packaged/kernel.provenance")" != "$(digest "$image_dir/kernel/config.x86_64")" ]; then
+    echo "Packaged kernel does not match the pinned source and configuration" >&2
+    exit 1
+  fi
+  if [ -n "${FORTIS_KERNEL_ARTIFACTS:-}" ]; then
+    for artifact in bzImage kernel.release; do
+      cmp "$packaged/$artifact" "$FORTIS_KERNEL_ARTIFACTS/$artifact" ||
+        { echo "Packaged kernel differs from the independent build: $artifact" >&2; exit 1; }
+    done
+  fi
+}
 
 # build_one ARCHITECTURE DISK: one root filesystem, saved as a container
 # image and, when DISK is yes, as a disk image too.
@@ -146,7 +150,14 @@ else
 fi
 [ "$actual_sha512" = "$expected_sha512" ] || { echo "Pinned Alpine $architecture tiny image SHA-512 mismatch." >&2; exit 1; }
 
-docker run --rm --privileged \
+index_sha256=$(field "${architecture}_index_sha256" "$snapshot_pin")
+(cd "$root_dir" && PYTHONDONTWRITEBYTECODE=1 python3 -m tools.stage_apk_snapshot \
+  "$snapshot_url" "$architecture" "$image_dir/package-locks/$architecture.tsv" \
+  "$index_sha256" "$work/$architecture")
+
+docker run --rm --privileged --network none \
+  -v "$work/$architecture:/snapshot:ro" \
+  -v "$work/boot:/boot-artifacts" \
   -v "$output_dir:/out" \
   -v "$image_dir:/image:ro" \
   -v "$node_release/$architecture:/node-release:ro" \
@@ -154,7 +165,7 @@ docker run --rm --privileged \
   -v "$orchestrator/$architecture:/orchestrator:ro" \
   -e "BASE_NAME=$base_name" -e "OUTPUT_NAME=$output_name" -e "ARCHITECTURE=$architecture" -e "DISK=$2" \
   -e "IMAGE_COMMIT=$commit" -e "IMAGE_MODIFIED=$modified" -e "IMAGE_BUILT=$built" \
-  -e "IMAGE_TAG=$container_tag" \
+  -e "IMAGE_TAG=$container_tag" -e "SNAPSHOT_URL=$snapshot_url" -e "INDEX_SHA256=$index_sha256" \
   -e "ORCHESTRATOR_VERSION=$(field version "$orchestrator/$architecture/controller.manifest")" \
   -e "ORCHESTRATOR_SHA256=$(digest "$orchestrator/$architecture/native-controller")" \
   -e "KEYD_SHA256=$(digest "$orchestrator/$architecture/fortis-keyd")" \
@@ -162,8 +173,7 @@ docker run --rm --privileged \
   -e "NODE_SHA256=$(field sha256 "$node_release/$architecture/manifest")" \
   -e "NODE_SOURCE_COMMIT=$(field source_commit "$node_release/$architecture/manifest")" \
   -e "KEY_SHA256=$(digest "$public_key")" \
-  "$tools_image" sh -euc '
-    apk add --no-cache qemu-img e2fsprogs-extra sfdisk python3 zerofree >/dev/null
+  "$disk_tools" sh -euc '
     cd /tmp
     qemu-img convert -O raw "/out/$BASE_NAME" disk.raw
     geometry=$(sfdisk --dump disk.raw | awk -F"[=, ]+" "/type=0FC63DAF-8483-4772-8E79-3D69D8477DE4/ {print \$4, \$6}")
@@ -177,39 +187,29 @@ docker run --rm --privileged \
     mount -o loop root.img /mnt/root
     trap "umount /mnt/root 2>/dev/null || true" EXIT
 
-    # Packages. The image is told what to keep by its own package manager,
-    # working on the mounted files; no script from any package is run.
-    root="apk --root /mnt/root --no-scripts --no-cache"
-    # Security fixes Alpine has published since the base image was made.
-    # Keep the base bootloader. The release kernel is installed separately,
-    # without package scripts.
-    held=$(sed -n "s/^P://p" /mnt/root/lib/apk/db/installed | grep -E "^(linux-|limine-|mkinitfs$)" | tr "\n" " ")
-    $root upgrade --ignore $held >/dev/null
-    # Node OS owns the interface. Block the automatic Alpine ifupdown hook.
-    $root add crun nftables openssh-server wireguard-tools-wg "!ifupdown-ng-wireguard" >/dev/null
-    $root del $(sed -n "s/^\([a-z0-9+._-]*\).*/\1/p" /image/packages.remove | grep -v "^+" | grep -v "^$") >/dev/null
-    [ "$(cat /mnt/root/etc/apk/arch)" = "$ARCHITECTURE" ] || { echo "Base image is not $ARCHITECTURE" >&2; exit 1; }
-    # Reasons: the base, what the host adds, and what differs on this
-    # architecture ("-name" there takes a package of the base list out).
-    cat /image/packages.why /image/packages.host.why > why.all
-    if [ -f "/image/packages.$ARCHITECTURE.why" ]; then
-      sed -n "s/^-//p" "/image/packages.$ARCHITECTURE.why" > absent
-      if [ "$DISK" = yes ]; then
-        # These packages served the Alpine kernel. Its boot files live on
-        # the unmounted ESP and are removed by install-kernel.sh.
-        xargs $root del < absent >/dev/null
-        rm -f /mnt/root/etc/runlevels/boot/modules /mnt/root/etc/runlevels/sysinit/hwdrivers
-        # Tiny Cloud expects root device names from the Alpine initramfs.
-        # Use sysfs to find the actual root device on a direct-boot disk.
-        printf "\nSKIP_INIT_ACTIONS=expand_root\n" >> /mnt/root/etc/tiny-cloud.conf
-        install -m 755 /image/files/fortis-grow-root.openrc /mnt/root/etc/init.d/fortis-grow-root
-        ln -s /etc/init.d/fortis-grow-root /mnt/root/etc/runlevels/boot/fortis-grow-root
-      fi
-      awk -F"\t" "NR==FNR {absent[\$1]=1; next} !(\$1 in absent)" absent why.all > why
-      grep -v "^-" "/image/packages.$ARCHITECTURE.why" >> why
-    else
-      cp why.all why
+    [ "$(cat /mnt/root/etc/apk/arch)" = "$ARCHITECTURE" ] ||
+      { echo "Base image is not $ARCHITECTURE" >&2; exit 1; }
+    lock=/image/package-locks/$ARCHITECTURE.tsv
+    mkdir /verified
+    /image/install-signed-root.sh /snapshot /image/apk-repository-public.pem \
+      "$ARCHITECTURE" "$lock" /verified /image/apk-vendor-keys
+    /image/apply-snapshot-root.sh /mnt/root /verified
+    install -m 644 /image/apk-repository-public.pem /mnt/root/etc/apk/keys/fortis-apk.pub
+    printf "ndx %s%s/Packages.adb\n" "$SNAPSHOT_URL" "$ARCHITECTURE" > /mnt/root/etc/apk/repositories
+    if [ "$DISK" = yes ]; then
+      # Tiny Cloud expects root device names from the former initramfs.
+      # Use sysfs to identify the root device on the direct-boot disk.
+      printf "\nSKIP_INIT_ACTIONS=expand_root\n" >> /mnt/root/etc/tiny-cloud.conf
+      install -m 755 /image/files/fortis-grow-root.openrc /mnt/root/etc/init.d/fortis-grow-root
+      ln -s /etc/init.d/fortis-grow-root /mnt/root/etc/runlevels/boot/fortis-grow-root
+      cp -a /verified/usr/lib/fortis/kernel /boot-artifacts/kernel
+      mkdir /boot-artifacts/limine
+      cp -a /verified/usr/bin/limine /verified/usr/share/limine/BOOTX64.EFI \
+        /verified/usr/share/limine/limine-bios.sys /boot-artifacts/limine/
     fi
+    cat /image/packages.why /image/packages.host.why > why.all
+    printf "fortis-linux\tSource-built Linux kernel for the x86_64 disk\nfortis-limine\tSource-built Limine firmware and installation tool\n" >> why.all
+    awk -F"\t" "NR==FNR {locked[\$1]=1; next} \$1 in locked" "$lock" why.all > why
     : > none
     python3 /image/trim_packages.py /mnt/root/lib/apk/db/installed /mnt/root/etc/apk/world none why plan >/dev/null
     cp plan/packages.tsv "/out/$OUTPUT_NAME.packages.tsv"
@@ -231,6 +231,7 @@ docker run --rm --privileged \
     install -m 644 /image/files/nftables.nft /mnt/root/etc/nftables.nft
     install -d -m 755 /mnt/root/etc/fortis/firewall.d
     install -m 644 /image/files/firewall-enforce.nft /image/files/firewall-observe.nft /mnt/root/usr/share/fortis/
+    install -d -m 755 /mnt/root/etc/ssh/sshd_config.d
     install -m 600 /image/files/sshd-fortis.conf /mnt/root/etc/ssh/sshd_config.d/10-fortis.conf
     ln -sf /etc/init.d/nftables /mnt/root/etc/runlevels/boot/nftables
     ln -sf /etc/init.d/fortis-native /mnt/root/etc/runlevels/default/fortis-native
@@ -238,6 +239,7 @@ docker run --rm --privileged \
       "$ARCHITECTURE" "$IMAGE_COMMIT" "$IMAGE_MODIFIED" "$IMAGE_BUILT" "${BASE_NAME%.qcow2}" "$IMAGE_TAG" \
       "$ORCHESTRATOR_VERSION" "$ORCHESTRATOR_SHA256" "$KEYD_SHA256" "$NODE_VERSION" "$NODE_SHA256" \
       "${NODE_SOURCE_COMMIT:-unknown}" "$KEY_SHA256" > /mnt/root/etc/fortis-image
+    printf "apk_snapshot=%s\napk_index_sha256=%s\n" "$SNAPSHOT_URL" "$INDEX_SHA256" >> /mnt/root/etc/fortis-image
     chmod 644 /mnt/root/etc/fortis-image
     for path in /usr/bin/crun /usr/bin/wg /usr/sbin/nft /usr/sbin/sshd /usr/libexec/fortis/native-controller \
       /usr/libexec/fortis/fortis-keyd /usr/sbin/fortis \
@@ -245,26 +247,34 @@ docker run --rm --privileged \
       [ -e "/mnt/root$path" ] || [ -L "/mnt/root$path" ] || { echo "Missing $path in image" >&2; exit 1; }
     done
     df -m /mnt/root | tail -n 1
-    # The second packaging: the same files, for a container runtime.
-    tar -C /mnt/root --numeric-owner --exclude=./boot --exclude=./lib/modules -cf "/out/$OUTPUT_NAME.rootfs.tar" .
+    if [ "$DISK" = yes ]; then
+      umount /mnt/root
+      e2fsck -fy root.img >/dev/null
+      zerofree root.img
+      dd if=root.img of=disk.raw bs=512 seek="$start" conv=notrunc status=none
+      qemu-img convert -O qcow2 -c disk.raw "/out/$OUTPUT_NAME.tmp"
+      qemu-img check "/out/$OUTPUT_NAME.tmp" >/dev/null
+      qemu-img info "/out/$OUTPUT_NAME.tmp" | sed -n "1,4p"
+      # The container has no boot packages. Remove them through APK so its
+      # installed inventory matches its files, without changing the disk.
+      mount -o loop root.img /mnt/root
+      apk --root /mnt/root --no-scripts --network=no --cache=no \
+        --repositories-file /dev/null del fortis-linux fortis-limine >/dev/null
+    fi
+    tar -C /mnt/root --numeric-owner --exclude=./boot --exclude=./lib/modules --exclude=./usr/lib/modules \
+      -cf "/out/$OUTPUT_NAME.rootfs.tar" .
     umount /mnt/root
     trap - EXIT
-    [ "$DISK" = yes ] || exit 0
-    e2fsck -fy root.img >/dev/null
-    zerofree root.img
-    dd if=root.img of=disk.raw bs=512 seek="$start" conv=notrunc status=none
-    qemu-img convert -O qcow2 -c disk.raw "/out/$OUTPUT_NAME.tmp"
-    qemu-img check "/out/$OUTPUT_NAME.tmp" >/dev/null
-    qemu-img info "/out/$OUTPUT_NAME.tmp" | sed -n "1,4p"
   '
 if [ "$2" = yes ]; then
+  verify_kernel
   docker run --rm --privileged --network none \
     -v "$image_dir/kernel/install-kernel.sh:/install-kernel.sh:ro" \
     -v "$output_dir/$output_name.tmp:/original.qcow2:ro" \
-    -v "$kernel_artifacts:/kernel:ro" -v "$kernel_work:/out" \
-    "$kernel_disk_tools" /install-kernel.sh /original.qcow2 /kernel /out/release.qcow2
+    -v "$work/boot:/boot-artifacts:ro" -v "$work:/out" \
+    "$disk_tools" /install-kernel.sh /original.qcow2 /boot-artifacts/kernel /out/release.qcow2 /boot-artifacts/limine
   # Only expose the final release name and checksum after installing the kernel.
-  mv "$kernel_work/release.qcow2" "$output_dir/$output_name"
+  mv "$work/release.qcow2" "$output_dir/$output_name"
   rm -f -- "$output_dir/$output_name.tmp"
   (cd "$output_dir" && printf '%s  %s\n' "$(digest "$output_name")" "$output_name" > "$output_name.sha256")
   echo "Disk image: $output_dir/$output_name"

@@ -1,9 +1,9 @@
 # Pinned upstream sources
 
 [image/sources.json](../image/sources.json) records the external components in
-the first round of Node OS source builds. The x86_64 release disk builds
-its default kernel from the Linux entry. Alpine packages supply the
-userspace and the kernel for the separate boot-check image.
+the first round of Node OS source builds. The x86_64 release disk uses the
+source-built kernel from the signed APK snapshot. The separate boot-check
+image uses Alpine packages for its kernel and userspace.
 
 | Field | Purpose |
 | --- | --- |
@@ -269,5 +269,10 @@ offline installation for each architecture before exposing the snapshot.
 snapshot without network access and uses a verified Node OS image seed to
 supply the existing first-boot configuration. The x86_64 disk uses the
 packaged kernel and Limine firmware. The aarch64 container lock omits those
-boot packages. The release workflow still needs to switch to the published
-signed snapshot.
+boot packages. [The release build](../image/build-image.sh) pins the published
+snapshot and both index digests in [`image/apk-snapshot.conf`](../image/apk-snapshot.conf).
+It stages every locked APK over HTTPS and verifies the index, package
+signatures and inventory with network access disabled. The two vendor public
+keys are scoped to verifying the inherited APKs listed by the Fortis-signed
+index. CI compares the packaged kernel with an independent build from the
+same pin before installing it on the disk.

@@ -2,13 +2,16 @@
 # Read an already assembled Node OS disk and verified kernel build outputs.
 # Assemble a disk whose kernel mounts its root partition directly.
 # Leave the input disk untouched. Run as root on Linux with
-# the tools in Dockerfile.disk. Never execute a program from the guest.
+# the tools in Dockerfile.disk. Optional Limine files come from the signed
+# package and must include the native x86_64 Limine installation utility.
 set -eu
 
-[ "$#" -eq 3 ] || { echo "Usage: $0 ORIGINAL.qcow2 KERNEL_DIRECTORY NEW.qcow2" >&2; exit 2; }
+[ "$#" -eq 3 ] || [ "$#" -eq 4 ] ||
+  { echo "Usage: $0 ORIGINAL.qcow2 KERNEL_DIRECTORY NEW.qcow2 [LIMINE_DIRECTORY]" >&2; exit 2; }
 disk=$1
 kernel=$2
 output=$3
+limine=${4:-}
 [ -f "$disk" ] && [ -d "$kernel" ] || exit 2
 if [ -e "$output" ] || [ -L "$output" ]; then
   echo "Disk already exists: $output" >&2
@@ -110,6 +113,11 @@ mcopy -i "$efi_image" "$kernel/bzImage" ::/vmlinuz-fortis
 mcopy -o -i "$efi_image" "$tmp/fortis.conf" ::/limine/limine.conf
 e2fsck -fn "$tmp/root.img" >/dev/null
 dd if="$tmp/root.img" of="$tmp/disk.raw" bs=512 seek="$root_start" conv=notrunc status=none
+if [ -n "$limine" ]; then
+  mcopy -o -i "$efi_image" "$limine/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+  mcopy -o -i "$efi_image" "$limine/limine-bios.sys" ::/limine/limine-bios.sys
+  "$limine/limine" bios-install "$tmp/disk.raw" 2
+fi
 qemu-img convert -f raw -O qcow2 -c "$tmp/disk.raw" "$stage"
 qemu-img check "$stage"
 chmod 644 "$stage"
