@@ -9,6 +9,8 @@ on:
       - 'image/check-source.sh'
       - 'image/install-signed-root.sh'
       - 'tests/signed_apk_repository_test.py'
+      - 'tests/stage_apk_snapshot_test.py'
+      - 'tools/stage_apk_snapshot.py'
       - 'image/Dockerfile.source'
       - 'image/sources.json'
       - 'image/*/compile.sh'
@@ -19,12 +21,15 @@ permissions:
   contents: read
 jobs:
   signed-apk-repository:
-    name: Signed APK repository (offline)
+    name: Signed APK repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: python3 tests/signed_apk_repository_test.py
+      - name: Check HTTPS snapshot staging on loopback
+        run: python3 tests/stage_apk_snapshot_test.py
+      - name: Check package installation with networking disabled
+        run: python3 tests/signed_apk_repository_test.py
   rebuild:
     name: ${{ matrix.component }} (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}

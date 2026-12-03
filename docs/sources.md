@@ -204,6 +204,14 @@ A release build pins the full snapshot URL. Keep published snapshots
 immutable and available for as long as their images must be rebuildable.
 The snapshot identifier is independent of the Node OS release version.
 
+From the repository root, stage one architecture with
+`python3 -m tools.stage_apk_snapshot URL ARCH LOCK_TSV INDEX_SHA256 OUTPUT`.
+Supply the SHA-256 of the signed index from the release pins. The tool checks
+that digest before downloading the packages named by the lock. It connects
+directly to the configured HTTPS endpoint and rejects redirects. The
+installer then authenticates the index and packages offline. Use a new
+output directory under an existing parent for each staging run.
+
 [The offline root installer](../image/install-signed-root.sh) takes the
 locally staged snapshot, APK public key, target architecture, package lock,
 and an empty target directory. The lock contains one package name and exact
@@ -216,8 +224,10 @@ installed inventory must match the lock exactly. Package scripts are disabled.
 
 Run `python3 tests/signed_apk_repository_test.py` to exercise both target
 architectures with disposable signing keys. Docker can fetch the pinned tools
-image on first use. The container itself runs without network access.
+image on first use. The container itself runs without network access. Run
+`python3 tests/stage_apk_snapshot_test.py` to check the transport against a
+local HTTPS server.
 
 Release image assembly has yet to adopt this installer. That requires the
 source-built APKs and their dependency locks, a signed snapshot, and the
-production public key and versioned endpoint.
+configured production public key and versioned endpoint.
