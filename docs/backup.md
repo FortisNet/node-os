@@ -43,8 +43,11 @@ operator's job.
 
 Run [the backup plan runner](../tools/run-backup-plan.sh) from a scheduler in an
 environment with `fortis`, `restic`, `flock`, and access to the backup spool.
-For a container, **FORTIS_BACKUP_COMMAND** can name a wrapper around
-`docker exec`. The backup spool must also be available to the runner.
+The runner uses `fortis backup-dir` to read the host's backup directory.
+Node OS sets this directory with `FORTIS_NATIVE_BACKUPS` in its orchestrator
+configuration. For a container, `FORTIS_BACKUP_COMMAND` can name a wrapper
+around `docker exec` that forwards both the directory query and the backup
+command. Make the directory available to the runner at the reported path.
 Initialize a private Restic repository and give the runner
 `RESTIC_REPOSITORY`, a protected `RESTIC_PASSWORD_FILE`, any object-store
 credentials, and a unique `FORTIS_BACKUP_HOST`.
@@ -52,8 +55,7 @@ credentials, and a unique `FORTIS_BACKUP_HOST`.
 Schedule it every six hours as a starting policy. The runner defaults to
 online backups and retains 14 daily and eight weekly recovery points.
 Set `FORTIS_BACKUP_KEEP_DAILY`, `FORTIS_BACKUP_KEEP_WEEKLY`, or
-`FORTIS_BACKUP_MODE` to change the policy. Set `FORTIS_BACKUP_ROOT` if the
-controller uses a custom spool. A failed upload leaves the local copy
+`FORTIS_BACKUP_MODE` to change the policy. A failed upload leaves the local copy
 available for recovery. The runner promotes a Restic snapshot into the
 restore set only after upload succeeds, then removes its local copy and
 expires older snapshot references. Schedule `restic prune`

@@ -6,7 +6,6 @@ umask 077
 : "${RESTIC_REPOSITORY:?set the private restic repository}"
 : "${FORTIS_BACKUP_HOST:?set a stable and unique backup host name}"
 fortis=${FORTIS_BACKUP_COMMAND:-fortis}
-backup_root=${FORTIS_BACKUP_ROOT:-/var/lib/fortis/state/backups}
 mode=${FORTIS_BACKUP_MODE:-data_backup}
 daily=${FORTIS_BACKUP_KEEP_DAILY:-14}
 weekly=${FORTIS_BACKUP_KEEP_WEEKLY:-8}
@@ -21,6 +20,11 @@ case "$FORTIS_BACKUP_HOST" in
   *[!a-zA-Z0-9._-]*) echo "Invalid backup host name" >&2; exit 2 ;;
 esac
 
+backup_root=$("$fortis" backup-dir)
+case "$backup_root" in
+  /*) ;;
+  *) echo "Node OS did not report an absolute backup directory" >&2; exit 1 ;;
+esac
 backup_root=$(cd -- "$backup_root" && pwd -P)
 command -v restic >/dev/null
 exec 9>"$backup_root/.backup-plan.lock"

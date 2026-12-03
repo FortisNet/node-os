@@ -3473,7 +3473,8 @@ int main(int argc, char** argv) {
                             (std::string_view(argv[2]) == "update" && std::string_view(argv[3]) == "--unsigned")))),
         "usage: native-controller CONFIG "
         "start|stop|update|update-commit|auto-update|cache|service|env|firewall|wireguard|sandbox|recover|status|adopt|"
-        "retry|supervise|certificates|node_backup|data_backup|restore|releases|fetch|console|first-boot|keeper "
+        "retry|supervise|certificates|node_backup|data_backup|backup-dir|restore|releases|fetch|console|first-boot|"
+        "keeper "
         "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]|--unsigned /absolute/FOLDER]");
     const fs::path config = argv[1];
     const std::string action = argv[2];
@@ -3495,6 +3496,11 @@ int main(int argc, char** argv) {
     if (action == "cache" && argc == 4 && std::string_view(argv[3]) == "stats") {
       // Read-only so an operator can see expiry even during an update.
       std::cout << KeeperRequest(Configure(config, true).root, "cache-stats", 2) << '\n';
+      return 0;
+    }
+    if (action == "backup-dir") {
+      Require(argc == 3, "usage: native-controller CONFIG backup-dir");
+      std::cout << Configure(config, true).backups.string() << '\n';
       return 0;
     }
     if (action == "first-boot") {

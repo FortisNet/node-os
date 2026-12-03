@@ -602,14 +602,20 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertEqual(len((self.database / 'fortis.kv').read_bytes()), 70000)
 
     def test_live_data_backup_keeps_the_pid_and_both_checkpoint_logs(self):
+        self.assertEqual(self.run_action('backup-dir').stdout, f"{self.root / 'backups'}\n")
+        spool = self.path / 'custom-backups'
+        with self.config.open('a') as config:
+            config.write(f'FORTIS_NATIVE_BACKUPS={spool}\n')
         self.run_action('update', self.release)
         self.seed_database()
         prices = self.database / 'prices-v1'
         prices.mkdir()
         (prices / 'fortis.kv').write_bytes(b'prices checkpoint')
         before = self.keeper('state')
+        self.assertEqual(self.run_action('backup-dir').stdout, f'{spool}\n')
         output = self.run_action('data_backup').stdout
         folder = Path(output.split('Backup written: ')[1].strip())
+        self.assertEqual(folder.parent, spool)
         self.assertEqual(self.keeper('state'), before)
         self.assertEqual(self.health()['status'], 200)
         self.assertEqual((folder / 'fortis.kv').read_bytes(), (self.database / 'fortis.kv').read_bytes())
