@@ -192,6 +192,18 @@ APK signing key offline. The installer receives the APK public key as a PEM
 file. The existing Fortis node release key continues to authenticate node
 release manifests.
 
+Use `https://<host>/node-os/snapshots/<YYYY-MM-DD>.<revision>/` as the
+repository base URL. Take the publication date in UTC using the
+[RFC 3339 full-date format](https://www.rfc-editor.org/rfc/rfc3339.html#section-5.6).
+Start the revision at `1` each day and increment it for each additional
+snapshot published that day. For example, snapshot `2026-12-03.1` has indexes
+at `/node-os/snapshots/2026-12-03.1/x86_64/Packages.adb` and
+`/node-os/snapshots/2026-12-03.1/aarch64/Packages.adb`, following the
+[APK v3 repository layout](https://github.com/alpinelinux/apk-tools/blob/master/doc/apk-repositories.5.scd).
+A release build pins the full snapshot URL. Keep published snapshots
+immutable and available for as long as their images must be rebuildable.
+The snapshot identifier is independent of the Node OS release version.
+
 [The offline root installer](../image/install-signed-root.sh) takes the
 locally staged snapshot, APK public key, target architecture, package lock,
 and an empty target directory. The lock contains one package name and exact
