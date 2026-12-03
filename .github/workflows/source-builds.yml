@@ -11,6 +11,7 @@ on:
       - 'image/sources.json'
       - 'image/*/compile.sh'
       - 'image/*/Dockerfile'
+      - 'image/busybox/*.patch'
       - 'tools/fetch_sources.py'
 permissions:
   contents: read
@@ -22,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [musl, crun, nftables, wireguard-tools, e2fsprogs, openssh, limine]
+        component: [musl, busybox, crun, nftables, wireguard-tools, e2fsprogs, openssh, limine]
         platform: [linux/amd64, linux/arm64]
         include:
           - platform: linux/amd64

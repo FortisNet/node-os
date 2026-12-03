@@ -194,9 +194,9 @@ Alpine boot files with the source-built kernel. It records the kernel
 release, its source and config hashes, and the GPT root UUID in
 `/etc/fortis-image`. Assembly runs without guest package scripts.
 
-The Phase 3 build recipes stage candidates for musl, crun,
+The Phase 3 build recipes stage candidates for musl, BusyBox, crun,
 nftables and its libraries, WireGuard tools, e2fsprogs, OpenSSH and
-Limine.
+Limine. The BusyBox candidate includes a fix for CVE-2025-60876.
 The recipes build from pinned inputs in offline containers. The
 release image still uses Alpine APKs for these components while
 signed package installation is pending. See the

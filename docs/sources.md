@@ -89,6 +89,7 @@ the source archives and runs without networking.
 
 ```sh
 ./image/check-source.sh musl linux/amd64 dist/source-check/musl-x86_64
+./image/check-source.sh busybox linux/arm64 dist/source-check/busybox-aarch64
 ```
 
 The candidate matrix runs independently of release publication. It builds
@@ -113,6 +114,20 @@ The build runs an existing dynamic executable through the staged loader
 and checks the shared library name.
 [Upstream release](https://www.openwall.com/lists/musl/2026/03/20/1) ·
 [Alpine musl recipe](https://github.com/alpinelinux/aports/blob/b52cea3aa8201f39769a614bd1a3d422eafc8a1c/main/musl/APKBUILD)
+
+### BusyBox 1.37.0
+
+The upstream detached signature verified with Denis Vlasenko's fingerprint
+`C9E9416F76E610DBD09D040F47B70C55ACC9965B`. The appliance uses the Alpine
+1.37.0-r32 recipe pin as the baseline for features and applies the fix for
+CVE-2025-60876 carried by Buildroot. The build retains the Alpine applet
+configuration and links the helper executables against the Alpine ABI.
+It stages the main binary, `bbsuid` and `ssl_client` for later packaging.
+Shell execution and expected boot and provisioning applets are checked in
+the offline build.
+[Upstream archive and signature](https://busybox.net/downloads/) ·
+[Alpine BusyBox recipe](https://github.com/alpinelinux/aports/blob/b52cea3aa8201f39769a614bd1a3d422eafc8a1c/main/busybox/APKBUILD) ·
+[Buildroot backport](https://lists.busybox.net/pipermail/buildroot/2026-February/797350.html)
 
 ### crun 1.31
 

@@ -8,7 +8,7 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 component=$1 platform=$2 output=$3
 case "$platform" in linux/amd64|linux/arm64) ;; *) exit 2 ;; esac
 case "$component" in
-  musl) dockerfile=$here/Dockerfile.source ;;
+  busybox|musl) dockerfile=$here/Dockerfile.source ;;
   crun|e2fsprogs|limine|nftables|openssh|wireguard-tools) dockerfile=$here/$component/Dockerfile ;;
   *) echo "Unknown component: $component" >&2; exit 2 ;;
 esac

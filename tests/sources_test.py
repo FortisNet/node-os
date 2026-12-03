@@ -86,7 +86,7 @@ class SourcesTest(unittest.TestCase):
         entries = fetch_sources.load_sources(ROOT / "image/sources.json")
         self.assertEqual(set(entries), {
             "linux", "musl", "limine", "openssh", "crun", "nftables",
-            "libnftnl", "libmnl", "wireguard-tools", "e2fsprogs", "alpine-aports",
+            "libnftnl", "libmnl", "wireguard-tools", "e2fsprogs", "busybox", "alpine-aports",
         })
         recipe_dir = ROOT / "image"
         built = {recipe.parent.name for recipe in recipe_dir.glob("*/compile.sh")}

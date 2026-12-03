@@ -24,5 +24,6 @@ and copyright notices apply to those parts:
   https://github.com/FortisNet/node-os for those files and docs/kernel.md
   for the build instructions.
 - The userspace candidate recipes are under image/ and their upstream
-  sources and licenses are pinned in image/sources.json. See docs/sources.md
-  for provenance and build steps.
+  sources and licenses are pinned in image/sources.json. The BusyBox
+  backport retains GPL-2.0-only and its accompanying patch is under
+  image/busybox/. See docs/sources.md for provenance and build steps.

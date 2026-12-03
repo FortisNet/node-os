@@ -39,7 +39,8 @@ Keep Alpine's layout and tools for now, but stop taking binaries from Alpine's s
 The [source manifest and fetch tool](sources.md) are in place. Linux has a
 verified source pin. The x86_64 release disk [boots the source-built
 kernel](kernel.md) directly from the GPT root PARTUUID, with built-in
-drivers. CI checks the kernel builds and the packaged disk. Phase 3 adds the pinned userspace recipes to the [source candidate checks](sources.md#phase-3-userspace-candidates).
+drivers. CI checks the kernel builds and the packaged disk. Phase 3 adds the pinned userspace recipes and the BusyBox security
+backport to the [source candidate checks](sources.md#phase-3-userspace-candidates).
 Release assembly still uses Alpine packages while signed package
 installation and full image comparisons are pending. Further driver changes depend on the
 [cloud hardware evidence](../CLOUD_PROVIDERS_REQUIREMENTS.md).

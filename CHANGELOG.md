@@ -13,7 +13,8 @@ their own history in the node repository.
 ### Added
 
 - [Offline userspace candidate builds](docs/sources.md#phase-3-userspace-candidates)
-  compare two builds per architecture. The release images still use Alpine APKs.
+  compare two builds per architecture. The BusyBox candidate carries the fix
+  for CVE-2025-60876. The release images still use Alpine APKs.
 
 - The x86_64 release disk boots [Linux built from pinned source](docs/kernel.md).
   CI compares two offline kernel builds and boots the release disk under

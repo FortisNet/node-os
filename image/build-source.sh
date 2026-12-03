@@ -6,9 +6,9 @@ set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH='' cd -- "$here/.." && pwd)
-[ "$#" -eq 3 ] || { echo "Usage: $0 crun|e2fsprogs|limine|musl|nftables|openssh|wireguard-tools TOOLCHAIN_IMAGE_ID NEW_OUTPUT_DIRECTORY" >&2; exit 2; }
+[ "$#" -eq 3 ] || { echo "Usage: $0 busybox|crun|e2fsprogs|limine|musl|nftables|openssh|wireguard-tools TOOLCHAIN_IMAGE_ID NEW_OUTPUT_DIRECTORY" >&2; exit 2; }
 component=$1
-case "$component" in crun|e2fsprogs|limine|musl|nftables|openssh|wireguard-tools) ;; *) echo "Unknown component: $component" >&2; exit 2 ;; esac
+case "$component" in busybox|crun|e2fsprogs|limine|musl|nftables|openssh|wireguard-tools) ;; *) echo "Unknown component: $component" >&2; exit 2 ;; esac
 toolchain=$2
 printf '%s\n' "$toolchain" | grep -Eq '^sha256:[0-9a-f]{64}$' ||
   { echo "Expected a full Docker toolchain image ID" >&2; exit 2; }
@@ -28,7 +28,7 @@ trap 'exit 1' HUP INT TERM
 
 set --
 case "$component" in
-  musl|openssh)
+  busybox|musl|openssh)
     aports=$(python3 "$root/tools/fetch_sources.py" alpine-aports)
     set -- -v "$aports:/inputs/aports.tar.gz:ro" -e "APORTS_COMMIT=${aports##*/}"
     ;;
