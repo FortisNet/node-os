@@ -97,7 +97,9 @@ trap 'exit 1' HUP INT TERM
 # Use an x86_64 tool image so the packaged Limine utility can update the
 # BIOS boot stages even when the Docker host itself is arm64.
 disk_tools=$(docker build --platform linux/amd64 -q - < "$image_dir/kernel/Dockerfile.disk")
-mkdir "$work/boot"
+# Keep these directories owned by the caller so the EXIT trap can remove
+# their contents after the privileged container writes the boot files.
+mkdir -p "$work/boot/kernel" "$work/boot/limine"
 
 verify_kernel() {
   packaged=$work/boot/kernel
@@ -202,9 +204,11 @@ docker run --rm --privileged --network none \
       printf "\nSKIP_INIT_ACTIONS=expand_root\n" >> /mnt/root/etc/tiny-cloud.conf
       install -m 755 /image/files/fortis-grow-root.openrc /mnt/root/etc/init.d/fortis-grow-root
       ln -s /etc/init.d/fortis-grow-root /mnt/root/etc/runlevels/boot/fortis-grow-root
-      cp -a /verified/usr/lib/fortis/kernel /boot-artifacts/kernel
-      mkdir /boot-artifacts/limine
-      cp -a /verified/usr/bin/limine /verified/usr/share/limine/BOOTX64.EFI \
+      for artifact in bzImage kernel.release kernel.provenance SHA256SUMS; do
+        install -m 644 "/verified/usr/lib/fortis/kernel/$artifact" /boot-artifacts/kernel/
+      done
+      install -m 755 /verified/usr/bin/limine /boot-artifacts/limine/
+      install -m 644 /verified/usr/share/limine/BOOTX64.EFI \
         /verified/usr/share/limine/limine-bios.sys /boot-artifacts/limine/
     fi
     cat /image/packages.why /image/packages.host.why > why.all
