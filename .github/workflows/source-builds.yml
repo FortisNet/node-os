@@ -17,6 +17,7 @@ on:
       - 'image/*/compile.sh'
       - 'image/*/Dockerfile'
       - 'image/busybox/*.patch'
+      - 'image/busybox/package-busybox.sh'
       - 'tools/fetch_sources.py'
 permissions:
   contents: read
@@ -55,3 +56,19 @@ jobs:
         run: |
           export FORTIS_SOURCE_JOBS=$(nproc)
           ./image/check-source.sh "$COMPONENT" "$PLATFORM" dist/source-check | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Compare BusyBox APKs from both builds
+        if: matrix.component == 'busybox'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          aports=$(python3 tools/fetch_sources.py alpine-aports)
+          docker run --rm --network none --platform "$PLATFORM" \
+            -v "$aports:/aports.tar.gz:ro" \
+            -v "$PWD/image/busybox/package-busybox.sh:/packager:ro" \
+            -v "$PWD/dist/source-check:/builds:ro" \
+            alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35 sh -euc '
+              /packager /builds/first /aports.tar.gz /tmp/first
+              /packager /builds/second /aports.tar.gz /tmp/second
+              diff -r /tmp/first /tmp/second
+              cat /tmp/first/packages.tsv
+            '

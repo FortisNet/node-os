@@ -238,5 +238,15 @@ image, release string, provenance, and checksums under
 For offline signing, the maintainer supplies the dedicated key as the fourth
 argument. The recipe prints the package name and version as one lock row.
 
+[The BusyBox package recipe](../image/busybox/package-busybox.sh) produces
+`busybox`, `busybox-binsh`, `busybox-suid`, `busybox-openrc`,
+`busybox-mdev-openrc`, and `ssl_client` from the verified BusyBox build and
+its pinned aports inputs. Run it with APK tools v3 in a container for the
+target architecture with networking disabled. The APK version
+`1.37.0_p1-r0` identifies Node OS's patched package family. The output
+includes the package lock rows and a list of BusyBox applet paths for root
+assembly. Root assembly must create those applet links after installing the
+full package set and preserve paths already owned by another package.
+
 Release image assembly has yet to adopt this installer. That requires the
 source-built APKs, their dependency locks, and a published signed snapshot.
