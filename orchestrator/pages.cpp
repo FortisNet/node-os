@@ -410,6 +410,8 @@ std::string RenderNodeJson(const HostFacts& facts) {
   for (const auto& service : facts.services) {
     if (out.back() != '[') out += ',';
     out += "{\"name\":" + Quote(service.name) + ",\"enabled\":" + (service.enabled ? "true" : "false");
+    if (!service.description.empty() && service.id != "wireguard")
+      out += ",\"description\":" + Quote(service.description);
     if (!service.id.empty())
       out += ",\"id\":" + Quote(service.id) + ",\"page\":" + Quote(service.link) + ",\"api\":" + Quote(service.api);
     out += '}';

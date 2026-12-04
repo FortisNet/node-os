@@ -129,8 +129,8 @@ continues to serve that report while the node is stopped.
 
 ## Node service controls
 
-All nine services default to on in the current node executable. To
-disable one, pass its ID to `fortis service off`. To restore it, use
+The installed Node release defines its services and their defaults. To
+disable a service, pass its ID to `fortis service off`. To enable it, use
 `fortis service on`. For example:
 
 ```sh
@@ -145,9 +145,8 @@ docker exec fortis-node fortis service off ai
 docker exec fortis-node fortis service on ai
 ```
 
-`fortis help` lists the IDs `prices`, `news`, `ai`, `networks`, `wallet`,
-`cross-chain`, `stocks`, `dash-payments`
-and `sandbox`. [Service IDs, settings, and routes](https://github.com/FortisNet/node/blob/main/docs/node-home.md#service-list)
+The running node reports its IDs on the **Services** screen and in
+`/node.json`. [Service IDs, settings, and routes](https://github.com/FortisNet/node/blob/main/docs/node-home.md#service-list)
 
 To do this in the console, run `doas fortis` on a machine or
 `docker exec -it fortis-node fortis` in Docker. Use **Left** and **Right**
@@ -156,11 +155,17 @@ to toggle it. On **Actions**, press **Enter** to run the selected command.
 When it asks for a version or folder, enter a value or submit a blank line
 to cancel. Actions such as update and restore ask for confirmation.
 
-The command saves the setting in `/etc/fortis/node.env`. If the service
-state changes on a running node, expect a short interruption while the
-node restarts. A stopped node applies the setting on its next start.
-Settings survive `docker restart` of the same container. When creating a
-replacement container, pass your chosen service settings at first boot.
+Node OS saves preferences by ID in its private operator settings and passes
+them to Node at startup. Existing service variables in `/etc/fortis/node.env`
+are translated at launch. An explicit ID preference overrides its legacy
+setting. Releases that still read the original variables receive compatible
+values. Node can ignore a preference for a service its release does not offer.
+
+If a running service changes state, expect a short restart. Node OS checks the
+reported state and restores the previous settings if the node rejects the change.
+For a stopped node, use an ID supported by the installed release. It will read
+the saved preference at startup. Preferences survive container replacement
+when the same persistent host state is mounted.
 
 The node serves its own list at `/node-services.json`. Node OS reads it
 and publishes the same `services` list in `/node.json`, on the first page,

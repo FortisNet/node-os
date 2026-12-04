@@ -55,24 +55,20 @@ struct NodeService {
   bool enabled = false;
   std::string id{}, api{};
 };
-/** Display details for known service names. The node reports which exist and are enabled. */
-struct NodeServiceDetails {
-  const char *name, *description, *link, *id, *setting;
+/** Compatibility for releases and first-boot configurations that use legacy service variables. */
+struct LegacyNodeService {
+  const char *id, *setting, *name, *link;
 };
-inline constexpr NodeServiceDetails kNodeServices[] = {
-    {"Price discovery", "Prices, history, candles and token discovery", "/doc", "prices",
-     "FORTIS_NATIVE_PRICE_ROUTE_CANARY"},
-    {"News & media", "Publisher feeds, articles and reactions", "/doc", "news", "FORTIS_NATIVE_NEWS_CANARY"},
-    {"AI models", "Model-backed conversations", "/ai", "ai", "FORTIS_NATIVE_AI_CANARY"},
-    {"Network catalog", "Supported networks and their capabilities", "/networks", "networks",
-     "FORTIS_NATIVE_NETWORK_CATALOG"},
-    {"Wallet & chain data", "Balances, transfers, NFTs, transactions", "/doc", "wallet",
-     "FORTIS_NATIVE_ADDRESS_CANARY"},
-    {"Cross-chain quotes", "Routes from configured swap providers", "/doc", "cross-chain",
-     "FORTIS_NATIVE_CROSS_CHAIN_CANARY"},
-    {"Tokenized stocks", "Stock and instrument interfaces", "/doc", "stocks", "FORTIS_NATIVE_ROBINHOOD_CANARY"},
-    {"Dash payments", "Payment resolution and proofs", "/doc", "dash-payments", "FORTIS_NATIVE_DASHPAY_CANARY"},
-    {"Sandboxes", "Isolated places for agents' applications", "/sandbox", "sandbox", "FORTIS_NATIVE_SANDBOX_CANARY"},
+inline constexpr LegacyNodeService kLegacyNodeServices[] = {
+    {"prices", "FORTIS_NATIVE_PRICE_ROUTE_CANARY", "Price discovery", "/doc"},
+    {"news", "FORTIS_NATIVE_NEWS_CANARY", "News & media", "/doc"},
+    {"ai", "FORTIS_NATIVE_AI_CANARY", "AI models", "/ai"},
+    {"networks", "FORTIS_NATIVE_NETWORK_CATALOG", "Network catalog", "/networks"},
+    {"wallet", "FORTIS_NATIVE_ADDRESS_CANARY", "Wallet & chain data", "/doc"},
+    {"cross-chain", "FORTIS_NATIVE_CROSS_CHAIN_CANARY", "Cross-chain quotes", "/doc"},
+    {"stocks", "FORTIS_NATIVE_ROBINHOOD_CANARY", "Tokenized stocks", "/doc"},
+    {"dash-payments", "FORTIS_NATIVE_DASHPAY_CANARY", "Dash payments", "/doc"},
+    {"sandbox", "FORTIS_NATIVE_SANDBOX_CANARY", "Sandboxes", "/sandbox"},
 };
 /** Everything the pages say, gathered by the administrator's side. */
 struct HostFacts {

@@ -139,7 +139,7 @@ bool FirstBoot(const fs::path& config, const fs::path& prefix) {
   for (const auto& [key, value] : overrides) {
     Require(Token(key, 100) && value.find('\n') == std::string::npos && value.size() <= 2048,
             "invalid first-boot setting");
-    const bool node_service = std::any_of(std::begin(kNodeServices), std::end(kNodeServices),
+    const bool node_service = std::any_of(std::begin(kLegacyNodeServices), std::end(kLegacyNodeServices),
                                           [&](const auto& service) { return key == service.setting; });
     (key.starts_with("FORTIS_NATIVE_") && !node_service ? host : node)[key] = value;
   }
