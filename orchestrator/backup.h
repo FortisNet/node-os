@@ -2,11 +2,17 @@
 
 #include "native_control_support.h"
 #include <set>
+#include <sys/un.h>
 
 namespace fortis::host::updates {
 
 /** Name of the manifest file at the top of every backup folder. */
 inline constexpr char kBackupManifest[] = "fortis-backup.manifest";
+sockaddr_un DataBackupAddress(const fs::path& root);
+
+/** Receive complete, durable KV log prefixes from the local node. The caller
+ * provides a new private staging directory and removes it on failure. */
+void ReceiveDataCheckpoint(const fs::path& root, const fs::path& data, const fs::path& destination);
 
 /** What a backup's manifest says about it. */
 struct BackupSummary {

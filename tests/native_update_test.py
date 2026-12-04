@@ -78,6 +78,7 @@ if not preflight and (p/'crash-loop').exists():time.sleep(.2);sys.exit(1)
 env=dict(v.split('=',1) for v in config['process']['env'])
 inside={int(k):sockets[int(v)] for k,v in (e.split('=') for e in env['FORTIS_LISTEN_FDS'].split(','))}
 gate=sockets.get(int(env.get('FORTIS_ACTIVATION_FD','-1')))
+checkpoint=sockets.get(int(env.get('FORTIS_DATA_BACKUP_FD','-1')))
 if 'FORTIS_FIREWALL_AUDIT_FD' in env and (p/'firewall-events').is_file():
  audit=sockets[int(env['FORTIS_FIREWALL_AUDIT_FD'])]
  for event in (p/'firewall-events').read_bytes().splitlines():
@@ -148,13 +149,30 @@ def serve(listener,secure,plain_http=False):
   connection.sendall(b'HTTP/1.1 %d Fixture\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n'%(status,len(body))+body)
   connection.close()
  except (OSError,ssl.SSLError):pass
+def serve_checkpoint():
+ try:
+  connection,_=checkpoint.accept()
+  with connection:
+   connection.settimeout(2)
+   if (p/'checkpoint-busy').exists():
+    connection.sendall(b'FORTIS-DATA/1 busy\n');return
+   data=mounted('/data')
+   primary=(data/'fortis.kv').read_bytes()
+   price_log=data/'prices-v1/fortis.kv'
+   prices=price_log.read_bytes() if price_log.exists() else None
+   size=str(len(prices)) if prices is not None else '-'
+   connection.sendall(f'FORTIS-DATA/1 {len(primary)} {size}\n'.encode()+primary+(prices or b''))
+   if not (p/'checkpoint-incomplete').exists():connection.sendall(b'OK\n')
+ except OSError:pass
 while True:
  listeners=[sock for port,sock in inside.items() if port != (8080 if gate else 8083)]
  if gate:listeners.append(gate)
+ if checkpoint:listeners.append(checkpoint)
  for ready in select.select(listeners,[],[],.05)[0]:
   if gate and ready is gate:
    if gate.recv(1)!=b'1':sys.exit(2)
    gate.close();gate=None
+  elif ready is checkpoint:serve_checkpoint()
   else:serve(ready,tls is not None and ready in (inside.get(8080),inside.get(8083)),ready is inside.get(8082))
 '''
 
@@ -552,7 +570,7 @@ FORTIS_NATIVE_RELEASE_STORE=
         (self.database / 'pointer').symlink_to('nested/segment 1')
 
     def backup(self):
-        output = self.run_action('backup').stdout
+        output = self.run_action('node_backup').stdout
         return Path(output.split('Backup written: ')[1].strip())
 
     def test_backup_has_a_manifest_and_restarts_the_node(self):
@@ -582,6 +600,40 @@ FORTIS_NATIVE_RELEASE_STORE=
         (self.database / 'fortis.kv').write_bytes(b'written by release two')
         self.run_action('restore', folder)
         self.assertEqual(len((self.database / 'fortis.kv').read_bytes()), 70000)
+
+    def test_live_data_backup_keeps_the_pid_and_both_checkpoint_logs(self):
+        self.assertEqual(self.run_action('backup-dir').stdout, f"{self.root / 'backups'}\n")
+        spool = self.path / 'custom-backups'
+        with self.config.open('a') as config:
+            config.write(f'FORTIS_NATIVE_BACKUPS={spool}\n')
+        self.run_action('update', self.release)
+        self.seed_database()
+        prices = self.database / 'prices-v1'
+        prices.mkdir()
+        (prices / 'fortis.kv').write_bytes(b'prices checkpoint')
+        before = self.keeper('state')
+        self.assertEqual(self.run_action('backup-dir').stdout, f'{spool}\n')
+        output = self.run_action('data_backup').stdout
+        folder = Path(output.split('Backup written: ')[1].strip())
+        self.assertEqual(folder.parent, spool)
+        self.assertEqual(self.keeper('state'), before)
+        self.assertEqual(self.health()['status'], 200)
+        self.assertEqual((folder / 'fortis.kv').read_bytes(), (self.database / 'fortis.kv').read_bytes())
+        self.assertEqual((folder / 'prices-v1/fortis.kv').read_bytes(), b'prices checkpoint')
+        self.assertFalse((folder / 'nested').exists())
+        self.run_action('restore', folder)
+        self.assertEqual((self.database / 'prices-v1/fortis.kv').read_bytes(), b'prices checkpoint')
+
+    def test_incomplete_live_backup_leaves_no_staging_and_keeps_serving(self):
+        self.run_action('update', self.release)
+        self.seed_database()
+        (self.path / 'checkpoint-incomplete').touch()
+        before = self.keeper('state')
+        existing = set((self.root / 'backups').iterdir())
+        refused = self.run_action('data_backup', success=False)
+        self.assertIn('online checkpoint unavailable or incomplete', refused.stderr)
+        self.assertEqual(self.keeper('state'), before)
+        self.assertEqual(set((self.root / 'backups').iterdir()), existing)
 
     def test_restore_round_trip_keeps_the_replaced_database(self):
         self.run_action('update', self.release)
@@ -1168,7 +1220,8 @@ FORTIS_NATIVE_RELEASE_STORE=
         # The command itself: with no arguments the console, and a list of every command.
         listed = subprocess.run(['sh', str(ROOT / 'image/files/fortis'), 'help'], capture_output=True, text=True)
         self.assertEqual(listed.returncode, 0)
-        for command in ('fortis status', 'fortis fetch VERSION', 'fortis update VERSION', 'fortis backup',
+        for command in ('fortis status', 'fortis fetch VERSION', 'fortis update VERSION', 'fortis node_backup',
+                        'fortis data_backup',
                         'fortis console snapshot'):
             self.assertIn(command, listed.stdout)
 

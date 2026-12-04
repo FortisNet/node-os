@@ -1,4 +1,5 @@
 #include "node_keeper.h"
+#include "backup.h"
 #include "cache_https.h"
 #include <iostream>
 #include <sys/mman.h>
@@ -196,7 +197,7 @@ class Keeper final {
     bool running = false, stopping = false, unexpected_exit = false;
   };
   const KeeperPlan& plan_;
-  FileDescriptor control_, audit_, publisher_, activation_, preview_;
+  FileDescriptor control_, backup_listener_, audit_, publisher_, activation_, preview_;
   unsigned preview_port_ = 0;
   pid_t publisher_pid_ = -1;
   FirewallAudit firewall_;
@@ -634,7 +635,7 @@ std::string Keeper::Handle(const std::string& request) {
     std::vector<std::pair<unsigned, int>> listeners;
     for (size_t i = 0; i < bound_.size(); ++i) listeners.emplace_back(bound_[i].inside, sockets_[i].get());
     auto container = plan_.node(plan_.config);
-    FileDescriptor activation, gate, preview;
+    FileDescriptor activation, gate, preview, audit_output;
     unsigned preview_port = 0;
     if (first == "gated") {
       int endpoints[2];
@@ -655,15 +656,16 @@ std::string Keeper::Handle(const std::string& request) {
     int channel[2];
     if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, channel) == 0) {
       audit_.reset(channel[0]);
-      FileDescriptor output(channel[1]);
+      audit_output.reset(channel[1]);
       container.env.push_back("FORTIS_FIREWALL_AUDIT_STATS=1");
       container.env.push_back("FORTIS_FIREWALL_AUDIT_FD=" + std::to_string(kFirstInherited + listeners.size()));
-      listeners.emplace_back(0U, output.get());
-      Launch(node_, container, listeners);
+      listeners.emplace_back(0U, audit_output.get());
     } else {
       audit_.reset();
-      Launch(node_, container, listeners);
     }
+    container.env.push_back("FORTIS_DATA_BACKUP_FD=" + std::to_string(kFirstInherited + listeners.size()));
+    listeners.emplace_back(0U, backup_listener_.get());
+    Launch(node_, container, listeners);
     activation_ = std::move(activation);
     preview_ = std::move(preview);
     preview_port_ = preview_port;
@@ -786,6 +788,15 @@ int Keeper::Run() {
   (void)umask(previous);
   Check(bound, "bind keeper socket");
   Check(listen(control_.get(), 8), "listen on keeper socket");
+  const auto backup_address = DataBackupAddress(plan_.root);
+  (void)::unlink(backup_address.sun_path);
+  backup_listener_.reset(Check(socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0), "create data backup socket"));
+  const mode_t backup_mask = umask(0177);
+  const int backup_bound =
+      bind(backup_listener_.get(), reinterpret_cast<const sockaddr*>(&backup_address), sizeof(backup_address));
+  (void)umask(backup_mask);
+  Check(backup_bound, "bind data backup socket");
+  Check(listen(backup_listener_.get(), 1), "listen on data backup socket");
   SyncListeners();
   while (!shutdown_ && !interrupted) {
     const bool control_ready = Step(200);
@@ -808,6 +819,7 @@ int Keeper::Run() {
   Stop(node_, kStopGraceSeconds);
   if (publisher_pid_ > 0) (void)kill(publisher_pid_, SIGTERM);
   (void)::unlink(address.sun_path);
+  (void)::unlink(backup_address.sun_path);
   return 0;
 }
 

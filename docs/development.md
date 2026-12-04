@@ -286,8 +286,14 @@ downloading source archives.
 ./image/build-image.sh NODE_RELEASE RELEASE_PUBLIC_KEY dist/1.2.3
 ```
 
-`NODE_RELEASE` is a signed release of the FortisNet node holding `x86_64/`
-and `aarch64/`. The build assembles Alpine userspace, keeps the base
+Replace `NODE_RELEASE` with the path to a signed FortisNet Node release
+holding `x86_64/` and `aarch64/`. Replace `RELEASE_PUBLIC_KEY` with the path
+to the public key that verifies those signatures. The last argument is the
+orchestrator release directory from `make release`. The build writes the
+x86-64 disk image and the x86-64 and ARM64 container archives to
+`dist/image/` by default.
+
+The build assembles Alpine userspace, keeps the base
 bootloader and installs the source-built kernel into the x86_64 disk. The
 installer writes the GPT root PARTUUID to the Limine command line and
 fstab. CI supplies kernel artifacts from two matching offline builds. A
@@ -329,6 +335,16 @@ beside a stand-in certificate authority. It checks automatic certificate
 issuance, the node serving HTTPS under its system call filter, and the
 same DID and machine ID on both sides of a container restart.
 
+For an image you built with `build-image.sh`, first load the container
+archive for your Docker engine's architecture. For example, on ARM64:
+
+```sh
+docker load -i dist/image/fortis-node-os-aarch64-COMMIT.docker.tar.gz
+```
+
+Replace `COMMIT` with the suffix in the archive filename. Use the tag
+printed by `docker load` when running the smoke test.
+
 ```sh
 ./image/test-container.sh fortis-node-os:COMMIT-aarch64          # on an ARM computer
 ./image/test-container.sh fortis-node-os:COMMIT-x86_64 --keep    # on an Intel or AMD one; leave it running
@@ -349,12 +365,39 @@ version `dev`.
 ./image/test-container.sh fortis-node-os:dev --keep    # then: docker exec -it NAME fortis
 ```
 
-The README's [Trying your changes on your own computer](../README.md#trying-your-changes-on-your-own-computer)
-lists what to do with it once it runs.
+With `--keep`, the smoke test prints the HTTPS address and the container
+name before leaving the host running. Use the printed name in place of
+`NAME` below.
 
-To test changes from the `node` checkout, follow the [manual node debug test](manual-node-debug-test.md).
-It covers building a Linux release, installing it in Docker with `fortis update --unsigned`,
+| To do this | Run |
+| --- | --- |
+| See the first page | Open the printed HTTPS address, including its port. Browsers may warn about the stand-in certificate authority |
+| Open the interactive console | `docker exec -it NAME fortis` |
+| Run a console command | `docker exec NAME fortis help` or `docker exec NAME fortis status`. See [Every command](commands.md#every-command) for the full list |
+| See every console screen as text | `docker exec NAME fortis console snapshot` |
+| See the generated DID and machine ID | Open the Node Identity card or run `docker exec NAME fortis console snapshot` |
+| Check the image build metadata | `docker exec NAME cat /etc/fortis-image` |
+| Remove the lab | Run the cleanup command printed by the smoke test |
+
+### Testing changes to the node
+
+The development image carries the node release from its published base.
+To install code from the `node` checkout in that host, follow the
+[manual node debug test](manual-node-debug-test.md). It covers building a
+Linux release, installing it in Docker with `fortis update --unsigned`,
 and transferring the same build to a test server over SSH.
+
+For a repeatable Docker lab with the sibling `node` checkout, run:
+
+```sh
+python3 tools/dev-lab.py up
+python3 tools/dev-lab.py update
+```
+
+The [quick Docker lab](manual-node-debug-test.md#quick-docker-lab) lists
+the options for reusing an image, installing a prebuilt release, choosing
+another port and cleaning up. To test signing and service controls, use
+the [signed manual Docker test](https://github.com/FortisNet/node/blob/main/docs/manual-docker-test.md).
 
 ### Checking the two repositories together
 

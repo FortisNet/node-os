@@ -10,8 +10,8 @@ release pipeline of Node OS. It explains:
 - what was found out while recovering from a deleted node release
   (November 2026)
 
-[releasing.md](releasing.md) is the short version for the normal case.
-This document covers the cases where something has gone wrong.
+The release guide covers the Node OS build and publication pipeline.
+[Builds, releases and downloads](releasing.md)
 
 If you are an AI agent, read [the rules](#1-rules-that-never-bend) first and
 [the checklist for agents](#11-checklist-for-an-ai-agent) last. Everything in
@@ -150,6 +150,36 @@ as `0.0.2` in FortisNet/node to start the draft build for that version.
 the signed channel workflow accepts numbered releases. Use
 `fortis update-commit SHA` to install a commit build on a host
 ([releases.md](releases.md#install-a-build-by-git-commit)), not for images.
+
+### Build provenance for the node executable
+
+For numbered releases built by the tagged workflow, each architecture's
+build produces an attestation for the digest of its executable. The
+signing workflow checks the provenance when the draft includes it. The
+published bundle can be verified against the build workflow, source tag
+and commit recorded in the verified manifest.
+[Tagged build workflow](https://github.com/FortisNet/node/blob/main/.github/workflows/build-tagged-release.yml) ·
+[Verify a published node download](https://github.com/FortisNet/node/blob/main/docs/releasing-node.md#verify-a-published-download)
+
+A manually submitted build can have a valid release signature without a
+build attestation. The signature authenticates the manifest and the
+manifest's digest identifies the executable. To verify how a bundled
+node was built, check for an attestation covering that exact executable
+in the corresponding FortisNet/node release. Node OS build provenance
+covers the assembly of the OS image.
+
+### Signing the update channels
+
+Publishing a node release makes its signed executable and manifest
+available. The separate **Publish signed node channel** workflow updates
+the indexes that hosts use to discover releases. Its preparation job
+verifies the selected release's manifests and prepares and attests an
+index for each architecture. After reviewer approval, the protected job
+checks the exact index bytes and their provenance, signs the indexes and
+publishes them to the selected channel. The host verifies the channel
+index and then verifies the selected release before installing it.
+[Channel workflow](https://github.com/FortisNet/node/blob/main/.github/workflows/publish-node-channel.yml) ·
+[Host update process](releases.md#automatic-updates)
 
 ---
 
@@ -310,7 +340,7 @@ Steps (the same for both, but for an exposed key do 1 right away):
    and the pin tool writes a new `node-release.conf`.
 5. New images are built and published with the new key.
 6. **Existing hosts must be rebuilt from the new images.** Move their data
-   across: on the old host `fortis backup`, copy the folder over, then
+   across: on the old host use `fortis node_backup` and copy the folder over, then
    `fortis restore FOLDER` on the new one ([backup.md](backup.md)). The DID
    and machine keys live in `/var/lib/fortis/keys`. See
    [fortis-did.md](fortis-did.md) for moving an identity to another
