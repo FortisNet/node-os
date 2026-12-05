@@ -18,7 +18,7 @@ struct Check {
   std::string name, state, detail;  // state: "healthy", "waiting" or "failing"
 };
 struct Service {
-  std::string name;
+  std::string name, id, description;
   bool enabled = false;
 };
 struct Event {

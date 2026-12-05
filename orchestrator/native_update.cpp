@@ -31,6 +31,12 @@ constexpr size_t kNodeEnvBytes = 128 * 1024;
 constexpr size_t kNodeEnvValueBytes = 4096;
 constexpr char kNodeEnvFile[] = "operator-node.env";
 constexpr char kNodeEnvRollback[] = "operator-node.env.rollback";
+constexpr char kPriceWarmCoins[] = "FORTIS_PRICE_WARM_COINS";
+constexpr std::string_view kDefaultPriceWarmCoins =
+    "bitcoin,ethereum,binancecoin,ripple,solana,algorand,tron,avalanche-2,"
+    "the-open-network,dogecoin,cardano,polkadot,chainlink,litecoin,bitcoin-cash,stellar";
+constexpr size_t kMaxWarmCoins = 100;
+constexpr char kServiceOverrides[] = "FORTIS_NODE_SERVICE_OVERRIDES";
 constexpr char kPromotionWatch[] = "promotion-watch";
 constexpr std::string_view kPostPromotionJournal = "\npost-promotion\n";
 constexpr uint64_t kCrashWindowMs = 60000;
@@ -245,13 +251,55 @@ bool OperatorEnvName(std::string_view name) {
   for (const auto prefix : {"FORTIS_NATIVE_", "FORTIS_HTTPS_", "FORTIS_ACME_", "FORTIS_KEYS_", "FORTIS_SANDBOX_",
                             "FORTIS_FIREWALL_", "LD_"})
     if (name.starts_with(prefix)) return false;
-  return name != "FORTIS_ACTIVATION_FD" && name != "FORTIS_DATA_BACKUP_FD" && name != "FORTIS_KV_DIR" &&
-         name != "FORTIS_KV_LOCK_MODE" && name != "FORTIS_RELEASE_STATUS_DIR" && name != "FORTIS_LISTEN_FDS" &&
-         name != "FORTIS_HEALTH_PORT" && name != "FORTIS_HTTP_REDIRECT_PORT" && name != "GLIBC_TUNABLES";
+  return name != kServiceOverrides && name != "FORTIS_ACTIVATION_FD" && name != "FORTIS_DATA_BACKUP_FD" &&
+         name != "FORTIS_KV_DIR" && name != "FORTIS_KV_LOCK_MODE" && name != "FORTIS_RELEASE_STATUS_DIR" &&
+         name != "FORTIS_LISTEN_FDS" && name != "FORTIS_HEALTH_PORT" && name != "FORTIS_HTTP_REDIRECT_PORT" &&
+         name != "GLIBC_TUNABLES";
 }
 bool OperatorEnvValue(std::string_view value) {
   return value.size() <= kNodeEnvValueBytes &&
          std::all_of(value.begin(), value.end(), [](unsigned char c) { return c >= ' ' && c <= '~'; });
+}
+bool PriceWarmCoinId(std::string_view id) {
+  return !id.empty() && id.size() <= 100 && !id.starts_with('-') &&
+         id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string_view::npos;
+}
+std::vector<std::string> ParsePriceWarmCoins(std::string_view remaining) {
+  Require(remaining.size() <= kNodeEnvValueBytes, "price warm list is full");
+  std::vector<std::string> ids;
+  if (remaining.empty()) return ids;
+  for (;;) {
+    const auto comma = remaining.find(',');
+    const auto id = remaining.substr(0, comma);
+    Require(ids.size() < kMaxWarmCoins && PriceWarmCoinId(id) && std::find(ids.begin(), ids.end(), id) == ids.end(),
+            "invalid price warm list");
+    ids.emplace_back(id);
+    if (comma == std::string_view::npos) return ids;
+    remaining.remove_prefix(comma + 1);
+  }
+}
+bool ServiceId(std::string_view id) {
+  return !id.empty() && id.size() <= 40 && id.front() >= 'a' && id.front() <= 'z' && id != "wireguard" &&
+         std::all_of(id.begin(), id.end(),
+                     [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; });
+}
+std::map<std::string, std::string> ServiceOverrides(std::string text) {
+  Require(text.size() <= kNodeEnvValueBytes && (text.empty() || text.back() != ','),
+          "invalid node service preferences");
+  std::replace(text.begin(), text.end(), ',', '\n');
+  auto values = KeyValues(text);
+  for (const auto& [id, value] : values)
+    Require(ServiceId(id) && (value == "0" || value == "1"), "invalid node service preference");
+  return values;
+}
+std::string ServiceOverridesText(const std::map<std::string, std::string>& overrides) {
+  std::string saved;
+  for (const auto& [id, value] : overrides) {
+    if (!saved.empty()) saved += ',';
+    saved.append(id).append("=").append(value);
+  }
+  Require(OperatorEnvValue(saved), "node service preferences are full");
+  return saved;
 }
 void LoadNodeEnvironment(Settings& settings) {
   PrivateFile(settings.env);
@@ -262,7 +310,8 @@ void LoadNodeEnvironment(Settings& settings) {
   PrivateFile(path);
   settings.operator_environment = KeyValues(Read(path, kNodeEnvBytes));
   for (const auto& [name, value] : settings.operator_environment) {
-    Require(OperatorEnvName(name) && OperatorEnvValue(value), "invalid operator node environment");
+    Require((name == kServiceOverrides || OperatorEnvName(name)) && OperatorEnvValue(value),
+            "invalid operator node environment");
     settings.environment[name] = value;
   }
 }
@@ -537,6 +586,19 @@ NodeContainer NodeRuntime(const Settings& c) {
   NodeContainer node;
   node.args = {"/app/current/fortis-node", "8080"};
   auto environment = c.environment;
+  const auto saved = environment.find(kServiceOverrides);
+  auto preferences = ServiceOverrides(saved == environment.end() ? "" : saved->second);
+  // Translate existing settings at launch. Older signed nodes still read
+  // their original switches, including after a rollback.
+  for (const auto& legacy : kLegacyNodeServices) {
+    if (const auto preference = preferences.find(legacy.id); preference != preferences.end()) {
+      environment[legacy.setting] = preference->second;
+    } else if (const auto previous = environment.find(legacy.setting);
+               previous != environment.end() && (previous->second == "0" || previous->second == "1")) {
+      preferences.emplace(legacy.id, previous->second);
+    }
+  }
+  if (!preferences.empty()) environment[kServiceOverrides] = ServiceOverridesText(preferences);
   environment.erase("FORTIS_ACTIVATION_FD");
   environment.erase("FORTIS_DATA_BACKUP_FD");
   environment.erase("FORTIS_FIREWALL_AUDIT_FD");
@@ -1044,6 +1106,7 @@ class Controller final {
   }
   void Action(const std::string& action, const fs::path& package = {}, const fs::path& local = {});
   void EnvironmentAction(std::string_view mode, const std::string& name, const std::string& value);
+  void PricesAction(std::string_view mode, std::string_view id);
   const std::string& RestartedRelease() const { return restarted_release_; }
 
  private:
@@ -1100,6 +1163,8 @@ class Controller final {
   fs::path FetchRelease(const std::string& version, std::string_view source = {});
   void UpdateFromCommit(std::string_view source, const fs::path& local = {});
   void SetService(std::string_view mode, std::string_view id);
+  void ApplyEnvironment(const std::map<std::string, std::string>& settings, bool restart,
+                        const std::function<void()>& verify = {});
   void RecoverEnvironment();
   void ListReleases();
   // Automatic updates: the host installs the newest release it can run from
@@ -1201,6 +1266,7 @@ void Controller::CheckAuthenticatedCatalog(unsigned port) const {
   const auto reply = Fetch(ServedName(c_), port, "/api/v1/networks/catalog", c_.ca.c_str(), 3000, token.c_str());
   Require(reply && reply->status == 200, "authenticated catalog readiness check failed");
 }
+std::vector<NodeService> ParseNodeServices(std::string body);
 bool Controller::Healthy(std::string_view expected_digest, unsigned attempts, bool require_persisted, unsigned preview,
                          bool authenticated) {
   if (!attempts) attempts = c_.attempts;
@@ -1220,11 +1286,18 @@ bool Controller::Healthy(std::string_view expected_digest, unsigned attempts, bo
         const Json doc(errors.body);
         const auto operational = doc.Field(doc.Root(), "operational");
         const int networks = fetch("/v1/networks").status;
-        const auto setting = c_.environment.find("FORTIS_NATIVE_NETWORK_CATALOG");
-        const bool catalog_off = setting != c_.environment.end() && setting->second == "0";
+        bool catalog_off = false;
+        if (networks == 404) {
+          const auto services = fetch("/node-services.json");
+          if (services.status == 200) {
+            const auto entries = ParseNodeServices(services.body);
+            catalog_off = std::any_of(entries.begin(), entries.end(),
+                                      [](const auto& service) { return service.id == "networks" && !service.enabled; });
+          }
+        }
         if ((!require_persisted || doc.Is(doc.Field(operational, "persisted"), codec::BoundedJsonType::kTrue)) &&
             doc.Is(doc.Field(operational, "writeFailed"), codec::BoundedJsonType::kFalse) &&
-            (networks == 401 || (catalog_off && networks == 404 && fetch("/node-services.json").status == 200))) {
+            (networks == 401 || catalog_off)) {
           if (authenticated) CheckAuthenticatedCatalog(preview ? preview : c_.port);
           if (!expected_digest.empty()) {
             const auto release = fetch("/releasesz");
@@ -1313,47 +1386,56 @@ void ReadIdentity(const fs::path& path, HostFacts& facts) {
   }
 }
 
-std::vector<NodeService> Controller::CollectServices() {
+std::vector<NodeService> ParseNodeServices(std::string body) {
+  using Type = codec::BoundedJsonType;
+  const Json report(std::move(body));
+  const auto list = report.Field(report.Root(), "services");
+  Require(report.Is(list, Type::kArray), "missing node services");
   std::vector<NodeService> services;
-  try {
-    using Type = codec::BoundedJsonType;
-    const Json report(Api("/node-services.json", false, 500));
-    const auto list = report.Field(report.Root(), "services");
-    Require(report.Is(list, Type::kArray), "missing node services");
-    for (auto item = report.Get().token(list)->first_child; item != codec::kBoundedJsonNoToken;
-         item = report.Get().token(item)->next_sibling) {
-      const auto name = report.String(report.Field(item, "name"));
-      const auto enabled = report.Field(item, "enabled");
-      Require(!name.empty() && name.size() <= 80 && services.size() < 32 &&
-                  std::all_of(name.begin(), name.end(), [](unsigned char c) { return c >= 32 && c < 127; }) &&
-                  (report.Is(enabled, Type::kTrue) || report.Is(enabled, Type::kFalse)) &&
-                  std::none_of(services.begin(), services.end(),
-                               [&](const NodeService& service) { return service.name == name; }),
-              "invalid node service entry");
-      const auto* service_details = std::find_if(std::begin(kNodeServices), std::end(kNodeServices),
-                                                 [&](const auto& service) { return name == service.name; });
-      const auto optional_string = [&](const char* key) {
-        const auto token = report.Field(item, key);
-        return report.Is(token, Type::kString) ? report.String(token) : std::string{};
-      };
-      const auto id = optional_string("id");
-      const auto page = optional_string("page");
-      const auto api = optional_string("api");
-      const bool has_paths =
-          !id.empty() && id.size() <= 40 &&
-          std::all_of(id.begin(), id.end(),
-                      [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }) &&
-          page == "/" + id && api == "/api/v1/" + id;
-      const auto fallback_link = service_details == std::end(kNodeServices) ? "" : service_details->link;
-      services.push_back({name, service_details == std::end(kNodeServices) ? "Enabled" : service_details->description,
-                          has_paths ? page : fallback_link, report.Is(enabled, Type::kTrue), has_paths ? id : "",
-                          has_paths ? api : ""});
+  const auto printable = [](unsigned char c) { return c >= 32 && c < 127; };
+  for (auto item = report.Get().token(list)->first_child; item != codec::kBoundedJsonNoToken;
+       item = report.Get().token(item)->next_sibling) {
+    const auto name = report.String(report.Field(item, "name"));
+    const auto enabled = report.Field(item, "enabled");
+    const auto optional_string = [&](const char* key) {
+      const auto token = report.Field(item, key);
+      return report.Is(token, Type::kString) ? report.String(token) : std::string{};
+    };
+    auto id = optional_string("id");
+    auto description = optional_string("description");
+    auto page = optional_string("page");
+    auto api = optional_string("api");
+    if (id.empty()) {
+      const auto* legacy = std::find_if(std::begin(kLegacyNodeServices), std::end(kLegacyNodeServices),
+                                        [&](const auto& service) { return name == service.name; });
+      if (legacy != std::end(kLegacyNodeServices)) {
+        id = legacy->id;
+        page = legacy->link;
+        api.clear();
+      }
+    } else {
+      Require(ServiceId(id), "invalid node service ID");
+      if (page != "/" + id) page.clear();
+      if (api != "/api/v1/" + id) api.clear();
     }
-  } catch (const std::exception&) {
-    // Older nodes omit this route. A missing or invalid report says nothing about enabled services.
-    services.clear();
+    Require(!name.empty() && name.size() <= 80 && services.size() < 32 &&
+                std::all_of(name.begin(), name.end(), printable) &&
+                (report.Is(enabled, Type::kTrue) || report.Is(enabled, Type::kFalse)) &&
+                std::none_of(services.begin(), services.end(),
+                             [&](const NodeService& service) {
+                               return service.name == name || (!id.empty() && service.id == id);
+                             }),
+            "invalid node service entry");
+    if (description.size() > 240 || !std::all_of(description.begin(), description.end(), printable))
+      description.clear();
+    services.push_back({name, description, page, report.Is(enabled, Type::kTrue), id, api});
   }
   return services;
+}
+std::vector<NodeService> Controller::CollectServices() {
+  try {
+    return ParseNodeServices(Api("/node-services.json", false, 500));
+  } catch (const std::exception&) { return {}; }
 }
 
 DashboardDetails Controller::CollectDashboardDetails(std::string_view selected) {
@@ -3071,48 +3153,29 @@ void Controller::Update(const fs::path& package, std::string_view source, Releas
   }
 }
 void Controller::SetService(std::string_view mode, std::string_view id) {
-  Require(mode == "on" || mode == "off", "usage: fortis service on|off SERVICE");
-  const auto* details = std::find_if(std::begin(kNodeServices), std::end(kNodeServices),
-                                     [&](const auto& service) { return id == service.id; });
-  Require(details != std::end(kNodeServices), "unknown service ID; see fortis help");
+  Require((mode == "on" || mode == "off") && ServiceId(id), "usage: fortis service on|off SERVICE");
   Require(!fs::exists(c_.root / "pending"), "interrupted update: recover first");
-  const bool enabled = mode == "on";
   const auto reported = [&]() {
-    const auto facts = Facts({});
-    const auto entry = std::find_if(facts.services.begin(), facts.services.end(),
-                                    [&](const NodeService& service) { return service.name == details->name; });
-    Require(entry != facts.services.end(), "the running node did not report the requested service");
+    const auto services = CollectServices();
+    const auto entry =
+        std::find_if(services.begin(), services.end(), [&](const auto& service) { return service.id == id; });
+    Require(entry != services.end(), "the running node did not report the requested service ID");
     return entry->enabled;
   };
-  const bool restart = Running() && reported() != enabled;
-  const std::string previous = Read(c_.env, 128 * 1024);
-  const auto environment = c_.environment;
-  const std::string prefix = std::string(details->setting) + "=";
-  std::istringstream lines(previous);
-  std::string updated;
-  for (std::string line; std::getline(lines, line);)
-    if (!line.starts_with(prefix)) updated += line + "\n";
-  updated += prefix + (enabled ? "1\n" : "0\n");
-  if (restart) Stop("service-configuration");
-  try {
-    AtomicFile(c_.env, updated, 0600);
-    c_.environment[details->setting] = enabled ? "1" : "0";
-    if (restart) {
-      Start("service-configuration");
-      Require(reported() == enabled, "the node did not apply the requested service setting");
-    }
-  } catch (...) {
-    AtomicFile(c_.env, previous, 0600);
-    c_.environment = environment;
-    if (restart) {
-      Stop("service-configuration-rollback");
-      Start("service-configuration-rollback");
-      PublishHealth();
-    }
-    throw;
-  }
+  const bool enabled = mode == "on";
+  const bool running = Running();
+  const bool restart = running && reported() != enabled;
+  auto settings = c_.operator_environment;
+  // Use the merged input so a first-boot ID list survives its first edit.
+  const auto original = c_.environment.find(kServiceOverrides);
+  auto overrides = ServiceOverrides(original == c_.environment.end() ? "" : original->second);
+  overrides[std::string(id)] = enabled ? "1" : "0";
+  settings[kServiceOverrides] = ServiceOverridesText(overrides);
+  if (settings != c_.operator_environment || restart)
+    ApplyEnvironment(settings, restart,
+                     [&] { Require(reported() == enabled, "the node refused the service setting"); });
   PublishHealth();
-  std::cout << id << " is set to " << mode << '\n';
+  std::cout << id << (running ? " is set to " : " saved for next start: ") << mode << '\n';
 }
 void Controller::RecoverEnvironment() {
   const auto journal = c_.root / kNodeEnvRollback;
@@ -3137,6 +3200,48 @@ void Controller::RecoverEnvironment() {
   SyncDirectory(c_.root);
   PublishHealth();
 }
+void Controller::PricesAction(std::string_view mode, std::string_view id) {
+  if (mode != "list") {
+    Require(PriceWarmCoinId(id),
+            "invalid coin ID: use 1-100 lowercase letters, digits or hyphens and start with a letter or digit");
+    Require(!fs::exists(c_.root / "pending"), "interrupted update: recover first");
+    RecoverEnvironment();
+  }
+
+  const auto setting = c_.environment.find(kPriceWarmCoins);
+  auto ids = ParsePriceWarmCoins(setting == c_.environment.end() ? kDefaultPriceWarmCoins : setting->second);
+  if (mode == "list") {
+    for (const auto& coin : ids) std::cout << coin << '\n';
+    return;
+  }
+
+  const bool adding = mode == "add";
+  const auto found = std::find(ids.begin(), ids.end(), id);
+  if (adding == (found != ids.end())) {
+    std::cout << id << (adding ? " is already on the warm list\n" : " is already off the warm list\n");
+    return;
+  }
+  if (adding) {
+    Require(ids.size() < kMaxWarmCoins, "price warm list is full");
+    ids.emplace_back(id);
+  } else {
+    ids.erase(found);
+  }
+  std::string value;
+  for (const auto& coin : ids) {
+    if (!value.empty()) value += ',';
+    value += coin;
+  }
+  Require(OperatorEnvValue(value), "price warm list is full");
+
+  auto settings = c_.operator_environment;
+  settings[kPriceWarmCoins] = value;
+  const bool running = Running();
+  ApplyEnvironment(settings, running);
+  if (running) PublishHealth();
+  std::cout << id << (adding ? " added to the warm list" : " removed from the warm list")
+            << (running ? "; node restarted\n" : "; saved for the next start\n");
+}
 void Controller::EnvironmentAction(std::string_view mode, const std::string& name, const std::string& value) {
   if (mode == "list") {
     for (const auto& [key, ignored] : c_.environment)
@@ -3159,11 +3264,18 @@ void Controller::EnvironmentAction(std::string_view mode, const std::string& nam
     std::cout << name << " is unchanged\n";
     return;
   }
+  const bool running = Running();
+  ApplyEnvironment(settings, running);
+  if (running) PublishHealth();
+  std::cout << name << (running ? " applied; node restarted\n" : " saved for the next start\n");
+}
+void Controller::ApplyEnvironment(const std::map<std::string, std::string>& settings, bool restart,
+                                  const std::function<void()>& verify) {
   const auto text = EnvironmentText(settings);
   const auto file = c_.root / kNodeEnvFile;
-  if (!Running()) {
+  if (!restart) {
     AtomicFile(file, text);
-    std::cout << name << " saved for the next start\n";
+    LoadNodeEnvironment(c_);
     return;
   }
 
@@ -3174,6 +3286,7 @@ void Controller::EnvironmentAction(std::string_view mode, const std::string& nam
     AtomicFile(file, text);
     LoadNodeEnvironment(c_);
     Start("environment-configuration");
+    if (verify) verify();
     fs::remove(journal);
     SyncDirectory(c_.root);
   } catch (...) {
@@ -3188,8 +3301,6 @@ void Controller::EnvironmentAction(std::string_view mode, const std::string& nam
     if (was_interrupted) interrupted = 1;
     throw std::runtime_error("environment change failed; previous settings restored");
   }
-  PublishHealth();
-  std::cout << name << " applied; node restarted\n";
 }
 void Controller::Action(const std::string& action, const fs::path& package, const fs::path& local) {
   if (action == "auto-update") {
@@ -3464,18 +3575,16 @@ int main(int argc, char** argv) {
         return wireguard::OfflineOperator(settings.root / "wireguard", argc - 3, argv + 3);
       return wireguard::Operator(argc - 3, argv + 3);
     }
-    Require(
-        argc >= 3 &&
-            (argc <= 4 ||
-             (argc == 5 && (std::string_view(argv[2]) == "update-commit" || std::string_view(argv[2]) == "service" ||
+    Require(argc >= 3 && (argc <= 4 ||
+                          (argc == 5 &&
+                           (std::string_view(argv[2]) == "update-commit" || std::string_view(argv[2]) == "service" ||
                             std::string_view(argv[2]) == "env" || std::string_view(argv[2]) == "firewall" ||
-                            std::string_view(argv[2]) == "cache" ||
+                            std::string_view(argv[2]) == "cache" || std::string_view(argv[2]) == "prices" ||
                             (std::string_view(argv[2]) == "update" && std::string_view(argv[3]) == "--unsigned")))),
-        "usage: native-controller CONFIG "
-        "start|stop|update|update-commit|auto-update|cache|service|env|firewall|wireguard|sandbox|recover|status|adopt|"
-        "retry|supervise|certificates|node_backup|data_backup|backup-dir|restore|releases|fetch|console|first-boot|"
-        "keeper "
-        "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]|--unsigned /absolute/FOLDER]");
+            "usage: native-controller CONFIG "
+            "start|stop|update|update-commit|auto-update|cache|service|env|prices|firewall|wireguard|sandbox|recover|"
+            "status|adopt|retry|supervise|certificates|node_backup|data_backup|backup-dir|restore|releases|fetch|"
+            "console|first-boot|keeper [PACKAGE|FOLDER|VERSION|SHA [FOLDER]|--unsigned /absolute/FOLDER]");
     const fs::path config = argv[1];
     const std::string action = argv[2];
     std::error_code unresolved;
@@ -3563,6 +3672,14 @@ int main(int argc, char** argv) {
     if (action == "keeper") {
       const auto plan = Plan(config);
       return RunKeeper(plan);
+    }
+    if (action == "prices") {
+      const std::string_view mode = argc >= 4 ? argv[3] : "";
+      Require((mode == "list" && argc == 4) || ((mode == "add" || mode == "remove") && argc == 5),
+              "usage: fortis prices list | add COIN-ID | remove COIN-ID");
+      Controller controller(Configure(config, false));
+      controller.PricesAction(mode, argc == 5 ? argv[4] : "");
+      return 0;
     }
     if (action == "env") {
       const std::string_view mode = argc >= 4 ? argv[3] : "";

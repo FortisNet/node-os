@@ -213,12 +213,6 @@ void Paragraph(std::vector<std::string>& out, std::string_view text, unsigned wi
   if (line.size() > indent.size()) out.push_back(line);
 }
 
-std::string Description(const std::string& name) {
-  for (const auto& service : updates::kNodeServices)
-    if (name == service.name) return service.description;
-  return {};
-}
-
 // ---- the screens -------------------------------------------------------------------------------
 
 void Overview(std::vector<std::string>& out, const Report& r, unsigned width, bool color) {
@@ -263,12 +257,13 @@ void Services(std::vector<std::string>& out, const Report& r, unsigned width, bo
     const std::string mark =
         !service.enabled ? "[off]" : Paint(serving ? "[on ]" : "[set]", serving ? "36" : "33", color);
     std::string name = service.name;
+    if (!service.id.empty()) name.append(" (").append(service.id).append(")");
     name.resize(std::max<size_t>(name.size(), 22), ' ');
     std::string line = mark;
     line += ' ';
     line += name;
     line += ' ';
-    line += service.enabled ? Description(service.name) : "Not enabled";
+    line += service.enabled ? service.description : "Not enabled";
     out.push_back(Clip(line, width));
   }
   out.emplace_back();
@@ -733,7 +728,8 @@ Report Load(const std::filesystem::path& published) {
   r.machine_id = node.Text(node.Get(identity, "machine"));
   r.node_since_ms = node.Number(node.Get(node.Get(n, "running"), "sinceMs"));
   for (const auto item : node.Items(node.Get(n, "services")))
-    r.services.push_back({node.Text(node.Get(item, "name")), node.True(node.Get(item, "enabled"))});
+    r.services.push_back({node.Text(node.Get(item, "name")), node.Text(node.Get(item, "id")),
+                          node.Text(node.Get(item, "description")), node.True(node.Get(item, "enabled"))});
   const auto update = node.Get(n, "update");
   r.update_state = node.Text(node.Get(update, "state"));
   r.update_message = node.Text(node.Get(update, "message"));
@@ -886,22 +882,20 @@ int Run(const std::filesystem::path& published, const std::string& self, const s
     const ActionItem* item = nullptr;
     if (screen == Screen::kServices && key == ' ' && !report.services.empty()) {
       const auto& selected = report.services[view.selection];
-      if (selected.name == "WireGuard Protocol") {
+      if (selected.id == "wireguard") {
         terminal.Cooked();
         const int status = RunAction(self, config, "wireguard", selected.enabled ? "off" : "on");
         terminal.Raw();
         notice = status == 0 ? "WireGuard preference saved" : "WireGuard setting refused";
         continue;
       }
-      const auto* service = std::find_if(std::begin(updates::kNodeServices), std::end(updates::kNodeServices),
-                                         [&](const auto& known) { return selected.name == known.name; });
-      if (service == std::end(updates::kNodeServices)) {
+      if (selected.id.empty()) {
         notice = "No operator switch for " + selected.name;
         continue;
       }
       action = "service";
       argument = selected.enabled ? "off" : "on";
-      second = service->id;
+      second = selected.id;
     } else if (screen == Screen::kActions) {
       const int lower = key >= 'A' && key <= 'Z' ? key - 'A' + 'a' : key;
       item = key == '\r' || key == '\n' ? &kActions[view.selection]

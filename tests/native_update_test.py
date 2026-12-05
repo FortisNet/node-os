@@ -119,9 +119,15 @@ def answer(path):
  if path=='/v1/networks':return (404 if env.get('FORTIS_NATIVE_NETWORK_CATALOG')=='0' else 401),'{}'
  if preflight:return 200,'{"ok":true}'
  if path=='/node-services.json':
-  return 200,json.dumps({'services':[{'name':'Network catalog','enabled':env.get('FORTIS_NATIVE_NETWORK_CATALOG')!='0'},
+  services=[{'name':'Network catalog','enabled':env.get('FORTIS_NATIVE_NETWORK_CATALOG')!='0'},
                                     {'name':'Price discovery','enabled':True,'id':'prices',
-                                     'page':'/prices','api':'/api/v1/prices'}]})
+                                     'page':'/prices','api':'/api/v1/prices'}]
+  if (p/'custom-service').exists():
+   overrides=dict(item.split('=') for item in env.get('FORTIS_NODE_SERVICE_OVERRIDES','').split(',') if item)
+   services.append({'name':'Market demo','id':'market-demo','enabled':
+                    (p/'ignore-custom-preference').exists() or overrides.get('market-demo')!='0',
+                    'description':'A service known only to this release.'})
+  return 200,json.dumps({'services':services})
  if path=='/errorsz':
   records=[]
   if selected=='releases/two' and (p/'incident-kind').exists():
@@ -934,7 +940,7 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertNotIn('http-equiv="refresh"', page)
         self.assertIn('href="https://blockchain.fortisnet.io/"', page)
         self.assertEqual(json.loads(self.published('node.json'))['services'], [
-            {'name': 'Network catalog', 'enabled': True},
+            {'name': 'Network catalog', 'enabled': True, 'id': 'networks', 'page': '/networks', 'api': ''},
             {'name': 'Price discovery', 'enabled': True, 'id': 'prices',
              'page': '/prices', 'api': '/api/v1/prices'}, WIREGUARD_ROW])
         self.assertIn('<a class="service" href="/prices">', page)
@@ -1021,13 +1027,69 @@ FORTIS_NATIVE_RELEASE_STORE=
             self.assertNotIn('FORTIS_NATIVE_NEWS_CANARY', self.published(name))
 
     def test_operator_switches_network_service_and_node_reports_it(self):
+        original = 'NODE_ENV=development\nFORTIS_NATIVE_NETWORK_CATALOG=0\n'
+        self.env_file.write_text(original)
         self.run_action('update', self.release)
-        for mode, enabled in [('off', False), ('on', True)]:
+        self.assertIn('FORTIS_NODE_SERVICE_OVERRIDES=networks=0', self.launched()['config']['process']['env'])
+        for mode, enabled in [('on', True), ('off', False)]:
             self.run_action('service', mode, local='networks')
-            self.assertIn(f'FORTIS_NATIVE_NETWORK_CATALOG={int(enabled)}\n', self.env_file.read_text())
+            self.assertEqual(self.env_file.read_text(), original)
+            launch = self.launched()['config']['process']['env']
+            self.assertIn(f'FORTIS_NODE_SERVICE_OVERRIDES=networks={int(enabled)}', launch)
+            self.assertIn(f'FORTIS_NATIVE_NETWORK_CATALOG={int(enabled)}', launch)
             self.assertEqual(self.health()['status'], 200)
-            services = self.node_report()['services']
-            self.assertIn({'name': 'Network catalog', 'enabled': enabled}, services)
+            service = next(row for row in self.node_report()['services'] if row['id'] == 'networks')
+            self.assertEqual(service['enabled'], enabled)
+
+    def test_service_report_controls_new_ids_and_failed_changes_roll_back(self):
+        (self.path / 'custom-service').touch()
+        self.run_action('update', self.release)
+        self.assertIn('A service known only to this release.', self.published('index.html'))
+        self.run_action('service', 'off', local='market-demo')
+        file = self.root / 'operator-node.env'
+        previous = file.read_text()
+        self.assertIn('market-demo=0', previous)
+        self.run_action('update', self.package('two'))
+        self.assertIn('FORTIS_NODE_SERVICE_OVERRIDES=market-demo=0', self.launched()['config']['process']['env'])
+        self.run_action('service', 'on', local='market-demo')
+        previous = file.read_text()
+        (self.path / 'ignore-custom-preference').touch()
+        failed = self.run_action('service', 'off', local='market-demo', success=False)
+        self.assertIn('previous settings restored', failed.stderr)
+        self.assertEqual(file.read_text(), previous)
+        self.assertEqual(self.health()['status'], 200)
+        self.run_action('service', 'off', local='missing-service', success=False)
+        self.assertEqual(file.read_text(), previous)
+
+    def test_prices_warm_list_persists_and_restarts_only_on_change(self):
+        commands = self.run_action('prices', 'list').stdout.splitlines()
+        self.assertEqual(len(commands), 16)
+        self.assertIn('bitcoin', commands)
+        for invalid in ('USD', '-bitcoin', 'bitcoin,ethereum'):
+            self.run_action('prices', 'add', local=invalid, success=False)
+        self.run_action('prices', 'remove', local='bitcoin')
+        self.assertFalse(self.node_running())
+        self.run_action('update', self.release)
+        self.assertEqual(self.run_action('prices', 'list').stdout.splitlines(), commands[1:])
+        self.run_action('prices', 'add', local='usd-coin')
+        expected = commands[1:] + ['usd-coin']
+        self.assertIn('FORTIS_PRICE_WARM_COINS=' + ','.join(expected), self.launched()['config']['process']['env'])
+        first_pid = self.keeper('state')
+        self.run_action('prices', 'add', local='usd-coin')
+        self.run_action('prices', 'remove', local='bitcoin')
+        self.assertEqual(self.keeper('state'), first_pid)
+        self.run_action('update', self.package('two'))
+        self.assertEqual(self.run_action('prices', 'list').stdout.splitlines(), expected)
+        self.assertIn('FORTIS_PRICE_WARM_COINS=' + ','.join(expected), self.launched()['config']['process']['env'])
+
+    def test_empty_prices_warm_list_overrides_first_boot_selection(self):
+        with self.env_file.open('a') as env:
+            env.write('FORTIS_PRICE_WARM_COINS=bitcoin\n')
+        self.assertEqual(self.run_action('prices', 'list').stdout, 'bitcoin\n')
+        self.run_action('prices', 'remove', local='bitcoin')
+        self.assertEqual(self.run_action('prices', 'list').stdout, '')
+        self.run_action('update', self.release)
+        self.assertIn('FORTIS_PRICE_WARM_COINS=', self.launched()['config']['process']['env'])
 
     def test_operator_environment_persists_through_node_update_and_restart(self):
         self.env_file.write_text('NODE_ENV=development\nCOINGECKO_TIER=demo\n')
