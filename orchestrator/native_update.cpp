@@ -31,6 +31,11 @@ constexpr size_t kNodeEnvBytes = 128 * 1024;
 constexpr size_t kNodeEnvValueBytes = 4096;
 constexpr char kNodeEnvFile[] = "operator-node.env";
 constexpr char kNodeEnvRollback[] = "operator-node.env.rollback";
+constexpr char kPriceWarmCoins[] = "FORTIS_PRICE_WARM_COINS";
+constexpr std::string_view kDefaultPriceWarmCoins =
+    "bitcoin,ethereum,binancecoin,ripple,solana,algorand,tron,avalanche-2,"
+    "the-open-network,dogecoin,cardano,polkadot,chainlink,litecoin,bitcoin-cash,stellar";
+constexpr size_t kMaxWarmCoins = 100;
 constexpr char kServiceOverrides[] = "FORTIS_NODE_SERVICE_OVERRIDES";
 constexpr char kPromotionWatch[] = "promotion-watch";
 constexpr std::string_view kPostPromotionJournal = "\npost-promotion\n";
@@ -254,6 +259,24 @@ bool OperatorEnvName(std::string_view name) {
 bool OperatorEnvValue(std::string_view value) {
   return value.size() <= kNodeEnvValueBytes &&
          std::all_of(value.begin(), value.end(), [](unsigned char c) { return c >= ' ' && c <= '~'; });
+}
+bool PriceWarmCoinId(std::string_view id) {
+  return !id.empty() && id.size() <= 100 && !id.starts_with('-') &&
+         id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string_view::npos;
+}
+std::vector<std::string> ParsePriceWarmCoins(std::string_view remaining) {
+  Require(remaining.size() <= kNodeEnvValueBytes, "price warm list is full");
+  std::vector<std::string> ids;
+  if (remaining.empty()) return ids;
+  for (;;) {
+    const auto comma = remaining.find(',');
+    const auto id = remaining.substr(0, comma);
+    Require(ids.size() < kMaxWarmCoins && PriceWarmCoinId(id) && std::find(ids.begin(), ids.end(), id) == ids.end(),
+            "invalid price warm list");
+    ids.emplace_back(id);
+    if (comma == std::string_view::npos) return ids;
+    remaining.remove_prefix(comma + 1);
+  }
 }
 bool ServiceId(std::string_view id) {
   return !id.empty() && id.size() <= 40 && id.front() >= 'a' && id.front() <= 'z' && id != "wireguard" &&
@@ -1083,6 +1106,7 @@ class Controller final {
   }
   void Action(const std::string& action, const fs::path& package = {}, const fs::path& local = {});
   void EnvironmentAction(std::string_view mode, const std::string& name, const std::string& value);
+  void PricesAction(std::string_view mode, std::string_view id);
   const std::string& RestartedRelease() const { return restarted_release_; }
 
  private:
@@ -3176,6 +3200,48 @@ void Controller::RecoverEnvironment() {
   SyncDirectory(c_.root);
   PublishHealth();
 }
+void Controller::PricesAction(std::string_view mode, std::string_view id) {
+  if (mode != "list") {
+    Require(PriceWarmCoinId(id),
+            "invalid coin ID: use 1-100 lowercase letters, digits or hyphens and start with a letter or digit");
+    Require(!fs::exists(c_.root / "pending"), "interrupted update: recover first");
+    RecoverEnvironment();
+  }
+
+  const auto setting = c_.environment.find(kPriceWarmCoins);
+  auto ids = ParsePriceWarmCoins(setting == c_.environment.end() ? kDefaultPriceWarmCoins : setting->second);
+  if (mode == "list") {
+    for (const auto& coin : ids) std::cout << coin << '\n';
+    return;
+  }
+
+  const bool adding = mode == "add";
+  const auto found = std::find(ids.begin(), ids.end(), id);
+  if (adding == (found != ids.end())) {
+    std::cout << id << (adding ? " is already on the warm list\n" : " is already off the warm list\n");
+    return;
+  }
+  if (adding) {
+    Require(ids.size() < kMaxWarmCoins, "price warm list is full");
+    ids.emplace_back(id);
+  } else {
+    ids.erase(found);
+  }
+  std::string value;
+  for (const auto& coin : ids) {
+    if (!value.empty()) value += ',';
+    value += coin;
+  }
+  Require(OperatorEnvValue(value), "price warm list is full");
+
+  auto settings = c_.operator_environment;
+  settings[kPriceWarmCoins] = value;
+  const bool running = Running();
+  ApplyEnvironment(settings, running);
+  if (running) PublishHealth();
+  std::cout << id << (adding ? " added to the warm list" : " removed from the warm list")
+            << (running ? "; node restarted\n" : "; saved for the next start\n");
+}
 void Controller::EnvironmentAction(std::string_view mode, const std::string& name, const std::string& value) {
   if (mode == "list") {
     for (const auto& [key, ignored] : c_.environment)
@@ -3509,17 +3575,17 @@ int main(int argc, char** argv) {
         return wireguard::OfflineOperator(settings.root / "wireguard", argc - 3, argv + 3);
       return wireguard::Operator(argc - 3, argv + 3);
     }
-    Require(
-        argc >= 3 &&
-            (argc <= 4 ||
-             (argc == 5 && (std::string_view(argv[2]) == "update-commit" || std::string_view(argv[2]) == "service" ||
+    Require(argc >= 3 && (argc <= 4 ||
+                          (argc == 5 &&
+                           (std::string_view(argv[2]) == "update-commit" || std::string_view(argv[2]) == "service" ||
                             std::string_view(argv[2]) == "env" || std::string_view(argv[2]) == "firewall" ||
-                            std::string_view(argv[2]) == "cache" ||
+                            std::string_view(argv[2]) == "cache" || std::string_view(argv[2]) == "prices" ||
                             (std::string_view(argv[2]) == "update" && std::string_view(argv[3]) == "--unsigned")))),
-        "usage: native-controller CONFIG "
-        "start|stop|update|update-commit|auto-update|cache|service|env|firewall|wireguard|sandbox|recover|status|adopt|"
-        "retry|supervise|certificates|node_backup|data_backup|restore|releases|fetch|console|first-boot|keeper "
-        "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]|--unsigned /absolute/FOLDER]");
+            "usage: native-controller CONFIG "
+            "start|stop|update|update-commit|auto-update|cache|service|env|prices|firewall|wireguard|sandbox|recover|"
+            "status|adopt|"
+            "retry|supervise|certificates|node_backup|data_backup|restore|releases|fetch|console|first-boot|keeper "
+            "[PACKAGE|FOLDER|VERSION|SHA [FOLDER]|--unsigned /absolute/FOLDER]");
     const fs::path config = argv[1];
     const std::string action = argv[2];
     std::error_code unresolved;
@@ -3602,6 +3668,14 @@ int main(int argc, char** argv) {
     if (action == "keeper") {
       const auto plan = Plan(config);
       return RunKeeper(plan);
+    }
+    if (action == "prices") {
+      const std::string_view mode = argc >= 4 ? argv[3] : "";
+      Require((mode == "list" && argc == 4) || ((mode == "add" || mode == "remove") && argc == 5),
+              "usage: fortis prices list | add COIN-ID | remove COIN-ID");
+      Controller controller(Configure(config, false));
+      controller.PricesAction(mode, argc == 5 ? argv[4] : "");
+      return 0;
     }
     if (action == "env") {
       const std::string_view mode = argc >= 4 ? argv[3] : "";

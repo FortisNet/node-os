@@ -384,6 +384,9 @@ On a VM, run `doas fortis COMMAND` after logging in. For a container, run
 | `fortis cache purge` | Clear the current cached response |
 | `fortis cache connections [COUNT]` | View or set the maximum for the next maintenance responder |
 | `fortis service on\|off ID` | Save a service setting and restart the running node when the setting changes |
+| `fortis prices list` | List the coins selected for scheduled USD price warming |
+| `fortis prices add COIN-ID` | Add a CoinGecko ID to the persistent warm list |
+| `fortis prices remove COIN-ID` | Remove a coin from the persistent warm list |
 | `fortis env list` | Show manageable node environment names |
 | `fortis env get NAME` | Print one effective value |
 | `fortis env set NAME` | Read a value from stdin, persist it, and restart a running node |
@@ -399,6 +402,12 @@ On a VM, run `doas fortis COMMAND` after logging in. For a container, run
 | `fortis certificates` | Renew the HTTPS certificate if it is due |
 | `fortis console snapshot` | Every console screen once, as plain text |
 | `fortis help` | The list of commands |
+
+Price warm list changes restart a running node and persist through node
+updates. They require a node release that supports `FORTIS_PRICE_WARM_COINS`.
+Without an override, `fortis prices list` shows the built-in list, which the
+node warms when the price snapshot is enabled. An empty saved list turns
+off scheduled coin warming. Removed coins can still be fetched on demand.
 
 The current node enables all nine services by default. Use
 `fortis service on ai` to turn AI back on, or `fortis help` to see all

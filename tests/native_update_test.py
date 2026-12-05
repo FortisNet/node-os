@@ -1055,6 +1055,36 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.run_action('service', 'off', local='missing-service', success=False)
         self.assertEqual(file.read_text(), previous)
 
+    def test_prices_warm_list_persists_and_restarts_only_on_change(self):
+        commands = self.run_action('prices', 'list').stdout.splitlines()
+        self.assertEqual(len(commands), 16)
+        self.assertIn('bitcoin', commands)
+        for invalid in ('USD', '-bitcoin', 'bitcoin,ethereum'):
+            self.run_action('prices', 'add', local=invalid, success=False)
+        self.run_action('prices', 'remove', local='bitcoin')
+        self.assertFalse(self.node_running())
+        self.run_action('update', self.release)
+        self.assertEqual(self.run_action('prices', 'list').stdout.splitlines(), commands[1:])
+        self.run_action('prices', 'add', local='usd-coin')
+        expected = commands[1:] + ['usd-coin']
+        self.assertIn('FORTIS_PRICE_WARM_COINS=' + ','.join(expected), self.launched()['config']['process']['env'])
+        first_pid = self.keeper('state')
+        self.run_action('prices', 'add', local='usd-coin')
+        self.run_action('prices', 'remove', local='bitcoin')
+        self.assertEqual(self.keeper('state'), first_pid)
+        self.run_action('update', self.package('two'))
+        self.assertEqual(self.run_action('prices', 'list').stdout.splitlines(), expected)
+        self.assertIn('FORTIS_PRICE_WARM_COINS=' + ','.join(expected), self.launched()['config']['process']['env'])
+
+    def test_empty_prices_warm_list_overrides_first_boot_selection(self):
+        with self.env_file.open('a') as env:
+            env.write('FORTIS_PRICE_WARM_COINS=bitcoin\n')
+        self.assertEqual(self.run_action('prices', 'list').stdout, 'bitcoin\n')
+        self.run_action('prices', 'remove', local='bitcoin')
+        self.assertEqual(self.run_action('prices', 'list').stdout, '')
+        self.run_action('update', self.release)
+        self.assertIn('FORTIS_PRICE_WARM_COINS=', self.launched()['config']['process']['env'])
+
     def test_operator_environment_persists_through_node_update_and_restart(self):
         self.env_file.write_text('NODE_ENV=development\nCOINGECKO_TIER=demo\n')
         setting = 'COINGECKO_API_KEY'
