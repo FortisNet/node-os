@@ -5,7 +5,23 @@ orchestrator archives from this repository. The images bundle a signed
 FortisNet Node release from the separate node repository.
 [Build workflow](../.github/workflows/build.yml)
 
-## What runs when
+## Three ideas you need
+
+| Idea | What it tells you |
+| --- | --- |
+| **Hash** | SHA-256 computes a fingerprint from a file's bytes. Compare it with an expected digest from a trusted source to check that you have the expected file. A node manifest records the digest of its executable, and the image pin records the digest of the manifest. |
+| **Signature** | A private key signs a specific set of bytes, and anyone with the trusted public key can verify them. FortisNet signs node manifests so the image builder and the host can authenticate the manifest before trusting the executable digest it contains. |
+| **Build provenance** | A signed attestation names an artifact by digest and records the repository, source commit and workflow that produced it. Node OS publishes provenance for its own build outputs. Standalone node executables have their own provenance when built by the tagged node workflow. |
+
+## From a change to a download
+
+A change to Node OS, including a new bundled node version, starts as a
+pull request. Reviewers can read the proposed change and inspect the CI
+run before it merges. A pull request produces CI artifacts. Publishing
+comes from a successful `main` build or a version tag that selects a
+tested `main` build.
+
+### What runs when
 
 | Event | Verify | Build and test | Published as |
 | --- | --- | --- | --- |
@@ -34,17 +50,23 @@ flowchart LR
    Analyzer, clang-tidy, clang-format, cppcheck and pyflakes.
 2. **Orchestrator.** The x86-64 and ARM64 jobs start in parallel. Each runs
    verification once on its native architecture and builds a hardened
-   static release using that checkout's passing report.
-3. **Images.** The disk image and the two container images, from those
-   releases, the pinned node release and the signed APK snapshot. Then a
-   list of the software in each, with exact versions (an SBOM,
-   in SPDX format) and a report of known vulnerabilities in it.
+   static release using that checkout's passing report. The release
+   build checks the compiler settings used for the compiled sources.
+3. **Images.** CI downloads the node from the reviewed image pin and
+   verifies its signatures and digests. It builds the pinned Linux
+   kernel twice, compares the outputs and installs the kernel in the
+   x86-64 disk image. The disk and both containers use packages from
+   the signed APK snapshot. The build records exact package versions
+   in an SPDX software bill of materials (SBOM) and reports known
+   vulnerabilities. [Kernel build](kernel.md) · [Node release pin](../image/node-release.conf)
 4. **Test.** Each container image is started on a runner of its own
    processor family, beside a stand-in certificate authority, and must reach
    "node serving over HTTPS under its system call filter". A second boot for
    each image disables the bundled release and checks that the current signed
    stable node can be downloaded from GitHub. Both retain the same DID after
-   restart.
+   restart. The x86-64 disk also boots through Limine in QEMU under BIOS
+   and UEFI, each with VirtIO block, VirtIO SCSI and NVMe. The disk tests
+   check the mounted root partition, first-boot setup and node health.
 5. **Publish.** A successful push to `main` records the immutable artifact
    IDs and SHA-256 digests in `release-inputs.json`. A version tag publishes
    those same artifacts after checking the source commit, version and
@@ -56,7 +78,8 @@ flowchart LR
 
 Open a pull request from a topic branch into protected `main`. A
 maintainer other than the author reviews it. Apply the same process to
-urgent fixes, documentation, release pins and changes to CI.
+urgent fixes, documentation, dependency updates, release pins and changes
+to CI.
 
 **Node OS CI** is the single required check for the Build workflow. It
 collects the results of **Plan**, both **Orchestrator** jobs with verification,
@@ -118,12 +141,14 @@ docker pull ghcr.io/fortisnet/node-os:edge
 
 Publish Node OS images, orchestrator archives, checksums, signatures,
 package lists and SBOMs in `FortisNet/node-os`. Use `--repo FortisNet/node-os`
-only when the release or asset belongs to Node OS. Examples include
-`edge`, `v0.1.0` and `fortis-node-os-*.docker.tar.gz`.
+only when the release or asset belongs to Node OS. Node OS uses `edge`
+for the rolling release and `vX.Y.Z` tags for numbered releases. The
+Build workflow publishes provenance for the release artifacts by digest.
 
 Publish every standalone node release in `FortisNet/node`, including
-drafts and commit-addressed builds. A release such as `0.0.2`
-holds `fortis-node-x86_64` and `fortis-node-aarch64`, plus the
+drafts and commit-addressed builds. A numbered node release uses a bare
+tag such as `0.0.2` and holds `fortis-node-x86_64` and
+`fortis-node-aarch64`, plus the
 `.manifest` and `.manifest.sig` files for each. The `node-channel-stable`
 and `node-channel-edge` releases in that repository hold `index-x86_64`,
 `index-aarch64`, and their `.sig` files.
@@ -160,17 +185,25 @@ destination before removing the misplaced copy.
 
 ## Checking a download
 
-Every file comes with these proofs.
+Use the checks below to verify the release files and inspect their contents.
 
-**It arrived intact.** `SHA256SUMS` lists the hash of every file:
+**It arrived intact.** Download `SHA256SUMS` from the same release as the
+artifact. In the download directory, run the command below and look for
+`OK` beside the exact file you plan to use. `--ignore-missing` lets you
+check a partial download. Verify the checksum list's signature using
+the cosign command below when you also want to authenticate the list.
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-**It was built here, from this source.** Each file and the container image
-have a signed build provenance statement: GitHub records which repository,
-commit and workflow produced them. With the [GitHub CLI](https://cli.github.com):
+**It was built here, from this source.** GitHub publishes signed build
+provenance for the files in `SHA256SUMS` and for the container image
+digest. The attestation identifies the repository, commit and workflow.
+Replace `COMMIT` with the suffix in
+the disk filename, and use the container reference you intend to run.
+After verification, compare the reported source revision with the
+commit you expect. [GitHub CLI](https://cli.github.com)
 
 ```sh
 gh attestation verify fortis-node-os-x86_64-COMMIT.qcow2 --repo FortisNet/node-os
@@ -199,6 +232,15 @@ source SHA-256, configuration SHA-256 and root PARTUUID. The container SBOM cove
 container's packages. Use the disk metadata when checking the source-built
 kernel.
 
+### Checking a running host
+
+Run `cat /etc/fortis-image` on the host to read the image's source commit,
+the orchestrator version and hash, the bundled node version and hash,
+and the trusted release key fingerprint. Compare the metadata with the
+files published for the same image and architecture. To identify the node
+currently deployed after any runtime updates, run `fortis status`.
+[Reading host status](operating.md#reaching-a-host-and-reading-its-logs)
+
 ## Known vulnerabilities
 
 Every build reports the known vulnerabilities in its images, on the run's
@@ -218,10 +260,6 @@ announcements in the [source manifest](../image/sources.json). Updating
 the userspace does not update the packaged kernel. A kernel fix requires
 updating the source pin, signing a new snapshot, qualifying the disk and
 shipping a new image. The manifest's kernel owner is currently unassigned.
-
-Every image also says what it is, inside: `/etc/fortis-image` holds the
-commit, the orchestrator's version and hash, the node release and its hash,
-and the hash of the release key it trusts.
 
 ## The node release inside the images
 
@@ -294,7 +332,10 @@ flowchart LR
 1. Build, sign and publish the node release in FortisNet/node.
    [Node release guide](https://github.com/FortisNet/node/blob/main/docs/releasing-node.md)
 2. In the Node OS checkout, start from a topic branch. Confirm the version
-   is published in `FortisNet/node` and then prepare the pin.
+   is published in `FortisNet/node`, then prepare the pin with
+   `./tools/pin-node-release.sh VERSION`. It verifies the manifests and
+   executables for both architectures using the public release key shipped
+   in Node OS before writing `image/node-release.conf`.
 
    ```sh
    gh release view 0.0.1 --repo FortisNet/node
@@ -304,10 +345,12 @@ flowchart LR
 
 3. Commit the pin and open a Node OS pull request. Review the release tag,
    the two manifest hashes and the node's required host interface. CI
-   rebuilds and starts both images using that pin.
+   builds the disk and both container images with that pin, then runs
+   the container smoke tests and disk boot checks.
 4. Merge after **Node OS CI** passes and a maintainer approves. Images made
    after the merge bundle that node. For already running hosts, updates
    come from the signed channel published separately in `FortisNet/node`.
+   [Host update process](releases.md#automatic-updates)
 
 ## Making a release
 

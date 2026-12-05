@@ -22,8 +22,12 @@ class BackupPlanTest(unittest.TestCase):
         self.log = self.root / "restic.log"
         self.command("fortis", """#!/bin/sh
 set -eu
+if [ "$1" = backup-dir ]; then
+  printf '%s\n' "$FORTIS_FIXTURE_BACKUP_DIR"
+  exit 0
+fi
 test "$1" = data_backup
-folder="$FORTIS_BACKUP_ROOT/1234-data-fixture"
+folder="$FORTIS_FIXTURE_BACKUP_DIR/1234-data-fixture"
 mkdir "$folder"
 touch "$folder/fortis-backup.manifest"
 printf 'Backup written: %s\n' "$folder"
@@ -44,7 +48,7 @@ fi
     def run_plan(self, outcome):
         env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", RESTIC_REPOSITORY="fixture",
                    FORTIS_BACKUP_COMMAND=str(self.root / "fortis"), FORTIS_BACKUP_HOST="fixture-host",
-                   FORTIS_BACKUP_ROOT=str(self.spool), RESTIC_FIXTURE_RESULT=str(outcome),
+                   FORTIS_FIXTURE_BACKUP_DIR=str(self.spool), RESTIC_FIXTURE_RESULT=str(outcome),
                    RESTIC_FIXTURE_LOG=str(self.log))
         return subprocess.run(["sh", str(ROOT / "tools/run-backup-plan.sh")], env=env, capture_output=True, text=True)
 
@@ -55,6 +59,7 @@ fi
         self.assertIn("--tag fortis-node-database-pending", backup)
         self.assertEqual(tag, f"tag --set fortis-node-database {ID}")
         self.assertIn("--keep-daily 14 --keep-weekly 8", retention)
+        self.assertTrue((self.spool / ".backup-plan.lock").is_file())
         self.assertFalse(self.folder.exists())
 
     def test_partial_backup_is_discarded_without_losing_the_local_copy(self):

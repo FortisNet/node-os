@@ -1,10 +1,18 @@
 # Fortis DID: the node's post-quantum identity, kept by the host
 
-Node OS creates a persistent DID and displays its public identity. The
-key service implements local signing and a signing log. The node signing
-connection, network proofs and portable encrypted identity recovery are
-planned. This document describes the design and implementation. Consult
-[the status table](#19-status) before relying on a capability in a release.
+Node OS starts and supervises `fortis-keyd`. The service creates the host's
+`did:fortis:pq2:…` identity on first boot and saves it in the key state
+directory. Restarting with the same state volume preserves the DID. The
+service keeps the private keys and implements a local signing protocol and
+signing log. [Key storage](#133-files) · [First start](#134-first-start)
+
+Passing a signing connection to the node through `FORTIS_KEYS_FD`, binding
+the DID to a network endpoint, and exporting an encrypted identity for
+recovery are planned. The C++ client section describes the intended node
+integration. The runtime certificate lifetime and renewal constants are
+defined in the key policy. [Signing client](#12-using-it-from-the-node-in-c) ·
+[Key policy](#71-the-certificate-lifetime-and-where-to-change-it) ·
+[Implementation status](#19-status)
 
 It is written for a reader who has finished a first programming course. Every
 idea is explained before it is used. The second half goes down to the bytes on
@@ -1178,9 +1186,10 @@ All of them run as root over SSH and talk to `admin.sock`.
 
 ### 13.6 The DID on the host's pages
 
-The orchestrator shows the node's public identity in a Node Identity card,
-with copy buttons, on the first page (`/`), and in `/health.json` and
-`/node.json`:
+Once the key service publishes the public identity, the host reports it
+in `/health.json` and `/node.json`. The node serves the dashboard at `/`,
+where the Node Identity card shows the DID and machine ID with copy
+buttons. The JSON reports use this form:
 
 ```json
 "identity": {"did": "did:fortis:pq2:5c0e…", "machine": "23f0fa94a8128aa4319eec3c910c54e5"}
