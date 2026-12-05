@@ -10,6 +10,25 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-05
+
+### Added
+
+- `fortis prices list`, `add`, and `remove` manage scheduled USD price warming.
+  The list persists through Node updates, and an empty list disables warming.
+- `fortis data_backup` captures a live checkpoint of the primary and price
+  databases. `fortis backup-dir` reports the configured backup directory.
+  The backup plan runner can send encrypted copies to Restic.
+  [Backup guide](docs/backup.md)
+
+### Changed
+
+- Service controls use IDs and defaults reported by the installed Node.
+  Node OS saves preferences by ID and restores the previous settings if a
+  running Node rejects a change.
+- The full `fortis` command reference lives in
+  [the operator command guide](docs/commands.md).
+
 ## [0.2.0] - 2026-12-03
 
 Node OS images bundle signed FortisNet Node `0.0.1`.
