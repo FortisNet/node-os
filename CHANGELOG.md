@@ -12,6 +12,8 @@ their own history in the node repository.
 
 ## [0.3.0] - 2026-12-05
 
+Node OS images bundle signed FortisNet Node `0.0.3`.
+
 ### Added
 
 - `fortis prices list`, `add`, and `remove` manage scheduled USD price warming.
