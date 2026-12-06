@@ -10,13 +10,26 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.4.0] - 2026-12-06
+
+Node OS images bundle signed FortisNet Node `0.0.3`.
+
 ### Added
 
+- First boot can discover the public IPv4 address on DigitalOcean, AWS,
+  Google Cloud and Azure. DigitalOcean prefers the assigned Reserved IP.
+  [Cloud public IPv4 detection](docs/RESERVED_IP.md)
 - Manage the node's HTTPS hostname with `fortis domain list`, `add`, and
   `remove`. A running node restores its previous settings if the new
   hostname cannot be validated.
 - The landing page links to the public IP address and DNS name served
   by the node over HTTPS.
+
+### Changed
+
+- Builds reuse the verified kernel when its source, configuration and
+  toolchain match. Documentation-only pull requests skip image builds, and
+  every push to `main` still builds and tests the release images.
 
 ## [0.3.0] - 2026-12-05
 
