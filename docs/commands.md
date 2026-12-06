@@ -102,6 +102,9 @@ On a VM, run `doas fortis COMMAND` after logging in. For a container, run
 | `fortis start` | Start the node |
 | `fortis recover` | Finish or undo an update that was interrupted |
 | `fortis adopt` | Take over a node that runs but is not recorded |
+| `fortis domain list` | Print the configured HTTPS hostname, if any |
+| `fortis domain add HOSTNAME` | Set the HTTPS hostname and obtain a certificate when Node starts |
+| `fortis domain remove HOSTNAME` | Remove the HTTPS hostname so Node serves by IP address |
 | `fortis certificates` | Renew the HTTPS certificate if it is due |
 | `fortis console snapshot` | Every console screen once, as plain text |
 | `fortis help` | The list of commands |

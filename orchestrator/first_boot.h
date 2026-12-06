@@ -5,11 +5,10 @@
 /** Turning a bare machine into a node host without anyone logging in.
  *
  * `FirstBoot` runs once, as the administrator, before the supervisor starts.
- * It never touches the network: it creates the folders, writes the
- * configuration the rest of the orchestrator reads, and stops. Everything
- * that can fail for outside reasons (the clock, the certificate, the first
- * install) is done afterwards by the supervisor, which keeps trying and says
- * on the first page what it is waiting for. */
+ * It selects the HTTPS address, creates the folders, and writes the host
+ * configuration. The optional link-local metadata probe is bounded and
+ * falls back to the local route. Clock, certificate, and release checks
+ * run afterwards in the supervisor. */
 namespace fortis::host::updates {
 
 inline constexpr char kDefaultReleaseStore[] = "github:FortisNet/node";

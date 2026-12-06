@@ -348,6 +348,11 @@ the node. They are used on first boot only.
 FORTIS_HTTPS_DOMAIN=node.example.org
 ```
 
+Use this setting to provision HTTPS for an operator-selected name. Point
+the DNS record at the chosen public address and make port 80 reachable
+for ACME validation. On an existing host, use
+[fortis domain](../docs/operating.md#serve-a-dns-name-over-https).
+
 ### The firewall
 
 | From outside | Allowed |

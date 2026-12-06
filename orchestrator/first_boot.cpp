@@ -1,4 +1,5 @@
 #include "first_boot.h"
+#include "cloud_metadata.h"
 #include "pages.h"
 #include <arpa/inet.h>
 #include <fstream>
@@ -82,7 +83,13 @@ bool FirstBoot(const fs::path& config, const fs::path& prefix) {
     overrides.erase(found);
     return value;
   };
-  const auto address = take("FORTIS_HTTPS_IP", RoutedAddress());
+  std::string address;
+  if (overrides.contains("FORTIS_HTTPS_IP")) {
+    address = take("FORTIS_HTTPS_IP", {});
+  } else {
+    if (prefix.empty() && HostKind() == "machine") address = DiscoverCloudPublicAddress();
+    if (address.empty()) address = RoutedAddress();
+  }
   in_addr parsed{};
   Require(inet_pton(AF_INET, address.c_str(), &parsed) == 1, "this machine has no network address yet");
 

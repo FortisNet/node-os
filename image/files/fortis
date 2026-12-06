@@ -55,12 +55,15 @@ fortis stop                Stop the node; it stays stopped until started
 fortis start               Start the node
 fortis recover             Finish or undo an update that was interrupted
 fortis adopt               Take over a node that runs but is not recorded
+fortis domain list         Print the configured HTTPS hostname, if any
+fortis domain add HOSTNAME  Configure the hostname and obtain its certificate on node start
+fortis domain remove HOSTNAME   Remove the hostname and keep the IP address serving
 fortis certificates        Renew the HTTPS certificate if it is due
 fortis console snapshot    Every console screen once, as plain text
 fortis help                This list
 EOF
     exit 0
     ;;
-  service | env | prices | auto-update | cache) export FORTIS_NATIVE_WAIT_LOCK=1 ;;
+  service | env | prices | domain | auto-update | cache) export FORTIS_NATIVE_WAIT_LOCK=1 ;;
 esac
 exec /usr/libexec/fortis/manage-native-node.sh /etc/fortis/orchestrator.conf "$@"

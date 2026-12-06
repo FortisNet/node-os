@@ -2542,12 +2542,81 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertFalse(any(value.startswith('FORTIS_HTTPS_DOMAIN=')
                              for value in self.launched()['config']['process']['env']))
 
+    def test_operator_can_add_and_remove_the_https_domain(self):
+        self.direct_https(domain=None)
+        self.run_action('update', self.release)
+        self.assertEqual(self.run_action('domain', 'list').stdout, '')
+        ip = f'<dt>Public IP</dt><dd class="endpoint"><a href="https://127.0.0.1:{self.ports[0]}/">127.0.0.1</a></dd>'
+        domain_link = (f'<dt>Domain</dt><dd class="endpoint"><a href="https://node.example:{self.ports[0]}/">'
+                       'node.example</a></dd>')
+        self.assertIn(ip, self.published('index.html'))
+        self.assertNotIn('<dt>Domain</dt>', self.published('index.html'))
+        for invalid in ('https://node.example', '*.example.org', '127.0.0.1', 'node..example', '-node.example'):
+            self.run_action('domain', 'add', local=invalid, success=False)
+        self.assertEqual(len(self.authority.orders), 1)
+
+        self.run_action('domain', 'add', local='Node.Example')
+        self.assertEqual(self.run_action('domain', 'list').stdout, 'node.example\n')
+        self.assertIn('DNS:node.example', self.subject('domain'))
+        self.assertIn('IP Address:127.0.0.1', self.subject('ip'))
+        self.assertIn('FORTIS_HTTPS_DOMAIN=node.example', self.launched()['config']['process']['env'])
+        self.assertEqual(json.loads(self.published('node.json'))['host']['name'], 'node.example')
+        footer = self.published('index.html').split('<div class="portrait-foot">', 1)[1].split('</dl>', 1)[0]
+        self.assertIn(ip, footer)
+        self.assertIn(domain_link, footer)
+        before = self.keeper('state')
+        self.run_action('domain', 'add', local='node.example')
+        self.run_action('domain', 'add', local='other.example', success=False)
+        self.run_action('domain', 'remove', local='other.example', success=False)
+        self.assertEqual(self.keeper('state'), before)
+        self.assertEqual(len(self.authority.orders), 2)
+        self.run_action('update', self.package('two'))
+        self.assertIn('FORTIS_HTTPS_DOMAIN=node.example', self.launched()['config']['process']['env'])
+
+        self.run_action('domain', 'remove', local='node.example')
+        self.assertEqual(self.run_action('domain', 'list').stdout, '')
+        self.assertIn(ip, self.published('index.html'))
+        self.assertNotIn('<dt>Domain</dt>', self.published('index.html'))
+        self.assertTrue(self.node_running())
+        self.assertEqual(self.health()['status'], 200)
+        self.assertFalse(any(value.startswith('FORTIS_HTTPS_DOMAIN=')
+                             for value in self.launched()['config']['process']['env']))
+
+    def test_domain_removal_overrides_provisioning_and_failed_add_restores_ip_service(self):
+        self.direct_https()
+        self.run_action('update', self.release)
+        self.run_action('domain', 'remove', local='node.example')
+        self.assertIn('FORTIS_HTTPS_DOMAIN=node.example', self.env_file.read_text())
+        self.assertEqual(self.run_action('domain', 'list').stdout, '')
+        # A previous certificate can still be on disk. It must never activate
+        # another name when that name fails its challenge.
+        self.assertIn('DNS:node.example', self.subject('domain'))
+        self.authority.fail_names = {'other.example'}
+        result = self.run_action('domain', 'add', local='other.example', success=False)
+        self.assertIn('previous settings restored', result.stderr)
+        self.assertEqual(self.run_action('domain', 'list').stdout, '')
+        self.assertEqual(self.health()['status'], 200)
+        self.assertFalse(any(value.startswith('FORTIS_HTTPS_DOMAIN=')
+                             for value in self.launched()['config']['process']['env']))
+        self.assertFalse((self.root / 'operator-node.env.rollback').exists())
+
+    def test_operator_can_save_a_domain_before_startup(self):
+        self.direct_https(domain=None)
+        self.run_action('domain', 'add', local='node.example')
+        self.assertFalse(self.node_running())
+        self.assertEqual(self.authority.orders, [])
+        self.assertNotIn('<dd class="endpoint">', self.published('index.html'))
+        self.run_action('update', self.release)
+        self.assertIn('FORTIS_HTTPS_DOMAIN=node.example', self.launched()['config']['process']['env'])
+        self.assertIn('DNS:node.example', self.subject('domain'))
+
     def test_name_that_does_not_point_here_leaves_the_address_serving(self):
         self.direct_https()
         self.authority.fail_names = {'node.example'}
         result = self.run_action('update', self.release)
         self.assertIn('domain: certificate authority reports invalid', result.stderr)
         self.assertIn('the challenge file was not served', result.stderr)
+        self.assertNotIn('<dt>Domain</dt>', self.published('index.html'))
         self.assertFalse((self.certificates / 'current/domain.pem').exists())
         self.assertFalse(any(value.startswith('FORTIS_HTTPS_DOMAIN=')
                              for value in self.launched()['config']['process']['env']))

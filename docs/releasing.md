@@ -25,7 +25,7 @@ tested `main` build.
 
 | Event | Verify | Build and test | Published as |
 | --- | --- | --- | --- |
-| Pull request into `main` | Full Docker gate | Both architectures and image smoke tests | CI reports |
+| Pull request into `main` | Full Docker gate | Both architectures. Changes that can affect images also build and test them | CI reports |
 | Pull request into `develop` | Full Docker gate | Both orchestrator builds, no images | CI reports |
 | Push to `main` | Both architectures in parallel | Both architectures, image tests and six disk boots | The rolling pre-release **edge** and the tested artifacts for a stable release |
 | Tag `vX.Y.Z` | Verify the tested main run, version, commit and artifact digests | Reuse the exact tested artifacts | Release **vX.Y.Z** |
@@ -53,9 +53,8 @@ flowchart LR
    static release using that checkout's passing report. The release
    build checks the compiler settings used for the compiled sources.
 3. **Images.** CI downloads the node from the reviewed image pin and
-   verifies its signatures and digests. It builds the pinned Linux
-   kernel twice, compares the outputs and installs the kernel in the
-   x86-64 disk image. The disk and both containers use packages from
+   verifies its signatures and digests. It installs the verified Linux
+   kernel in the x86-64 disk image. The disk and both containers use packages from
    the signed APK snapshot. The build records exact package versions
    in an SPDX software bill of materials (SBOM) and reports known
    vulnerabilities. [Kernel build](kernel.md) · [Node release pin](../image/node-release.conf)
@@ -81,21 +80,26 @@ maintainer other than the author reviews it. Apply the same process to
 urgent fixes, documentation, dependency updates, release pins and changes
 to CI.
 
-**Node OS CI** is the single required check for the Build workflow. It
-collects the results of **Plan**, both **Orchestrator** jobs with verification,
-**Images**, both **Test container image** jobs and all six **Boot x86_64
-release disk** jobs. **Images** also depends on two matching offline kernel
-builds. The check requires a signed node image pin and successful image
-tests. CodeQL is reported separately under
-**Security → Code scanning**.
+**Node OS CI** is the required check for the Build workflow. It always
+requires **Plan** and both **Orchestrator** jobs with verification.
+A PR to `main` must include a signed Node pin. A PR that touches runtime
+code, packaging, boot scripts, the Node pin, or other paths outside the
+documentation and test allowlist also runs **Images**, both container
+smoke tests, and all six x86_64 disk boots. The planner compares the
+proposed merge with its first parent. A PR targeting `develop` runs the
+orchestrator checks. To request image checks on a branch, start
+**Actions → Build → Run workflow**. The push to `main` still qualifies
+the complete set of images before publication.
 
-A pull request into `develop` is checked less: **Node OS CI** requires
-**Plan** and both **Orchestrator** jobs with verification, and the image
-jobs are skipped. The image build downloads from the package host, GitHub and the
-scanner's servers, and a failure there says nothing about the change.
-The images are built and tested when `develop` goes into `main`. To
-build them for a branch before that, open **Actions → Build → Run
-workflow** and choose the branch.
+The kernel job keys its cache by the pinned Linux source digest, build
+configuration and scripts, toolchain recipe and resolved package versions.
+On a cache miss it compares two independent offline builds. On a hit it
+checks the output digests and the recorded source and configuration before
+using the kernel. A failed cache validation triggers a fresh pair of builds.
+Only pushes to `main` save verified outputs in the shared cache. The
+image jobs and boot tests still run on the assembled release.
+
+CodeQL is reported separately under **Security → Code scanning**.
 
 To reproduce verification locally from the root of the Node OS checkout,
 start Docker and run:
@@ -118,7 +122,7 @@ If **Verify on this architecture** fails, start with the failed stage in its rep
 `image/node-release.conf` and repin to an existing signed release.
 If a **Test container image** job fails, read the container's startup
 logs and check node readiness, the test certificate authority and
-HTTPS before rerunning it. For **Build the x86_64 kernel twice**, compare
+HTTPS before rerunning it. For **Verify the x86_64 kernel**, compare
 the checksums in the run log and look for a change from `olddefconfig`.
 For a failed **Boot x86_64 release disk** job, download the
 `boot-FIRMWARE-BUS` artifact for the serial, SSH and guest health logs.
@@ -282,7 +286,8 @@ SHA-256 for each architecture. The tool keeps the existing pin if any
 download or verification fails.
 
 The build can produce orchestrator-only artifacts for a checkout without
-both files. The protected `main` pull request check requires full images.
+both files. Pull requests to protected `main` require both files, and changes
+that affect images also require the image checks.
 
 ### Who signs, and where the key is
 
@@ -343,8 +348,9 @@ flowchart LR
    git diff -- image/node-release.conf
    ```
 
-3. Commit the pin and open a Node OS pull request. Review the release tag,
-   the two manifest hashes and the node's required host interface. CI
+3. Commit the pin in the Node OS release PR when cutting a numbered
+   release. For an edge-only pin refresh, open a PR for the pin. Review
+   the release tag, both manifest hashes and the required host interface. CI
    builds the disk and both container images with that pin, then runs
    the container smoke tests and disk boot checks.
 4. Merge after **Node OS CI** passes and a maintainer approves. Images made
@@ -354,9 +360,16 @@ flowchart LR
 
 ## Making a release
 
-1. Add the unused release version to [CHANGELOG.md](../CHANGELOG.md) in a
-   pull request, for example `## [1.2.3] - YYYY-MM-DD`. Check the image pin
-   and merge after review and a passing **Node OS CI**.
+1. If this OS release bundles a new Node version, wait for the published,
+   signed Node release first. Put the verified image pin and the unused
+   version in [CHANGELOG.md](../CHANGELOG.md), for example
+   `## [1.2.3] - YYYY-MM-DD`, in the same pull request. After review and a
+   passing **Node OS CI**, merge that PR into `main`.
+
+   For a Node-only rollout to compatible, already-running hosts, publish
+   the signed Node stable channel. An OS release is only needed if you
+   also want new images or have Node OS changes to ship.
+   [Node stable channel](https://github.com/FortisNet/node/blob/main/docs/releasing-node.md#3-promote-the-release-to-the-stable-channel)
 2. Wait for the **Build** workflow for the push to `main`. Confirm the
    **Record tested artifacts** step lists the intended version and the
    exact commit SHA. Tag that commit with a configured Git signing key.

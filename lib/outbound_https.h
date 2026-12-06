@@ -8,7 +8,8 @@ namespace fortis::http {
 
 // kPostBinary: a POST whose Content-Type is the request's inline
 // content_type (the DashPay resolver's application/grpc-web+proto).
-enum class OutboundMethod { kGet, kPostJson, kPostBinary };
+// kPutEmpty: a bodyless PUT for the host’s EC2 metadata token exchange.
+enum class OutboundMethod { kGet, kPostJson, kPostBinary, kPutEmpty };
 enum class OutboundError { kNone, kInvalidRequest, kPrivateAddress, kResolve, kTimeout, kConnect, kTls, kHttp, kTooLarge, kUnsupportedFraming, kBusy };
 
 // Custom headers are intended for provider authentication. Their storage is
@@ -122,7 +123,7 @@ bool OutboundHttpsInitialize();
 bool OutboundHttpsValidateCaBundle(const char* path);
 // Validates custom header bounds and syntax without performing I/O.
 bool OutboundHttpsHeadersValid(const OutboundRequest& request);
-// Executes one GET or JSON POST. Response body is caller-owned and bounded by
+// Executes one request. Response body is caller-owned and bounded by
 // response_capacity and request.max_response_bytes (at most
 // kOutboundMaxResponseBytes). No redirects are followed; a 3xx answer is
 // returned with its Location.

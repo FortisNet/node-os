@@ -1063,8 +1063,9 @@ OutboundResponse OutboundHttpsRequest(const OutboundRequest& request,
                                      size_t response_capacity) {
   OutboundResponse response{};
   const bool binary = request.method == OutboundMethod::kPostBinary;
+  const bool put = request.method == OutboundMethod::kPutEmpty;
   if ((request.method != OutboundMethod::kGet &&
-       request.method != OutboundMethod::kPostJson && !binary) ||
+       request.method != OutboundMethod::kPostJson && !binary && !put) ||
       (binary && !valid_content_type(request.content_type)) ||
       !valid_host(request.host) || !safe_text(request.path, kMaxPath, true) ||
       !valid_port(request.port) ||
@@ -1078,7 +1079,7 @@ OutboundResponse OutboundHttpsRequest(const OutboundRequest& request,
       request.max_response_bytes > response_capacity ||
       request.max_request_bytes > kOutboundMaxRequestBytes ||
       request.body_length > (request.max_request_bytes ? request.max_request_bytes : kOutboundDefaultRequestBytes) ||
-      (request.method == OutboundMethod::kGet && request.body_length) ||
+      ((request.method == OutboundMethod::kGet || put) && request.body_length) ||
       (request.method != OutboundMethod::kGet && request.body_length && !request.body)) {
     response.error = OutboundError::kInvalidRequest;
     return response;
@@ -1159,6 +1160,11 @@ OutboundResponse OutboundHttpsRequest(const OutboundRequest& request,
     header_length = snprintf(headers, sizeof(headers),
         "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n"
         "User-Agent: %s\r\nAccept-Encoding: identity\r\n",
+        request.path, host_header, user_agent);
+  } else if (put) {
+    header_length = snprintf(headers, sizeof(headers),
+        "PUT %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n"
+        "User-Agent: %s\r\nAccept-Encoding: identity\r\nContent-Length: 0\r\n",
         request.path, host_header, user_agent);
   } else {
     header_length = snprintf(headers, sizeof(headers),
