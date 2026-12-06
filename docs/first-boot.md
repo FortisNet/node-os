@@ -69,12 +69,14 @@ same keys after restart. Docker labs keep the key store under
 
 ## How a host finds its public address
 
-A certificate is issued for the address the world reaches the host at. On a
-DigitalOcean Droplet that address is on the machine's own network interface.
-Inside a container, and on clouds that translate addresses (Amazon and
-Google do), the host only sees a private address such as `172.17.0.2`.
+A certificate is issued for the address the world reaches the host at.
+On first boot, Node OS checks cloud metadata for an assigned public IP,
+including a DigitalOcean Reserved IP. When metadata is unavailable or the
+machine runs in a container, Node OS uses its local route. That route may
+have a private source address such as `172.17.0.2`.
+[Cloud address selection](RESERVED_IP.md)
 
-When that happens the orchestrator asks two public services, over HTTPS,
+If the selected address is private, the orchestrator asks two public services over HTTPS,
 "which address do you see me coming from?", and uses the answer when both
 agree and it is a public address (`FindPublicAddress` in
 [orchestrator/native_update.cpp](../orchestrator/native_update.cpp)). The
