@@ -127,6 +127,37 @@ HTTPS at `/`, `/health`, `/health.json`, and `/node.json`. Legacy
 releases may omit `/node.json` while serving. The host page server
 continues to serve that report while the node is stopped.
 
+## Serve a DNS name over HTTPS
+
+Point the hostname's DNS record at the Node OS public address and leave
+TCP port 80 reachable for ACME HTTP-01. Then run the host administrator
+commands over SSH with `doas`, or run `fortis` in the container as its
+administrator. [HTTP-01 requirements](https://letsencrypt.org/docs/challenge-types/#http-01-challenge)
+
+```sh
+doas fortis domain add node.example.org
+doas fortis domain list
+doas fortis domain remove node.example.org
+```
+
+Node OS accepts one configured DNS hostname alongside the IP address.
+Use the hostname alone, without a URL scheme, port, or wildcard. To
+switch hostnames, remove the current one before adding its replacement.
+Node OS changes its own HTTPS configuration. Manage DNS records separately.
+
+Changes persist through Node updates. If the node is running, changing
+the hostname restarts it so it can load the new settings. A failed
+certificate validation restores the previous settings. If the node is
+stopped, the command saves the setting and the next start attempts
+certificate issuance. Removing a hostname configured at first boot
+disables it until an administrator adds a name again.
+
+For unattended provisioning, specify the intended name explicitly in
+[first-boot user data](../image/README.md#settings-at-creation-when-wanted)
+with `FORTIS_HTTPS_DOMAIN=node.example.org`. Node OS then attempts ACME
+validation automatically. A reverse DNS result or an incoming request's
+Host header does not express the administrator's choice of hostname.
+
 ## Node service controls
 
 The installed Node release defines its services and their defaults. To

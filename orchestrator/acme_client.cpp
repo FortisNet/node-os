@@ -424,6 +424,17 @@ Issued Issue(const Settings& settings, const Identifier& identifier) {
   return {chain.body, Pem(key)};
 }
 
+bool CertificateMatchesDomain(std::string_view chain_pem, const std::string& domain) {
+  Chain chain;
+  ParseChain(chain, chain_pem);
+  // Check the identity and dates without loading the trust bundle for each
+  // status or routing decision. Issuance and the TLS loader verify trust.
+  uint32_t flags = 0;
+  const auto result = mbedtls_x509_crt_verify(&chain.value, nullptr, nullptr, domain.c_str(), &flags, nullptr, nullptr);
+  return (result == 0 || result == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) &&
+         (flags & ~MBEDTLS_X509_BADCERT_NOT_TRUSTED) == 0;
+}
+
 Validity ReadValidity(std::string_view chain_pem) {
   Chain chain;
   ParseChain(chain, chain_pem);

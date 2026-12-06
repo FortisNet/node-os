@@ -10,6 +10,12 @@ their own history in the node repository.
 
 ## Unreleased
 
+### Added
+
+- Manage the node's HTTPS hostname with `fortis domain list`, `add`, and
+  `remove`. A running node restores its previous settings if the new
+  hostname cannot be validated.
+
 ## [0.3.0] - 2026-12-05
 
 Node OS images bundle signed FortisNet Node `0.0.3`.

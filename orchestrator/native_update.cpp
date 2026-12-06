@@ -32,6 +32,7 @@ constexpr size_t kNodeEnvValueBytes = 4096;
 constexpr char kNodeEnvFile[] = "operator-node.env";
 constexpr char kNodeEnvRollback[] = "operator-node.env.rollback";
 constexpr char kPriceWarmCoins[] = "FORTIS_PRICE_WARM_COINS";
+constexpr char kHttpsDomain[] = "FORTIS_HTTPS_DOMAIN";
 constexpr std::string_view kDefaultPriceWarmCoins =
     "bitcoin,ethereum,binancecoin,ripple,solana,algorand,tron,avalanche-2,"
     "the-open-network,dogecoin,cardano,polkadot,chainlink,litecoin,bitcoin-cash,stellar";
@@ -301,19 +302,36 @@ std::string ServiceOverridesText(const std::map<std::string, std::string>& overr
   Require(OperatorEnvValue(saved), "node service preferences are full");
   return saved;
 }
+bool HttpsDomainName(std::string_view name) {
+  if (name.size() > 253 || name.find('.') == std::string_view::npos) return false;
+  for (;;) {
+    const auto dot = name.find('.');
+    const auto label = name.substr(0, dot);
+    if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-' ||
+        label.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string_view::npos)
+      return false;
+    // A fully numeric last label would make this ambiguous with an address.
+    if (dot == std::string_view::npos)
+      return label.find_first_of("abcdefghijklmnopqrstuvwxyz") != std::string_view::npos;
+    name.remove_prefix(dot + 1);
+  }
+}
 void LoadNodeEnvironment(Settings& settings) {
   PrivateFile(settings.env);
   settings.environment = KeyValues(Read(settings.env, kNodeEnvBytes), true);
   settings.operator_environment.clear();
   const auto path = settings.root / kNodeEnvFile;
-  if (fs::symlink_status(path).type() == fs::file_type::not_found) return;
-  PrivateFile(path);
-  settings.operator_environment = KeyValues(Read(path, kNodeEnvBytes));
-  for (const auto& [name, value] : settings.operator_environment) {
-    Require((name == kServiceOverrides || OperatorEnvName(name)) && OperatorEnvValue(value),
-            "invalid operator node environment");
-    settings.environment[name] = value;
+  if (fs::symlink_status(path).type() != fs::file_type::not_found) {
+    PrivateFile(path);
+    settings.operator_environment = KeyValues(Read(path, kNodeEnvBytes));
+    for (const auto& [name, value] : settings.operator_environment) {
+      Require((name == kServiceOverrides || name == kHttpsDomain || OperatorEnvName(name)) && OperatorEnvValue(value),
+              "invalid operator node environment");
+      if (name == kHttpsDomain) Require(value.empty() || HttpsDomainName(value), "invalid saved HTTPS domain");
+      settings.environment[name] = value;
+    }
   }
+  settings.domain = settings.Environment(kHttpsDomain);
 }
 std::string EnvironmentText(const std::map<std::string, std::string>& environment) {
   std::string text;
@@ -508,7 +526,7 @@ Settings Configure(const fs::path& path, bool stopping) {
   c.sandbox_policy = c.Value("FORTIS_NATIVE_SANDBOX_POLICY", kSandboxPolicy);
   SafePath(c.sandbox_tool);
   SafePath(c.sandbox_policy);
-  c.domain = c.Environment("FORTIS_HTTPS_DOMAIN");
+  c.domain = c.Environment(kHttpsDomain);
   c.ca = c.Value("FORTIS_NATIVE_TLS_CA", "/etc/ssl/certs/ca-certificates.crt");
   if (c.https) {
     c.http = static_cast<unsigned>(Integer(c.Value("FORTIS_NATIVE_HTTP_PORT", "80"), 65535));
@@ -559,9 +577,13 @@ Settings Configure(const fs::path& path, bool stopping) {
   Require(owner.st_uid == geteuid(), "release root must belong to administrator");
   return c;
 }
-/** True when the configured name has a certificate in the selected generation. */
+/** A previous name can still have files in the selected generation. Only
+ * offer the configured name to the worker when that certificate covers it. */
 bool DomainServed(const Settings& c) {
-  return c.https && !c.domain.empty() && fs::is_regular_file(c.certificates / "current" / "domain.pem");
+  if (!c.https || c.domain.empty()) return false;
+  try {
+    return acme::CertificateMatchesDomain(Read(c.certificates / "current" / "domain.pem", 64 * 1024), c.domain);
+  } catch (const std::runtime_error&) { return false; }
 }
 /** The name this machine's node answers to over TLS right now. */
 std::string ServedName(const Settings& c) { return DomainServed(c) ? c.domain : c.address; }
@@ -614,7 +636,7 @@ NodeContainer NodeRuntime(const Settings& c) {
   environment.try_emplace("FORTIS_CA_BUNDLE_PATH", "/etc/ssl/certs/ca-certificates.crt");
   // A name without its certificate would stop the node from starting, so the
   // node serves the address alone until the name's certificate exists.
-  if (c.https && !DomainServed(c)) environment.erase("FORTIS_HTTPS_DOMAIN");
+  if (c.https && !DomainServed(c)) environment.erase(kHttpsDomain);
   node.env.reserve(environment.size());
   for (const auto& [key, value] : environment) {
     std::string entry = key;
@@ -1107,6 +1129,7 @@ class Controller final {
   void Action(const std::string& action, const fs::path& package = {}, const fs::path& local = {});
   void EnvironmentAction(std::string_view mode, const std::string& name, const std::string& value);
   void PricesAction(std::string_view mode, std::string_view id);
+  void DomainAction(std::string_view mode, std::string_view name);
   const std::string& RestartedRelease() const { return restarted_release_; }
 
  private:
@@ -3242,6 +3265,37 @@ void Controller::PricesAction(std::string_view mode, std::string_view id) {
   std::cout << id << (adding ? " added to the warm list" : " removed from the warm list")
             << (running ? "; node restarted\n" : "; saved for the next start\n");
 }
+void Controller::DomainAction(std::string_view mode, std::string_view name) {
+  Require(c_.https, "domains require direct HTTPS");
+  if (mode == "list") {
+    if (!c_.domain.empty()) std::cout << c_.domain << '\n';
+    return;
+  }
+  std::string domain(name);
+  for (auto& ch : domain)
+    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+  Require(HttpsDomainName(domain), "expected a DNS hostname such as node.example.org");
+  Require(!fs::exists(c_.root / "pending"), "interrupted update: recover first");
+  RecoverEnvironment();
+  const bool adding = mode == "add";
+  Require(c_.domain.empty() || c_.domain == domain, "a different domain is configured; remove it first");
+  const bool running = Running();
+  if ((adding && c_.domain == domain && (!running || DomainServed(c_))) || (!adding && c_.domain.empty())) {
+    std::cout << domain << (adding ? " is already configured\n" : " is already removed\n");
+    return;
+  }
+
+  auto settings = c_.operator_environment;
+  // An empty override also disables a hostname that came from first-boot
+  // provisioning. Keep the base environment intact.
+  settings[kHttpsDomain] = adding ? domain : "";
+  ApplyEnvironment(settings, running, [&] {
+    Require(!adding || DomainServed(c_), "the certificate authority did not validate the domain");
+  });
+  PublishHealth();
+  std::cout << domain << (adding ? " configured" : " removed")
+            << (running ? "; node restarted\n" : "; saved for the next start\n");
+}
 void Controller::EnvironmentAction(std::string_view mode, const std::string& name, const std::string& value) {
   if (mode == "list") {
     for (const auto& [key, ignored] : c_.environment)
@@ -3575,15 +3629,17 @@ int main(int argc, char** argv) {
         return wireguard::OfflineOperator(settings.root / "wireguard", argc - 3, argv + 3);
       return wireguard::Operator(argc - 3, argv + 3);
     }
-    Require(argc >= 3 && (argc <= 4 ||
-                          (argc == 5 &&
-                           (std::string_view(argv[2]) == "update-commit" || std::string_view(argv[2]) == "service" ||
-                            std::string_view(argv[2]) == "env" || std::string_view(argv[2]) == "firewall" ||
-                            std::string_view(argv[2]) == "cache" || std::string_view(argv[2]) == "prices" ||
-                            (std::string_view(argv[2]) == "update" && std::string_view(argv[3]) == "--unsigned")))),
+    Require(argc >= 3 &&
+                (argc <= 4 ||
+                 (argc == 5 && (std::string_view(argv[2]) == "update-commit" ||
+                                std::string_view(argv[2]) == "service" || std::string_view(argv[2]) == "env" ||
+                                std::string_view(argv[2]) == "firewall" || std::string_view(argv[2]) == "cache" ||
+                                std::string_view(argv[2]) == "prices" || std::string_view(argv[2]) == "domain" ||
+                                (std::string_view(argv[2]) == "update" && std::string_view(argv[3]) == "--unsigned")))),
             "usage: native-controller CONFIG "
-            "start|stop|update|update-commit|auto-update|cache|service|env|prices|firewall|wireguard|sandbox|recover|"
-            "status|adopt|retry|supervise|certificates|node_backup|data_backup|backup-dir|restore|releases|fetch|"
+            "start|stop|update|update-commit|auto-update|cache|service|env|prices|domain|firewall|wireguard|"
+            "sandbox|recover|status|adopt|retry|supervise|certificates|node_backup|data_backup|backup-dir|restore|"
+            "releases|fetch|"
             "console|first-boot|keeper [PACKAGE|FOLDER|VERSION|SHA [FOLDER]|--unsigned /absolute/FOLDER]");
     const fs::path config = argv[1];
     const std::string action = argv[2];
@@ -3633,7 +3689,11 @@ int main(int argc, char** argv) {
       // The administrator's side captures standard output: say there why
       // the request failed.
       try {
-        return CertificateWorker(Configure(config, true), argv[3]);
+        auto settings = Configure(config, true);
+        // The worker joins the caller's certificate operation while it
+        // holds the update lock. Read the same effective domain setting.
+        LoadNodeEnvironment(settings);
+        return CertificateWorker(settings, argv[3]);
       } catch (const std::exception& error) {
         std::cout << error.what() << '\n';
         return 1;
@@ -3672,6 +3732,14 @@ int main(int argc, char** argv) {
     if (action == "keeper") {
       const auto plan = Plan(config);
       return RunKeeper(plan);
+    }
+    if (action == "domain") {
+      const std::string_view mode = argc >= 4 ? argv[3] : "";
+      Require((mode == "list" && argc == 4) || ((mode == "add" || mode == "remove") && argc == 5),
+              "usage: fortis domain list | add HOSTNAME | remove HOSTNAME");
+      Controller controller(Configure(config, false));
+      controller.DomainAction(mode, argc == 5 ? argv[4] : "");
+      return 0;
     }
     if (action == "prices") {
       const std::string_view mode = argc >= 4 ? argv[3] : "";
