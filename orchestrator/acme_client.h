@@ -48,10 +48,10 @@ Issued Issue(const Settings& settings, const Identifier& identifier);
 Validity CheckCertificate(std::string_view chain, std::string_view key, const Identifier& identifier,
                           const fs::path& trust_file, uint64_t margin_seconds);
 
-/** Check whether the current leaf can be used for a domain. This checks its
+/** Check whether the leaf covers a configured DNS name or IP address. This checks its
  * identity and validity, without building a public trust chain. The
  * administrator and the node separately validate trust and key ownership. */
-bool CertificateMatchesDomain(std::string_view chain, const std::string& domain);
+bool CertificateMatchesHost(std::string_view chain, const std::string& host);
 
 /** Validity of the first certificate in a PEM file, without judging it. */
 Validity ReadValidity(std::string_view chain);

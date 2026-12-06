@@ -582,7 +582,7 @@ Settings Configure(const fs::path& path, bool stopping) {
 bool DomainServed(const Settings& c) {
   if (!c.https || c.domain.empty()) return false;
   try {
-    return acme::CertificateMatchesDomain(Read(c.certificates / "current" / "domain.pem", 64 * 1024), c.domain);
+    return acme::CertificateMatchesHost(Read(c.certificates / "current" / "domain.pem", 64 * 1024), c.domain);
   } catch (const std::runtime_error&) { return false; }
 }
 /** The name this machine's node answers to over TLS right now. */
@@ -1071,6 +1071,7 @@ struct DashboardDetails {
   std::vector<std::string> staged;
   std::vector<SkippedRelease> skipped;
   std::optional<acme::Validity> certificate;
+  bool ip_certificate_matches = false, domain_ready = false;
   uint64_t releases_checked = 0, newest_backup = 0;
   std::string newest_release;
 };
@@ -1081,7 +1082,7 @@ struct DashboardCache {
   SteadyClock::time_point refresh_services_at{};
   std::optional<DashboardDetails> details;
   std::string identity;
-  std::array<fs::file_time_type, 6> changed{};
+  std::array<fs::file_time_type, 7> changed{};
   SteadyClock::time_point refresh_at{};
 };
 
@@ -1465,8 +1466,11 @@ DashboardDetails Controller::CollectDashboardDetails(std::string_view selected) 
   DashboardDetails details;
   if (c_.https) {
     try {
-      details.certificate = acme::ReadValidity(Read(c_.certificates / "current/ip.pem", 64 * 1024));
+      const auto chain = Read(c_.certificates / "current/ip.pem", 64 * 1024);
+      details.certificate = acme::ReadValidity(chain);
+      details.ip_certificate_matches = acme::CertificateMatchesHost(chain, c_.address);
     } catch (const std::exception&) { details.certificate.reset(); }
+    details.domain_ready = DomainServed(c_);
   }
   try {
     details.history = History();
@@ -1528,9 +1532,13 @@ void Controller::RefreshDashboard(DashboardCache& cache, const std::string& sele
     std::error_code error;
     return fs::last_write_time(path, error);
   };
-  const std::array changed{
-      modified(c_.root / "staged"),           modified(c_.backups),      modified(c_.certificates / "current/ip.pem"),
-      modified(c_.root / "releases.checked"), modified(AcceptedIndex()), modified(c_.root / "update-failed")};
+  const std::array changed{modified(c_.root / "staged"),
+                           modified(c_.backups),
+                           modified(c_.certificates / "current/ip.pem"),
+                           modified(c_.certificates / "current/domain.pem"),
+                           modified(c_.root / "releases.checked"),
+                           modified(AcceptedIndex()),
+                           modified(c_.root / "update-failed")};
   if (cache.details && cache.identity == identity && cache.changed == changed && now < cache.refresh_at) return;
   cache.details = CollectDashboardDetails(selected);
   cache.identity = identity;
@@ -1624,6 +1632,11 @@ HostFacts Controller::Facts(std::string_view state) {
                                     : "Valid until ") +
                            PageDate(validity.not_after * 1000) + ".";
       certificate.state = expired ? Health::kFailing : due ? Health::kWaiting : Health::kHealthy;
+    }
+    if (running && facts.cache_tls_ready) {
+      facts.public_https_port = c_.port;
+      facts.public_https_ip = details.ip_certificate_matches && (PublicAddress(c_.address) || c_.acme_loopback);
+      facts.public_https_domain = details.domain_ready;
     }
     facts.orchestrator.push_back(std::move(certificate));
   }

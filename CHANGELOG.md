@@ -15,6 +15,8 @@ their own history in the node repository.
 - Manage the node's HTTPS hostname with `fortis domain list`, `add`, and
   `remove`. A running node restores its previous settings if the new
   hostname cannot be validated.
+- The landing page links to the public IP address and DNS name served
+  by the node over HTTPS.
 
 ## [0.3.0] - 2026-12-05
 
