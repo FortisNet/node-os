@@ -127,6 +127,9 @@ HTTPS at `/`, `/health`, `/health.json`, and `/node.json`. Legacy
 releases may omit `/node.json` while serving. The host page server
 continues to serve that report while the node is stopped.
 
+The landing page's left footer links to the public IP and optional DNS name
+when those HTTPS endpoints are available. [Footer links and troubleshooting](RESERVED_IP.md#https-links-in-the-landing-page-footer)
+
 ## Serve a DNS name over HTTPS
 
 Point the hostname's DNS record at the Node OS public address and leave

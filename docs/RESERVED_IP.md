@@ -50,12 +50,72 @@ provisioning the VM. An existing installation keeps the address in
 requires updating the host configuration and obtaining the matching
 certificate. Node OS does not rebind HTTPS while a node is serving.
 
-The host selects one literal IPv4 address. An optional DNS name can also
-serve the node. Serving both the original and Reserved IP as numeric HTTPS
-URLs requires certificate coverage and request handling for both addresses.
+The host selects one literal IPv4 address and can also serve one DNS name.
+If a cloud routes two public IPv4 addresses to the same machine, the selected
+address is the one Node OS accepts for numeric HTTPS requests. The other
+address needs its own certificate coverage and request handling before it can
+serve as a second numeric HTTPS URL.
 
-Metadata discovery and HTTPS certificate validation are separate checks. After boot, open `https://ADDRESS/node.json` for the selected
-address and `https://ADDRESS/health.json` for service health. A metadata
-response alone does not verify first-boot provisioning or inbound access.
-See the [cloud boot checks](first-boot.md#checking-a-disk-image-on-a-test-vm)
+Metadata discovery and HTTPS certificate validation are separate checks.
+A metadata response alone does not verify first-boot provisioning or
+inbound access. See the [cloud boot checks](first-boot.md#checking-a-disk-image-on-a-test-vm)
 and [cloud provider requirements](../CLOUD_PROVIDERS_REQUIREMENTS.md).
+
+## HTTPS links in the landing-page footer
+
+The left column on the node landing page has up to two clickable rows.
+Both can appear together.
+
+| Row | What it links to | When it appears |
+| --- | --- | --- |
+| **Public IP** | The public IPv4 address selected at first boot or configured as `FORTIS_HTTPS_IP`. This can be the VM's original public IP, a Reserved or Elastic IP, or a forwarded IP. | The node process is running, its IP certificate is within its validity period, and the certificate covers the configured public IPv4 address. |
+| **Domain** | The single DNS hostname configured as `FORTIS_HTTPS_DOMAIN` or through `fortis domain add`. | The node process is running, its IP certificate is ready, and the selected hostname certificate is valid for that name. |
+
+Each link uses HTTPS. Node OS omits the port for `443` and includes the
+configured HTTPS listener port for other values. If forwarding through a
+router or cloud service, arrange for that advertised IP and port to reach
+the listener. The link labels and destinations come from the effective
+HTTPS settings and their matching certificates.
+
+During first boot, a restart, or a certificate failure, a row can be absent.
+The **Domain** row disappears after `fortis domain remove`, while the
+**Public IP** row can remain available. The footer reflects the host's
+published state. Opening the links from another network is the check
+that DNS, forwarding, firewall rules, and TLS work for visitors.
+
+### Examples
+
+- **Original public IP.** On a VM with no separate advertised address, let
+  Node OS detect the public IPv4 address. When the node is serving with a
+  matching certificate, the **Public IP** row links to that address.
+- **Reserved or Elastic IP.** Associate it before first boot, or supply it as
+  `FORTIS_HTTPS_IP` in first-boot settings. When that address is selected
+  and certified, it is the **Public IP** link. The original VM address can
+  still route packets to the machine.
+- **Forwarded IP.** Set `FORTIS_HTTPS_IP` to the public address through which
+  clients reach the node. Forward TCP 80 for ACME HTTP-01 and the advertised
+  HTTPS port to Node OS. Private interface addresses are outside the
+  public footer.
+- **DNS name.** Point the hostname at an address that reaches the node, then
+  use [`fortis domain add`](operating.md#serve-a-dns-name-over-https) on an
+  existing host or set `FORTIS_HTTPS_DOMAIN` in first-boot user data. Once
+  Node OS issues and loads the domain certificate, the **Domain** link
+  appears alongside the **Public IP** link.
+
+### Check a missing or failing link
+
+1. Open `/node.json` over a known working address. The `host.address` and
+   `host.name` fields show the effective configuration. A configured
+   hostname can appear there while certificate issuance is still pending.
+2. Open `/health.json` and check the node's state and the orchestrator's
+   **Certificate** check. The health check describes the IP certificate.
+   For a hostname, use `fortis domain list` to confirm its configuration and
+   check the orchestrator log for ACME validation errors.
+3. From another machine, open the exact HTTPS URL shown in the footer.
+   If packets reach the node through a second IP, the browser can still
+   reject TLS or receive HTTP `421` when the requested address is outside
+   the node's configured HTTPS names. If an active URL fails, check DNS
+   and the cloud firewall or port forwarding from outside the host.
+
+See [host status reports](operating.md#the-first-page-and-health) and
+[host access and logs](operating.md#reaching-a-host-and-reading-its-logs).
