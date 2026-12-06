@@ -1,9 +1,8 @@
 # Verify, build, test and publish.
 #
-#   pull request      into main: verify, build and test, images included
-#                     elsewhere: verify and build the orchestrator, no images
-#                     nothing is published
-#   push to main      the same, then published as the rolling "edge" pre-release
+#   pull request      verify and build the orchestrator. Test images for
+#                     changes that can affect them on their way into main.
+#   push to main      build and test all images, then publish rolling "edge"
 #   tag vX.Y.Z        publish the tested main build of the tagged commit
 #
 # Every action is pinned to a commit. Publishing and Actions cleanup have
@@ -32,6 +31,8 @@ jobs:
       images: ${{ steps.plan.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
       - name: Decide what this run builds and publishes
         id: plan
         env:
@@ -60,11 +61,17 @@ jobs:
           # Images need a node release to put inside. Until one is pinned in
           # image/node-release.conf, only the orchestrator is built.
           if [ -f image/node-release.conf ] && [ -f image/release-public.pem ]; then images=yes; else images=no; fi
-          # A pull request builds images only on its way into main. The image
-          # build downloads the signed APK snapshot, a cloud seed and tools, and
-          # a failure there says nothing about a change on its way to develop.
-          # To build images for any branch, start this workflow by hand.
-          if [ "$EVENT" = pull_request ] && [ "$BASE" != main ]; then images=no; fi
+          if [ "$EVENT" = pull_request ]; then
+            if [ "$BASE" != main ]; then
+              images=no
+            else
+              if [ "$images" != yes ]; then
+                echo '::error::A PR to main requires a signed node release pin.'
+                exit 1
+              fi
+              images=$(python3 tools/ci_build.py pr-images)
+            fi
+          fi
           {
             echo "version=$version"
             echo "channel=$channel"
@@ -128,7 +135,7 @@ jobs:
           if-no-files-found: error
 
   kernel:
-    name: Build the x86_64 kernel twice
+    name: Verify the x86_64 kernel
     needs: plan
     if: needs.plan.outputs.channel != 'release' && needs.plan.outputs.images == 'yes'
     # Cross-compile in the same ARM64 toolchain used to qualify the baseline.
@@ -138,22 +145,56 @@ jobs:
       release: ${{ steps.kernel.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Compare independent offline builds
-        id: kernel
+        with:
+          persist-credentials: false
+      - name: Identify the kernel inputs and resolved toolchain packages
+        id: inputs
         run: |
-          export FORTIS_KERNEL_JOBS=$(nproc)
           toolchain=$(docker build -q - < image/kernel/Dockerfile)
-          ./image/kernel/build-kernel.sh "$toolchain" dist/kernel/first
-          ./image/kernel/build-kernel.sh "$toolchain" dist/kernel/second
-          for file in bzImage kernel.release kernel.provenance SHA256SUMS; do
-            cmp "dist/kernel/first/$file" "dist/kernel/second/$file"
-          done
-          cat dist/kernel/first/SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "release=$(cat dist/kernel/first/kernel.release)" >> "$GITHUB_OUTPUT"
+          docker run --rm --network none "$toolchain" dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\n' > "$RUNNER_TEMP/kernel-packages.tsv"
+          key=$(python3 tools/ci_build.py kernel-key "$RUNNER_TEMP/kernel-packages.tsv")
+          echo "key=fortis-x86-kernel-v1-${RUNNER_ARCH}-$key" >> "$GITHUB_OUTPUT"
+          echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+      - name: Restore an exact verified kernel
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/kernel/verified
+          key: ${{ steps.inputs.outputs.key }}
+      - name: Validate the cached kernel or compare two independent offline builds
+        id: kernel
+        env:
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+          TOOLCHAIN: ${{ steps.inputs.outputs.toolchain }}
+        run: |
+          verified=dist/kernel/verified
+          if [ "$CACHE_HIT" = true ] && release=$(python3 tools/ci_build.py verify-kernel "$verified"); then
+            echo 'Reusing a verified kernel for these exact inputs.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            if [ -e "$verified" ] || [ -L "$verified" ]; then
+              mv -- "$verified" dist/kernel/rejected
+            fi
+            export FORTIS_KERNEL_JOBS=$(nproc)
+            ./image/kernel/build-kernel.sh "$TOOLCHAIN" "$verified"
+            ./image/kernel/build-kernel.sh "$TOOLCHAIN" dist/kernel/second
+            for file in bzImage kernel.release kernel.provenance SHA256SUMS; do
+              cmp "$verified/$file" "dist/kernel/second/$file"
+            done
+            release=$(python3 tools/ci_build.py verify-kernel "$verified")
+            echo 'Two clean offline kernel builds matched.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cat "$verified/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+      - name: Save the verified kernel from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/kernel/verified
+          key: ${{ steps.inputs.outputs.key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: x86-kernel
-          path: dist/kernel/first/
+          path: dist/kernel/verified/
           retention-days: 14
           if-no-files-found: error
 
@@ -405,25 +446,20 @@ jobs:
       DISK_TEST_RESULT: ${{ needs.test-disk.result }}
       BASE: ${{ github.base_ref }}
     steps:
-      - name: Require verification and both architecture builds, and for main the image tests
+      - name: Require both verified builds and all planned image checks
         run: |
           printf 'Into: %s\nPlan: %s\nVerified orchestrator builds: %s\nImages planned: %s\nImage build: %s\nContainer tests: %s\nDisk boots: %s\n' \
             "$BASE" "$PLAN_RESULT" "$ORCHESTRATOR_RESULT" "$IMAGES_PLANNED" \
             "$IMAGE_BUILD_RESULT" "$IMAGE_TEST_RESULT" "$DISK_TEST_RESULT"
-          if [[ "$BASE" != main ]]; then
-            if [[ "$PLAN_RESULT" != success || "$ORCHESTRATOR_RESULT" != success ]]; then
-              echo '::error::Node OS verification and both orchestrator builds must pass.'
-              exit 1
-            fi
-            echo 'Images are built and tested when this change goes into main.'
-            exit 0
-          fi
-          if [[ "$IMAGES_PLANNED" != yes ]]; then
-            echo '::error::A PR to main must test images built with a signed node release pin.'
+          if [[ "$PLAN_RESULT" != success || "$ORCHESTRATOR_RESULT" != success ]]; then
+            echo '::error::Node OS verification and both orchestrator builds must pass.'
             exit 1
           fi
-          if [[ "$PLAN_RESULT" != success ||
-                "$ORCHESTRATOR_RESULT" != success || "$IMAGE_BUILD_RESULT" != success ||
+          if [[ "$IMAGES_PLANNED" == no ]]; then
+            echo 'Full image qualification runs on the main build.'
+            exit 0
+          fi
+          if [[ "$IMAGES_PLANNED" != yes || "$IMAGE_BUILD_RESULT" != success ||
                 "$IMAGE_TEST_RESULT" != success || "$DISK_TEST_RESULT" != success ]]; then
             echo '::error::Node OS verification, both orchestrator builds, image packaging, both container tests, and all six disk boots must pass.'
             exit 1

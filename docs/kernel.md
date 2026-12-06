@@ -144,10 +144,13 @@ are checked against the installed APK inventory.
 
 ## Boot the release disk in QEMU
 
-The **Build** workflow compares two offline kernel builds and uses the
-first one to make the release disk. All six QEMU jobs download that exact
-disk and verify its published candidate checksum before booting. A pull
-request to `main` and any image publication require all six to pass.
+The **Build** workflow uses a verified Linux kernel to make the release disk.
+It checks a cached kernel against the current source, configuration, and
+checksums. If there is no valid result for the exact inputs, it compares
+the outputs of two independent offline builds. All six QEMU jobs boot the
+same disk after verifying its checksum. Image-affecting PRs into `main`
+and publication of any disk image require all six checks to pass.
+[Release CI and kernel cache](releasing.md#before-merging-a-pull-request)
 
 To run the matrix on a local disk, use the same QEMU tools container as CI.
 Use the expected version from the verified kernel build and replace

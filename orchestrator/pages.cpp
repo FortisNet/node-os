@@ -128,7 +128,7 @@ std::string Section(std::string_view id, std::string_view title, std::string_vie
 }
 /** The foot of the left column, on every page: the machine in tags
  * (processors, memory, disk), then the node's state, which Node OS and node
- * release run here, the host's name and address, and since when it has run. */
+ * release run here, its active HTTPS endpoints, and since when it has run. */
 std::string FootFacts(const HostFacts& facts) {
   // The node's state first, as one attribute: a dot coloured as the state is
   // (serving, on its way, stopped), its headline, and what the host is
@@ -147,8 +147,16 @@ std::string FootFacts(const HostFacts& facts) {
       (facts.waiting_for.empty() ? std::string() : "<small>" + Escape(facts.waiting_for) + "</small>") +
       "</dd><dt>Node OS</dt><dd>" + Escape(facts.orchestrator_version) + "</dd><dt>Node release</dt><dd>" +
       (facts.node_version.empty() ? std::string("None installed") : Escape(facts.node_version)) + "</dd>";
-  if (!facts.domain.empty()) out += "<dt>Name</dt><dd>" + Escape(facts.domain) + "</dd>";
-  if (!facts.address.empty()) out += "<dt>Address</dt><dd>" + Escape(facts.address) + "</dd>";
+  if (facts.public_https_port) {
+    const auto endpoint = [&](std::string_view label, const std::string& host) {
+      const auto escaped = Escape(host);
+      const auto port = facts.public_https_port == 443 ? std::string{} : ":" + std::to_string(facts.public_https_port);
+      out += "<dt>" + std::string(label) + "</dt><dd class=\"endpoint\"><a href=\"https://" + escaped + port + "/\">" +
+             escaped + "</a></dd>";
+    };
+    if (facts.public_https_ip) endpoint("Public IP", facts.address);
+    if (facts.public_https_domain) endpoint("Domain", facts.domain);
+  }
   out += "<dt>Maintenance HTTPS budget</dt><dd>";
   if (facts.cache_next_capacity.connections) {
     out += Size(facts.cache_next_capacity.budget_bytes()) + " · " +
