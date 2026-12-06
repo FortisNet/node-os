@@ -168,6 +168,7 @@ tool-tests: all $(BUILD)/key_client_tool
 	python3 tests/release_artifacts_test.py
 	python3 tests/stage_apk_snapshot_test.py
 	python3 tests/kernel_baseline_test.py
+	python3 tests/ci_build_test.py
 	python3 tests/kernel_config_test.py
 	python3 tests/key_service_test.py $(BUILD)/fortis-keyd $(BUILD)/key_client_tool
 	python3 tests/hardening_test.py

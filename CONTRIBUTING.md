@@ -39,9 +39,10 @@ rules the design keeps. Please read "Rules this code keeps" before changing
 the orchestrator.
 
 Pull requests into protected `main` need a maintainer review and a passing
-**Node OS CI** check. That check requires verification and the builds,
-container smoke tests for both architectures, and all six x86_64 disk boots. Pull request runs publish
-CI reports for review.
+**Node OS CI** check. That check requires verification and both
+orchestrator builds. PRs that can affect images also run both container
+smoke tests and all six x86_64 disk boots. Pull request runs publish CI
+reports for review. The main release build always qualifies the images.
 [CI stages and troubleshooting](docs/releasing.md#before-merging-a-pull-request)
 
 ## Style
