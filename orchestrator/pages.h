@@ -88,8 +88,9 @@ struct HostFacts {
   std::string address, domain;  // configured HTTPS names for the host report
   unsigned public_https_port = 0;
   bool public_https_ip = false, public_https_domain = false;  // eligible for landing-page links
-  std::string newest_release;                                 // newest in the accepted release index; may be empty
-  std::vector<std::string> staged;                            // releases downloaded and waiting for `update`
+  std::string public_https_additional_ip;
+  std::string newest_release;       // newest in the accepted release index; may be empty
+  std::vector<std::string> staged;  // releases downloaded and waiting for `update`
   bool store_configured = false;
   std::string store;               // the release store as configured; empty when none is
   std::string channel;             // the release channel this host follows

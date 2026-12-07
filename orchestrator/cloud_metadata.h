@@ -11,10 +11,11 @@ namespace fortis::host::updates {
 
 /** The directly associated cloud IPv4 address, or empty when no supported
  * metadata service reports one. Only first boot uses this to select HTTPS. */
-std::string DiscoverCloudPublicAddress();
+std::string DiscoverCloudPublicAddress(std::string* additional_ip = nullptr);
 
 /** Same discovery policy with an injected metadata exchange for tests. The
  * exchange returns the body of a successful request, or an empty string. */
-std::string DiscoverCloudPublicAddress(const std::function<std::string(const http::OutboundRequest&)>& exchange);
+std::string DiscoverCloudPublicAddress(const std::function<std::string(const http::OutboundRequest&)>& exchange,
+                                       std::string* additional_ip = nullptr);
 
 }  // namespace fortis::host::updates

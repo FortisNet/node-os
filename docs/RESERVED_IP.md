@@ -1,9 +1,9 @@
 # Cloud public IPv4 detection
 
-On its first boot as a machine, Node OS can discover a public IPv4 address
-assigned by DigitalOcean, AWS, Google Cloud, or Azure. It uses that address
-for the Node HTTPS URL, the IP certificate and the HTTP Host check. The
-certificate authority still verifies that the address reaches the node.
+On its first boot as a machine, Node OS can discover public IPv4 addresses
+assigned by DigitalOcean, AWS, Google Cloud, or Azure. It selects one
+primary HTTPS IP and can serve one additional IPv4 address. The certificate
+authority verifies that each address reaches the node.
 
 ## How Node OS chooses an address
 
@@ -32,6 +32,15 @@ metadata timeout leaves the normal fallback available.
 | Google Compute Engine | Send `Metadata-Flavor: Google` and read `/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip`. The first interface's external IPv4 can be static or ephemeral. [Compute Engine metadata](https://docs.cloud.google.com/compute/docs/metadata/predefined-metadata-keys) |
 | Microsoft Azure | Send `Metadata: true` and read `/metadata/instance/network/interface/0/ipv4/ipAddress/0/publicIpAddress?api-version=2025-04-07&format=text`. This selects the public IP reported for the first interface's first IPv4 configuration. [Azure instance metadata](https://learn.microsoft.com/en-us/azure/virtual-machines/instance-metadata-service) |
 
+When DigitalOcean reports an active Reserved IP, Node OS also reads the
+original public IPv4 from `/metadata/v1/interfaces/public/0/ipv4/address`.
+It accepts that address as the additional HTTPS IP if it is public and
+different from the Reserved IP. On other providers and for forwarded
+addresses, use an explicit `FORTIS_HTTPS_ADDITIONAL_IP` setting. An explicit
+primary IP skips metadata selection. Set the additional IP to an empty
+value in first-boot settings to opt out of the second address.
+[DigitalOcean interface metadata](https://docs.digitalocean.com/reference/api/metadata/network-interfaces/#get-public-interface-ipv4-address)
+
 These probes read the address already associated with the VM. On AWS,
 Google Cloud and Azure, the selected metadata fields report the address
 without identifying its allocation as static or ephemeral. Public IPs
@@ -50,11 +59,14 @@ provisioning the VM. An existing installation keeps the address in
 requires updating the host configuration and obtaining the matching
 certificate. Node OS does not rebind HTTPS while a node is serving.
 
-The host selects one literal IPv4 address and can also serve one DNS name.
-If a cloud routes two public IPv4 addresses to the same machine, the selected
-address is the one Node OS accepts for numeric HTTPS requests. The other
-address needs its own certificate coverage and request handling before it can
-serve as a second numeric HTTPS URL.
+Node OS orders one IP certificate covering both addresses, so direct
+HTTPS works even when a client sends no TLS server name for a numeric IP.
+Both public IPs must reach the listener and TCP port 80 for ACME. If the
+second IP cannot be validated, the primary IP can continue using its own
+certificate while Node OS retries. Both addresses require a Node binary
+with support for the additional IP; the Node bundled with Node OS v0.4.0
+supports only the primary IP. A registered DNS name uses a separate
+certificate. [Register a domain](../README.md#register-a-domain-for-an-ip-based-node)
 
 Metadata discovery and HTTPS certificate validation are separate checks.
 A metadata response alone does not verify first-boot provisioning or
@@ -63,12 +75,13 @@ and [cloud provider requirements](../CLOUD_PROVIDERS_REQUIREMENTS.md).
 
 ## HTTPS links in the landing-page footer
 
-The left column on the node landing page has up to two clickable rows.
-Both can appear together.
+The left column on the node landing page shows the HTTPS endpoints
+currently served by the node.
 
 | Row | What it links to | When it appears |
 | --- | --- | --- |
 | **Public IP** | The public IPv4 address selected at first boot or configured as `FORTIS_HTTPS_IP`. This can be the VM's original public IP, a Reserved or Elastic IP, or a forwarded IP. | The node process is running, its IP certificate is within its validity period, and the certificate covers the configured public IPv4 address. |
+| **Additional public IP** | The second configured or discovered public IPv4 address. | The certificate covers that address and the running node answers a verified HTTPS health check for it. |
 | **Domain** | The single DNS hostname configured as `FORTIS_HTTPS_DOMAIN` or through `fortis domain add`. | The node process is running, its IP certificate is ready, and the selected hostname certificate is valid for that name. |
 
 Each link uses HTTPS. Node OS omits the port for `443` and includes the
@@ -91,7 +104,7 @@ that DNS, forwarding, firewall rules, and TLS work for visitors.
 - **Reserved or Elastic IP.** Associate it before first boot, or supply it as
   `FORTIS_HTTPS_IP` in first-boot settings. When that address is selected
   and certified, it is the **Public IP** link. The original VM address can
-  still route packets to the machine.
+  appear as **Additional public IP** when also certified and served.
 - **Forwarded IP.** Set `FORTIS_HTTPS_IP` to the public address through which
   clients reach the node. Forward TCP 80 for ACME HTTP-01 and the advertised
   HTTPS port to Node OS. Private interface addresses are outside the

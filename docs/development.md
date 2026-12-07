@@ -439,11 +439,11 @@ These are the decisions the design rests on. A change that breaks one needs
 a very good reason.
 
 - **Small, and separate from the node.** This is the part that runs as
-  administrator, so it is kept small enough to review. It builds from this
-  repository and Mbed TLS alone and includes nothing from the node. The key
-  service is a separate program, under its own user, so the much larger
-  post-quantum code it needs never runs as administrator; it builds from this
-  repository, Mbed TLS and the unchanged copies in `third_party/crypto/`.
+  administrator, so it is kept small enough to review. It builds independently
+  from this repository and pinned TLS libraries. OpenSSL provides hybrid key
+  exchange in the unprivileged maintenance HTTPS responder. The key service
+  is a separate program under its own user. It builds from this repository,
+  Mbed TLS and the unchanged copies in `third_party/crypto/`.
 - **The orchestrator runs no other program, except `crun`.** Signatures and
   hashes are checked with Mbed TLS, HTTPS is spoken by the client in `lib/`,
   and files are copied in-process. There is no shell, `curl`, `openssl` or

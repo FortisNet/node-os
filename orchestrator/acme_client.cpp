@@ -304,13 +304,20 @@ std::string Request(Key& key, const Identifier& identifier) {
   // there ("CSR contains IP address in Common Name"), so it is named only in
   // the alternative names.
   const auto subject = std::string("O=FortisNet,OU=FortisNet Node") + (identifier.ip ? "" : ",CN=" + identifier.value);
-  in_addr address{};
-  mbedtls_x509_san_list name{};
+  std::array<in_addr, 2> addresses{};
+  mbedtls_x509_san_list name{}, additional{};
   if (identifier.ip) {
-    Require(inet_pton(AF_INET, identifier.value.c_str(), &address) == 1, "invalid address");
-    name.node.type = MBEDTLS_X509_SAN_IP_ADDRESS;
-    name.node.san.unstructured_name.p = reinterpret_cast<unsigned char*>(&address.s_addr);
-    name.node.san.unstructured_name.len = 4;
+    const auto set_ip = [](mbedtls_x509_san_list& san, in_addr& address, const std::string& text) {
+      Require(inet_pton(AF_INET, text.c_str(), &address) == 1, "invalid address");
+      san.node.type = MBEDTLS_X509_SAN_IP_ADDRESS;
+      san.node.san.unstructured_name.p = reinterpret_cast<unsigned char*>(&address.s_addr);
+      san.node.san.unstructured_name.len = sizeof(address.s_addr);
+    };
+    set_ip(name, addresses[0], identifier.value);
+    if (!identifier.additional_ip.empty()) {
+      set_ip(additional, addresses[1], identifier.additional_ip);
+      name.next = &additional;
+    }
   } else {
     name.node.type = MBEDTLS_X509_SAN_DNS_NAME;
     name.node.san.unstructured_name.p = reinterpret_cast<unsigned char*>(const_cast<char*>(identifier.value.data()));
@@ -368,6 +375,8 @@ void ParseChain(Chain& chain, std::string_view pem) {
 }  // namespace
 
 Issued Issue(const Settings& settings, const Identifier& identifier) {
+  Require(identifier.additional_ip.empty() || (identifier.ip && identifier.additional_ip != identifier.value),
+          "invalid additional certificate address");
   Key account;
   if (!fs::exists(settings.account_key)) {
     Generate(account);
@@ -379,7 +388,10 @@ Issued Issue(const Settings& settings, const Identifier& identifier) {
   // An address certificate exists only in the authority's short-lived
   // profile; a name takes the authority's default.
   auto order_request = std::string(R"({"identifiers":[{"type":")") + (identifier.ip ? "ip" : "dns") + R"(","value":)" +
-                       Quote(identifier.value) + "}]";
+                       Quote(identifier.value) + "}";
+  if (!identifier.additional_ip.empty())
+    order_request += R"(,{"type":"ip","value":)" + Quote(identifier.additional_ip) + "}";
+  order_request += "]";
   if (identifier.ip && session.ShortLivedOffered()) order_request += R"(,"profile":"shortlived")";
   const auto placed = session.Post(session.NewOrder(), order_request + "}");
   Require(!placed.location.empty(), "certificate authority gave no order address");
@@ -457,6 +469,12 @@ Validity CheckCertificate(std::string_view chain_pem, std::string_view key_pem, 
                                   nullptr) == 0 &&
               flags == 0,
           "certificate is not trusted for this name or address, or not valid now");
+  if (!identifier.additional_ip.empty()) {
+    Require(mbedtls_x509_crt_verify(&chain.value, &trust.value, nullptr, identifier.additional_ip.c_str(), &flags,
+                                    nullptr, nullptr) == 0 &&
+                flags == 0,
+            "certificate is not valid for the additional address");
+  }
   Require(mbedtls_x509_crt_check_extended_key_usage(&chain.value, MBEDTLS_OID_SERVER_AUTH,
                                                     MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH)) == 0,
           "certificate does not permit server use");

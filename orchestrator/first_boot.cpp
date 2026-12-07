@@ -84,10 +84,12 @@ bool FirstBoot(const fs::path& config, const fs::path& prefix) {
     return value;
   };
   std::string address;
+  std::string additional_ip;
   if (overrides.contains("FORTIS_HTTPS_IP")) {
     address = take("FORTIS_HTTPS_IP", {});
   } else {
-    if (prefix.empty() && HostKind() == "machine") address = DiscoverCloudPublicAddress();
+    if (prefix.empty() && HostKind() == "machine")
+      address = DiscoverCloudPublicAddress(overrides.contains("FORTIS_HTTPS_ADDITIONAL_IP") ? nullptr : &additional_ip);
     if (address.empty()) address = RoutedAddress();
   }
   in_addr parsed{};
@@ -113,6 +115,7 @@ bool FirstBoot(const fs::path& config, const fs::path& prefix) {
                                           {"FORTIS_ACME_CHALLENGE_DIR", "/acme"},
                                           {"FORTIS_HTTP_REDIRECT_PORT", "8082"},
                                           {"FORTIS_HTTPS_IP", address}};
+  if (!additional_ip.empty()) node["FORTIS_HTTPS_ADDITIONAL_IP"] = additional_ip;
   std::map<std::string, std::string> host{{"FORTIS_NATIVE_ROOT", (var / "state").string()},
                                           {"FORTIS_NATIVE_DATA", (var / "data/kv").string()},
                                           {"FORTIS_NATIVE_BACKUPS", (var / "data/backups").string()},

@@ -1,7 +1,6 @@
 # FortisNet Node OS: the orchestrator, the sandbox manager and their tests.
 #
-# Self-contained. It reads nothing outside this repository except the pinned
-# Mbed TLS archive that tools/fetch-mbedtls.sh downloads into .deps/.
+# The pinned TLS source archives are fetched into .deps/.
 #
 #   make                    build both programs into build/
 #   make test               build and run every test
@@ -28,6 +27,13 @@ MBEDTLS_VERSION := 3.6.7
 MBEDTLS_ARCHIVE := .deps/mbedtls-$(MBEDTLS_VERSION).tar.bz2
 MBEDTLS := $(BUILD)/mbedtls-$(MBEDTLS_VERSION)
 MBEDTLS_LIBS := $(addprefix $(MBEDTLS)/library/,libmbedtls.a libmbedx509.a libmbedcrypto.a)
+OPENSSL_VERSION := 3.5.10
+OPENSSL_ARCHIVE := .deps/openssl-$(OPENSSL_VERSION).tar.gz
+OPENSSL_SOURCE := $(BUILD)/openssl-$(OPENSSL_VERSION)
+OPENSSL_BUILD := $(OPENSSL_SOURCE)-build
+OPENSSL_LIBS := $(addprefix $(OPENSSL_BUILD)/,libssl.a libcrypto.a)
+OPENSSL_HEADERS := -I$(OPENSSL_BUILD)/include -I$(OPENSSL_SOURCE)/include
+OPENSSL_CFLAGS = -O2 $(DEPENDENCY_CFLAGS)
 MBEDTLS_DEFINES := -DMBEDTLS_THREADING_C -DMBEDTLS_THREADING_PTHREAD -DMBEDTLS_USER_CONFIG_FILE=\"fortis_mbedtls_config.h\"
 # The same defines for the library's own make, which the shell and that make
 # each unquote once more.
@@ -94,6 +100,25 @@ $(MBEDTLS)/.built: $(MBEDTLS_ARCHIVE) lib/fortis_mbedtls_config.h tools/fetch-mb
 	touch $@
 $(MBEDTLS_LIBS): $(MBEDTLS)/.built
 
+$(OPENSSL_ARCHIVE):
+	sh tools/fetch-openssl.sh
+
+$(OPENSSL_BUILD)/.built: $(OPENSSL_ARCHIVE) tools/fetch-openssl.sh $(FLAGS_STAMP)
+	sh tools/fetch-openssl.sh
+	rm -rf $(OPENSSL_SOURCE) $(OPENSSL_BUILD)
+	tar -xzf $(OPENSSL_ARCHIVE) -C $(BUILD)
+	mkdir -p $(OPENSSL_BUILD)
+	cd $(OPENSSL_BUILD) && CC="$(CC)" CFLAGS="$(OPENSSL_CFLAGS)" perl ../openssl-$(OPENSSL_VERSION)/Configure no-shared no-module no-dso no-tests no-apps no-docs
+	$(MAKE) -C $(OPENSSL_BUILD) CFLAGS="$(OPENSSL_CFLAGS)" build_libs
+	touch $@
+
+$(OPENSSL_LIBS): $(OPENSSL_BUILD)/.built
+$(BUILD)/orchestrator/cache_https.o: $(OPENSSL_BUILD)/.built
+$(BUILD)/orchestrator/cache_https.o: CPPFLAGS += $(OPENSSL_HEADERS)
+
+.PHONY: prepare-inbound-tls
+prepare-inbound-tls: $(OPENSSL_BUILD)/.built
+
 $(PAGE_SHELL): tools/embed_page.py $(wildcard assets/*)
 	python3 tools/embed_page.py $@
 
@@ -112,8 +137,8 @@ $(call object,$(SOURCES)): $(BUILD)/%.o: %.cpp $(HEADERS) $(PAGE_SHELL) $(MBEDTL
 	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/native-controller: $(call object,$(ORCHESTRATOR_SOURCES) lib/bounded_json.cpp lib/outbound_https.cpp) $(MBEDTLS_LIBS)
-	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS_LIBS) -pthread -o $@
+$(BUILD)/native-controller: $(call object,$(ORCHESTRATOR_SOURCES) lib/bounded_json.cpp lib/outbound_https.cpp) $(MBEDTLS_LIBS) $(OPENSSL_LIBS)
+	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS_LIBS) $(OPENSSL_LIBS) -pthread -o $@
 $(BUILD)/fortis-sandbox: $(call object,$(SANDBOX_SOURCES) lib/sandbox_socket.cpp lib/bounded_json.cpp) $(MBEDTLS_LIBS)
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS)/library/libmbedcrypto.a -pthread -o $@
 $(BUILD)/firewall_test: $(call object,tests/firewall_test.cpp orchestrator/firewall.cpp lib/bounded_json.cpp) $(MBEDTLS_LIBS)
@@ -177,14 +202,14 @@ tool-tests: all $(BUILD)/key_client_tool
 	python3 sandbox/tests/gvisor_package_test.py
 	python3 tests/backup_plan_test.py
 	shellcheck tools/run-backup-plan.sh
-	shellcheck image/build-source.sh image/check-source.sh image/install-signed-root.sh image/apply-snapshot-root.sh image/assemble-snapshot-candidate.sh image/busybox/compile.sh image/busybox/package-busybox.sh image/crun/compile.sh image/e2fsprogs/compile.sh image/limine/compile.sh image/musl/compile.sh image/nftables/compile.sh image/openssh/compile.sh image/wireguard-tools/compile.sh image/kernel/build-kernel.sh image/kernel/compile-x86.sh image/kernel/install-kernel.sh image/kernel/package-kernel.sh image/test-boot.sh tools/fetch-mbedtls.sh tools/pin-node-release.sh image/build-bootcheck-image.sh image/build-dev-image.sh image/build-image.sh image/fetch-node-release.sh image/test-container.sh image/files/fortis image/files/container-start.sh image/bootcheck/fortis-bootcheck.sh image/files/manage-native-node.sh image/files/run-native-service.sh image/files/fortis-native.openrc image/files/fortis-grow-root.openrc build-release.sh sign-release.sh tools/sign-apk-snapshot.sh sandbox/test-linux-sandboxes.sh
+	shellcheck image/build-source.sh image/check-source.sh image/install-signed-root.sh image/apply-snapshot-root.sh image/assemble-snapshot-candidate.sh image/busybox/compile.sh image/busybox/package-busybox.sh image/crun/compile.sh image/e2fsprogs/compile.sh image/limine/compile.sh image/musl/compile.sh image/nftables/compile.sh image/openssh/compile.sh image/wireguard-tools/compile.sh image/kernel/build-kernel.sh image/kernel/compile-x86.sh image/kernel/install-kernel.sh image/kernel/package-kernel.sh image/test-boot.sh tools/fetch-mbedtls.sh tools/fetch-openssl.sh tools/pin-node-release.sh image/build-bootcheck-image.sh image/build-dev-image.sh image/build-image.sh image/fetch-node-release.sh image/test-container.sh image/files/fortis image/files/container-start.sh image/bootcheck/fortis-bootcheck.sh image/files/manage-native-node.sh image/files/run-native-service.sh image/files/fortis-native.openrc image/files/fortis-grow-root.openrc build-release.sh sign-release.sh tools/sign-apk-snapshot.sh sandbox/test-linux-sandboxes.sh
 test: unit-tests tool-tests
 
 # For the gate: what to lint and analyse, and with which flags.
 print-sources:
 	@printf '%s\n' $(SOURCES)
 print-flags:
-	@printf '%s\n' '$(CPPFLAGS) $(CXXFLAGS)'
+	@printf '%s\n' '$(CPPFLAGS) $(OPENSSL_HEADERS) $(CXXFLAGS)'
 # For the release audit: the sources each program is made of.
 print-native-controller-sources:
 	@printf '%s\n' $(ORCHESTRATOR_SOURCES) lib/bounded_json.cpp lib/outbound_https.cpp

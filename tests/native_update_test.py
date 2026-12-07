@@ -2445,6 +2445,34 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertEqual((self.path / 'certificate-loads').read_text().splitlines(), [self.generation()])
         self.assertIn('Certificates are current', self.run_action('certificates').stdout)
 
+    def test_two_addresses_are_validated_and_certified(self):
+        self.direct_https()
+        with self.env_file.open('a') as file:
+            file.write('FORTIS_HTTPS_ADDITIONAL_IP=127.0.0.2\n')
+        self.run_action('update', self.release)
+        ip_order = self.authority.orders[0]
+        self.assertEqual([auth['identifier']['value'] for auth in ip_order['authorizations']],
+                         ['127.0.0.1', '127.0.0.2'])
+        self.assertTrue(self.authority.ready(ip_order))
+        self.assertIn('IP Address:127.0.0.1', self.subject('ip'))
+        self.assertIn('IP Address:127.0.0.2', self.subject('ip'))
+        self.assertIn('DNS:node.example', self.subject('domain'))
+        self.assertEqual(list(self.challenges.iterdir()), [])
+        self.assertIn('Certificates are current', self.run_action('certificates').stdout)
+
+    def test_unreachable_additional_address_does_not_block_primary(self):
+        self.direct_https(domain='')
+        with self.env_file.open('a') as file:
+            file.write('FORTIS_HTTPS_ADDITIONAL_IP=127.0.0.2\n')
+        self.authority.fail_names.add('127.0.0.2')
+        self.run_action('update', self.release)
+        self.assertEqual(len(self.authority.orders), 2)
+        self.assertFalse(self.authority.ready(self.authority.orders[0]))
+        self.assertTrue(self.authority.ready(self.authority.orders[1]))
+        self.assertIn('IP Address:127.0.0.1', self.subject('ip'))
+        self.assertNotIn('IP Address:127.0.0.2', self.subject('ip'))
+        self.assertEqual(list(self.challenges.iterdir()), [])
+
     def test_page_server_serves_challenges_and_nothing_else(self):
         # The real program, given one listening socket the way the keeper
         # gives it: no configuration, no other file, no port of its own.

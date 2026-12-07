@@ -9,6 +9,9 @@ capture request, so the capture itself spends part of those three
 seconds.
 
 Use this guide for HTTPS handover, host memory budgets and diagnostics.
+For the TLS policy shared with the running node, including how to verify
+the handshake during an update or rollback, see
+[Inbound HTTPS policy](https-policy.md#verify-a-staged-endpoint).
 The running node's service caches, including how it handles wallet reads
 and stale prices, are covered in the
 [node caching guide](https://github.com/FortisNet/node/blob/main/docs/caching.md).
@@ -356,11 +359,14 @@ checks the displayed budget, then reads the responder's actual
 `memory.max` and verifies that it stayed within half of the sampled
 headroom. The test pauses the update controller after the first HTTPS cache hit so
 it can check bypasses while the entry is fresh and verify both payload
-copies reach zero bytes after expiry. It checks that a configuration
+copies reach zero bytes after expiry. While the responder still owns the
+socket, it verifies that TLS 1.2 gets a protocol-version alert and that a
+verified TLS 1.3 request reaches the responder. It checks that a configuration
 override of 64 caps the responder during an 80-socket burst. It then
 restores the default, resumes updates and verifies a rollback
 by stopping another candidate after activation. Look for a fresh hit in
-both transitions and `"passed": true` in the report. The script removes
+both transitions and `"maintenance_tls13_only": true` and `"passed": true`
+in the report. The script removes
 its disposable containers and volumes. It finishes with a signed update
 while the preference is OFF and checks that it produced zero cache hits.
 It also checks the container recorded no OOM kills in that run. This

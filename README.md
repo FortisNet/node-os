@@ -95,6 +95,24 @@ without arguments to open the interactive console.
 - [Interactive console](docs/commands.md#the-console-fortis)
 - [Full command reference](docs/commands.md#every-command)
 
+### Register a domain for an IP-based node
+
+Point the domain's DNS A record at the node's public IPv4 address. On
+DigitalOcean, use the Reserved IP if it is the address the node serves.
+Keep TCP port 80 reachable for certificate validation.
+
+After DNS resolves to that address, sign in to the host over SSH and
+register the hostname explicitly:
+
+```sh
+doas fortis domain add DOMAIN_NAME
+```
+
+Use the hostname without a URL scheme or port. Node OS obtains the
+certificate and briefly restarts a running node. Open the domain over
+HTTPS after the command succeeds. DNS pointing at the node does not
+register the domain by itself.
+
 ## Fortis DID
 
 On first boot, `fortis-keyd` creates the host's persistent post-quantum
@@ -157,6 +175,7 @@ Running hosts receive node releases through the signed update channel.
 | [docs/sandbox.md](docs/sandbox.md) | Install and operate the gVisor sandbox for agent applications and inspect jobs |
 | [docs/releases.md](docs/releases.md) | Publishing node releases, how hosts fetch them, automatic updates and their settings, and which releases a host can run |
 | [docs/automatic-rollback.md](docs/automatic-rollback.md) | Crash-loop recovery, preserving writes, and a local signed-update Docker walkthrough |
+| [docs/https-policy.md](docs/https-policy.md) | TLS version and key exchange policy, client verification, and Merkle Tree Certificates |
 | [docs/maintenance-cache.md](docs/maintenance-cache.md) | HTTPS handover and rollback, cache eligibility, memory and connection budgets, diagnostics, and a Docker test |
 | [docs/backup.md](docs/backup.md) | Backup and restore |
 | [docs/wallet-recovery-plan.md](docs/wallet-recovery-plan.md) | Proposed wallet failover, sync recovery and host restore |

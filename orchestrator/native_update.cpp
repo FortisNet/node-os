@@ -14,6 +14,7 @@
 #include "sandbox_report.h"
 #include "update_plan.h"
 #include "wireguard.h"
+#include <arpa/inet.h>
 #include <fstream>
 #include <iostream>
 #include <grp.h>
@@ -155,7 +156,7 @@ struct Settings {
   fs::path readiness_token;
   unsigned fetch_user = 10004;
   bool store_loopback = false;
-  std::string name, domain, address, ca, acme_directory, acme_contact;
+  std::string name, domain, address, additional_ip, ca, acme_directory, acme_contact;
   unsigned acme_user = 10002;
   bool acme_loopback = false;
   unsigned port = 8080, health = 8080, http = 80, attempts = 30, observation = 30, samples = 10,
@@ -554,6 +555,13 @@ Settings Configure(const fs::path& path, bool stopping) {
     c.acme_contact = c.Value("FORTIS_NATIVE_ACME_CONTACT");
     c.acme_user = static_cast<unsigned>(Integer(c.Value("FORTIS_NATIVE_ACME_USER", "10002"), 65534));
     c.acme_loopback = Integer(c.Value("FORTIS_NATIVE_ACME_LOOPBACK", "0"), 1) != 0;
+    c.additional_ip = c.Environment("FORTIS_HTTPS_ADDITIONAL_IP");
+    in_addr additional_address{};
+    Require(c.additional_ip.empty() ||
+                (c.additional_ip != c.address &&
+                 (PublicAddress(c.additional_ip) ||
+                  (c.acme_loopback && inet_pton(AF_INET, c.additional_ip.c_str(), &additional_address) == 1))),
+            "the additional HTTPS IP must be a different public IPv4 address");
     Require(c.acme_user >= 1000 && c.acme_user != 10001 && c.acme_user != kKeysUser &&
                 (!c.acme_loopback || !c.require_mount),
             "invalid certificate process settings");
@@ -584,6 +592,14 @@ bool DomainServed(const Settings& c) {
   try {
     return acme::CertificateMatchesHost(Read(c.certificates / "current" / "domain.pem", 64 * 1024), c.domain);
   } catch (const std::runtime_error&) { return false; }
+}
+std::string CertifiedAdditionalIp(const Settings& c) {
+  if (c.additional_ip.empty()) return {};
+  try {
+    if (acme::CertificateMatchesHost(Read(c.certificates / "current" / "ip.pem", 64 * 1024), c.additional_ip))
+      return c.additional_ip;
+  } catch (const std::runtime_error&) { return {}; }
+  return {};
 }
 /** The name this machine's node answers to over TLS right now. */
 std::string ServedName(const Settings& c) { return DomainServed(c) ? c.domain : c.address; }
@@ -794,6 +810,7 @@ CacheHttpsPlan PlannedCacheHttps(const fs::path& config) {
   auto& runtime = launch.runtime;
   runtime.args = {"/cache/fortis", "/tls", "cache-https", CacheAuthority(c)};
   runtime.env = {"FORTIS_CACHE_IP=" + c.address, "FORTIS_CACHE_DOMAIN=" + (DomainServed(c) ? c.domain : ""),
+                 "FORTIS_CACHE_ADDITIONAL_IP=" + CertifiedAdditionalIp(c),
                  "FORTIS_CACHE_CONNECTIONS=" + std::to_string(launch.capacity.connections)};
   runtime.mounts = {{"/proc", "proc", "proc", {"nosuid", "noexec", "nodev"}},
                     {"/dev", "tmpfs", "tmpfs", {"nosuid", "noexec", "strictatime", "mode=755", "size=64k"}},
@@ -1072,6 +1089,7 @@ struct DashboardDetails {
   std::vector<SkippedRelease> skipped;
   std::optional<acme::Validity> certificate;
   bool ip_certificate_matches = false, domain_ready = false;
+  std::string additional_ip;
   uint64_t releases_checked = 0, newest_backup = 0;
   std::string newest_release;
 };
@@ -1471,6 +1489,10 @@ DashboardDetails Controller::CollectDashboardDetails(std::string_view selected) 
       details.ip_certificate_matches = acme::CertificateMatchesHost(chain, c_.address);
     } catch (const std::exception&) { details.certificate.reset(); }
     details.domain_ready = DomainServed(c_);
+    if (const auto address = CertifiedAdditionalIp(c_); !address.empty()) {
+      const auto reply = Fetch(address, c_.port, "/healthz", c_.ca.c_str(), 1000);
+      if (reply && reply->status == 200) details.additional_ip = address;
+    }
   }
   try {
     details.history = History();
@@ -1637,6 +1659,7 @@ HostFacts Controller::Facts(std::string_view state) {
       facts.public_https_port = c_.port;
       facts.public_https_ip = details.ip_certificate_matches && (PublicAddress(c_.address) || c_.acme_loopback);
       facts.public_https_domain = details.domain_ready;
+      facts.public_https_additional_ip = details.additional_ip;
     }
     facts.orchestrator.push_back(std::move(certificate));
   }
@@ -2367,8 +2390,10 @@ acme::Settings AcmeSettings(const Settings& c) {
   return settings;
 }
 acme::Identifier CertificateFor(const Settings& c, std::string_view kind) {
-  Require(kind == "ip" || (kind == "domain" && !c.domain.empty()), "unknown certificate kind");
-  return kind == "ip" ? acme::Identifier{true, c.address} : acme::Identifier{false, c.domain};
+  if (kind == "ip") return {true, c.address, c.additional_ip};
+  if (kind == "primary-ip") return {true, c.address};
+  Require(kind == "domain" && !c.domain.empty(), "unknown certificate kind");
+  return {false, c.domain};
 }
 /** The unprivileged half: everything that talks to the certificate
  * authority. It gives up administrator rights before the first network byte
@@ -2402,12 +2427,20 @@ bool Controller::Certificates(bool only_if_unusable) {
   if (!c_.domain.empty()) kinds.emplace_back("domain");
   std::map<std::string, std::pair<std::string, std::string>> pairs;  // kind -> chain, key
   std::vector<std::string> wanted;
+  bool primary_due = true;
   for (const auto& kind : kinds) {
     try {
       auto chain = Read(current / (kind + ".pem"), 64 * 1024), key = Read(current / (kind + ".key"), 16 * 1024);
       const auto validity = acme::ReadValidity(chain);
       // Renew with a third of the lifetime left; "usable" means an hour.
       const uint64_t margin = only_if_unusable ? 3600 : (validity.not_after - validity.not_before) / 3;
+      if (kind == "ip" && !c_.additional_ip.empty()) {
+        // Keep a working primary address while the authority validates the second.
+        (void)acme::CheckCertificate(chain, key, CertificateFor(c_, "primary-ip"), c_.ca, 3600);
+        pairs[kind] = {chain, key};
+        primary_due =
+            !acme::CertificateMatchesHost(chain, c_.additional_ip) && validity.not_after - NowMs() / 1000 < margin;
+      }
       (void)acme::CheckCertificate(chain, key, CertificateFor(c_, kind), c_.ca, margin);
       pairs[kind] = {std::move(chain), std::move(key)};
     } catch (const std::exception&) { wanted.push_back(kind); }
@@ -2425,18 +2458,30 @@ bool Controller::Certificates(bool only_if_unusable) {
   if (!serving) (void)Keep("page-start", 40);
   std::string failure;
   bool renewed = false;
+  const auto issue = [this](const std::string& kind) {
+    const auto worker = Command({self_path, c_.config.string(), "certificate-worker", kind}, 240, 16 * 1024);
+    if (worker.exit != 0)
+      throw std::runtime_error(worker.output.empty() ? "certificate process failed" : worker.output);
+    auto chain = Read(c_.acme_state / "staging" / (kind + ".pem"), 64 * 1024),
+         key = Read(c_.acme_state / "staging" / (kind + ".key"), 16 * 1024);
+    (void)acme::CheckCertificate(chain, key, CertificateFor(c_, kind), c_.ca, 3600);
+    return std::make_pair(std::move(chain), std::move(key));
+  };
   for (const auto& kind : wanted) {
     try {
-      const auto worker = Command({self_path, c_.config.string(), "certificate-worker", kind}, 240, 16 * 1024);
-      if (worker.exit != 0)
-        throw std::runtime_error(worker.output.empty() ? "certificate process failed" : worker.output);
-      auto chain = Read(c_.acme_state / "staging" / (kind + ".pem"), 64 * 1024),
-           key = Read(c_.acme_state / "staging" / (kind + ".key"), 16 * 1024);
-      // Nothing the unprivileged process produced is trusted before this.
-      (void)acme::CheckCertificate(chain, key, CertificateFor(c_, kind), c_.ca, 3600);
-      pairs[kind] = {std::move(chain), std::move(key)};
+      pairs[kind] = issue(kind);
       renewed = true;
-    } catch (const std::exception& error) { failure += (failure.empty() ? "" : "; ") + kind + ": " + error.what(); }
+    } catch (const std::exception& error) {
+      failure += (failure.empty() ? "" : "; ") + kind + ": " + error.what();
+      if (kind == "ip" && !c_.additional_ip.empty() && primary_due) {
+        try {
+          pairs[kind] = issue("primary-ip");
+          renewed = true;
+        } catch (const std::exception& primary_error) {
+          failure += std::string("; primary IP: ") + primary_error.what();
+        }
+      }
+    }
   }
   if (!serving) {
     try {
@@ -2499,7 +2544,9 @@ void Controller::RenewCertificates() {
   uint64_t wait_ms = 10 * 60 * 1000;
   try {
     (void)Certificates(false);
-    if (!c_.domain.empty() && !fs::is_regular_file(c_.certificates / "current" / "domain.pem")) wait_ms *= 6;
+    if ((!c_.domain.empty() && !fs::is_regular_file(c_.certificates / "current" / "domain.pem")) ||
+        (!c_.additional_ip.empty() && CertifiedAdditionalIp(c_).empty()))
+      wait_ms *= 6;
   } catch (const std::exception& error) {
     if (interrupted) throw;
     std::cerr << "Certificate renewal failed: " << error.what() << '\n';
