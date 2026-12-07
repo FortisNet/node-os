@@ -30,6 +30,7 @@ esac
 out=$root/build/dev-image
 mkdir -p "$out"
 "$root/tools/fetch-mbedtls.sh"
+sh "$root/tools/fetch-openssl.sh"
 
 # The orchestrator, static and hardened as a release build makes it, from this checkout.
 docker build -q --platform "$platform" -t fortis-node-os-release:local-dev - < "$root/tools/Dockerfile.release" >/dev/null
@@ -37,7 +38,7 @@ docker run --rm --platform "$platform" -v "$root:/input:ro" -v "$out:/output" fo
   for entry in Makefile orchestrator sandbox lib keys third_party tests tools image assets verify.py; do
     cp -a "/input/$entry" /work/
   done
-  mkdir -p .deps && cp /input/.deps/mbedtls-3.6.7.tar.bz2 .deps/
+  mkdir -p .deps && cp /input/.deps/mbedtls-3.6.7.tar.bz2 /input/.deps/openssl-3.5.10.tar.gz .deps/
   hardening_c=$(make -s -f tools/hardening.mk c)
   hardening_cxx=$(make -s -f tools/hardening.mk cxx)
   hardening_link=$(make -s -f tools/hardening.mk link)

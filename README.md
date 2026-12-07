@@ -175,6 +175,7 @@ Running hosts receive node releases through the signed update channel.
 | [docs/sandbox.md](docs/sandbox.md) | Install and operate the gVisor sandbox for agent applications and inspect jobs |
 | [docs/releases.md](docs/releases.md) | Publishing node releases, how hosts fetch them, automatic updates and their settings, and which releases a host can run |
 | [docs/automatic-rollback.md](docs/automatic-rollback.md) | Crash-loop recovery, preserving writes, and a local signed-update Docker walkthrough |
+| [docs/https-policy.md](docs/https-policy.md) | TLS version and key exchange policy, client verification, and Merkle Tree Certificates |
 | [docs/maintenance-cache.md](docs/maintenance-cache.md) | HTTPS handover and rollback, cache eligibility, memory and connection budgets, diagnostics, and a Docker test |
 | [docs/backup.md](docs/backup.md) | Backup and restore |
 | [docs/wallet-recovery-plan.md](docs/wallet-recovery-plan.md) | Proposed wallet failover, sync recovery and host restore |

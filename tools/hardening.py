@@ -168,7 +168,8 @@ def main():
     listed = subprocess.check_output(['make', '-s', 'print-' + args.binary + '-sources'], text=True,
                                      cwd=ROOT).split()
     sources = {str((ROOT / name).resolve()) for name in listed}
-    report = {'compiler': validate_commands(records, sources, args.build + '/' + args.binary),
+    dependency_roots = ('/mbedtls-3.6.7/', '/openssl-3.5.10/') if args.binary == 'native-controller' else ('/mbedtls-3.6.7/',)
+    report = {'compiler': validate_commands(records, sources, args.build + '/' + args.binary, dependency_roots),
               'elf': validate_elf((args.release / args.binary).read_bytes(), args.architecture)}
     def executable_bytes(data):
         offset = struct.unpack_from('<Q', data, 32)[0]

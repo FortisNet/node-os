@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import ssl
 import subprocess
 import tempfile
 import time
@@ -145,13 +146,26 @@ def check_lab(args, host, scratch, report):
             time.sleep(3.1)
             status, headers, _ = request(host)
             assert status == 503 and headers.get('X-Fortis-Cache') is None and headers['Retry-After'] == '1'
+            port = int(host.url.rsplit(':', 1)[1])
+            tls = ssl.create_default_context(cafile=str(host.ca))
+            tls.minimum_version = tls.maximum_version = ssl.TLSVersion.TLSv1_2
+            try:
+                with socket.create_connection(('127.0.0.1', port), timeout=2) as raw:
+                    with tls.wrap_socket(raw, server_hostname='127.0.0.1'):
+                        raise AssertionError('Maintenance HTTPS accepted TLS 1.2')
+            except ssl.SSLError as error:
+                assert error.reason == 'TLSV1_ALERT_PROTOCOL_VERSION', error
+            tls.maximum_version = tls.minimum_version = ssl.TLSVersion.TLSv1_3
+            with socket.create_connection(('127.0.0.1', port), timeout=2) as raw:
+                with tls.wrap_socket(raw, server_hostname='127.0.0.1') as secure:
+                    assert secure.version() == 'TLSv1.3'
+            report['maintenance_tls13_only'] = True
             report['expired_entry_bypassed'] = True
             expired = cache_stats(host)
             assert expired['seed_bytes'] == expired['responder_bytes'] == 0, expired
             assert expired['seed_expirations'] >= 1 and expired['response_expirations'] >= 1, expired
             assert expired['hits'] >= 2 and expired['misses'] >= 1 and expired['bypasses'] >= len(bypasses), expired
             report['automatic_cleanup_released_both_payloads'] = True
-            port = int(host.url.rsplit(':', 1)[1])
             connections = []
             try:
                 for _ in range(80):

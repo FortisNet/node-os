@@ -39,9 +39,9 @@ jobs:
       # Mbed TLS is another project's code, pinned by hash and analysed by its
       # own maintainers. It is built before CodeQL starts watching, so that
       # findings here are about this repository's code.
-      - name: Build the pinned Mbed TLS
+      - name: Build the pinned TLS libraries
         if: matrix.build-mode == 'manual'
-        run: make -j"$(nproc)" CC=gcc-13 CXX=g++-13 build/mbedtls-3.6.7/.built
+        run: make -j"$(nproc)" CC=gcc-13 CXX=g++-13 build/mbedtls-3.6.7/.built prepare-inbound-tls
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}

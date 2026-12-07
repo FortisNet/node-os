@@ -4,6 +4,10 @@ A machine created from the node host image
 ([image/build-image.sh](../image/build-image.sh)) installs itself. Nobody logs
 in. The chart shows what happens, in order, and which file starts each step.
 
+For the TLS version, hybrid key exchange, and checks to run after upgrading
+the image and its bundled Node release, see the
+[inbound HTTPS policy](https-policy.md).
+
 ```mermaid
 flowchart TD
     A["Machine is created from the image"] --> B["Alpine boots<br/>OpenRC starts the services"]
