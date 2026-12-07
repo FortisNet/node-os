@@ -109,9 +109,10 @@ https://github.com/FortisNet/node-os/releases/download/v0.5.0/fortis-node-os-x86
    ready, open `https://PUBLIC_IP/`.
 
 The Droplet boots directly into FortisNet Node OS. On first boot, Node OS
-checks the signed stable channel and downloads the latest compatible
-FortisNet Node release. It uses the signed Node release bundled in the
-image if the channel is unavailable or offers no newer compatible version.
+checks the signed stable channel for the latest compatible FortisNet Node
+release. If it differs from the bundled release, Node OS downloads and
+verifies it before starting it. The signed release bundled in the image
+is available to start if the channel or download is unavailable.
 Automatic Node updates are enabled by default. While the node is running,
 Node OS checks the channel every ten minutes by default and installs
 eligible signed Node updates automatically.
