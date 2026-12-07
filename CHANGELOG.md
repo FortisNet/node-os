@@ -12,6 +12,8 @@ their own history in the node repository.
 
 ### Added
 
+- Dedicated native hosts can opt into a WireGuard IPv4 exit. Active
+  leases receive an exit profile when forwarding is ready.
 - Discover the original public IPv4 alongside a DigitalOcean Reserved IP.
   With a compatible Node release, serve HTTPS on both certified IPs and
   show them in the landing page footer.

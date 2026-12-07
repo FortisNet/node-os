@@ -1,6 +1,6 @@
 # Operating WireGuard on Node OS
 
-An operator can give an enrolled Fortis device an expiring WireGuard peer lease or delegate that decision to the node application. The tunnel carries HTTPS to this node’s private address. The pilot starts disabled.
+An operator can give an enrolled Fortis device an expiring WireGuard peer lease or delegate that decision to the node application. By default, an enabled tunnel carries HTTPS to this node’s private address. Dedicated native hosts can opt into an IPv4 internet exit. WireGuard starts disabled.
 
 ## Which component owns each part
 
@@ -22,9 +22,51 @@ The node worker calls the host helper through a Unix socket at `/run/fortis-wire
 3. The device sends its public key to the node’s HTTPS enrollment endpoint with its normal device bearer token. The node applies its existing attestation and request quota policy. It takes the device ID from the verified token.
 4. An independent Node OS helper receives the device ID and public key on a Unix socket. Linux socket credentials identify the node worker. That worker can claim approved leases. Root on the host can approve, list and revoke them.
 5. Node OS gives the client one private IPv4 address, installs a matching WireGuard peer and opens the corresponding temporary firewall entry. The endpoint returns the server public key, the public UDP endpoint, the client address, the single allowed destination and the expiry time. The device can retry the request without extending the lease.
-6. The kernel decrypts and authenticates WireGuard packets and checks the peer’s source address. The firewall accepts traffic from that peer only to this node’s tunnel address and HTTPS port. HTTPS still verifies the server certificate and the application still checks bearer tokens on protected endpoints.
+6. The kernel decrypts and authenticates WireGuard packets and checks the peer’s source address. The host accepts private HTTPS on the tunnel address and port. A ready exit can additionally forward traffic to permitted public IPv4 destinations. HTTPS verifies the server certificate and the application checks bearer tokens on protected endpoints.
 
 The Alpine package `wireguard-tools-wg` supplies the small `wg` configuration tool. The helper uses it only for setup, peer changes and counters. Linux handles packet encryption and transmission. A C++ controller could also call the WireGuard project’s embeddable C library, which sends Generic Netlink messages to the kernel. Using it would remove the occasional `wg` tool invocation and leave packet performance unchanged. [Embeddable WireGuard control library](https://github.com/WireGuard/wireguard-tools/tree/master/contrib/embeddable-wg-library) · [Linux kernel WireGuard Netlink API](https://docs.kernel.org/netlink/specs/wireguard.html)
+
+## Enable an IPv4 exit on a dedicated VM
+
+Use a native Node OS VM with the Node OS firewall active. Set
+`net.ipv4.ip_forward=1` in the VM's startup sysctl configuration, for example
+in `/etc/sysctl.d/90-fortis-wireguard-exit.conf`. Apply it on the VM and
+check the running value with `sysctl net.ipv4.ip_forward`. Run
+`ip -4 route show default` inside the VM to identify its uplink.
+Docker supports the HTTPS-only profile.
+
+Configure the uplink and DNS before enabling the exit:
+
+```sh
+doas fortis wireguard set EXIT_UPLINK eth0
+doas fortis wireguard set EXIT_DNS '1.1.1.1 8.8.8.8'
+doas fortis wireguard set EXIT_IPV4 1
+doas fortis wireguard status
+```
+
+Replace the example interface and resolvers with the deployment's
+settings. Use one or two public IPv4 DNS resolvers routed through that
+uplink, and verify DNS from a connected client. For management networks
+with public address space, set `EXIT_BLOCKED_CIDRS` to their space-separated
+IPv4 CIDRs before enabling exit mode. These settings also work as
+first-boot keys with the prefix `FORTIS_NATIVE_WIREGUARD_`.
+`EXIT_IPV4` defaults to `0` on new installations and upgrades.
+
+All active leases can use the internet exit once `exitReady` is true.
+Use another host for HTTPS-only leases. Keep the peer's assigned tunnel
+`/32` on the server. The enrollment response preserves its top-level
+private HTTPS route. A ready exit adds `exitProfile.allowedIps` containing
+`0.0.0.0/0` and `exitProfile.dns`. The native VPN client applies those
+settings, keeps the WireGuard endpoint reachable over the underlying
+network, and enforces its IPv6 and disconnect policy.
+
+The native firewall checks the active lease and traffic limits on every
+forwarded packet. It blocks private and other non-public IPv4 ranges,
+including link-local metadata addresses. Return traffic must belong to a
+tracked connection for the current lease. If a firewall rule is removed,
+forwarding closes while the helper reconciles the rules. Use
+`doas fortis wireguard set EXIT_IPV4 0` to restore HTTPS-only access.
+The host's forwarding sysctl stays under the operator's control.
 
 ## Enable it
 
@@ -308,6 +350,13 @@ python3 tests/wireguard_smoke.py --image fortis-node-os:wireguard-dev \
 ```
 
 The test creates a local release signing key and certificate authority, installs the signed executable, then creates a client in a second Docker network namespace. It proves the full path with a real WireGuard handshake and HTTPS certificate validation. It checks peer privacy, the slot cap, HTTPS-only access, traffic limits, public HTTPS, restart recovery, expiry while the helper is paused, delegated enrollment and removal, operator overrides, the terminal console, and server-key rotation. The test removes its temporary containers and volumes when it finishes. A completed test exits with code zero. For failures, it prints the host logs and the firewall check before cleanup.
+
+Run the same script again with `--ipv4-exit` to load the native firewall
+in an isolated test namespace. This scenario checks a controlled HTTP
+and DNS responder on a separate uplink, source NAT, and an open TCP
+connection across revocation, address reuse, expiry, exit disable, and
+firewall reload. Before serving clients, test real public egress and
+path MTU on the dedicated VM with a controlled responder.
 
 ### 3. Check a connection against a running Docker lab
 

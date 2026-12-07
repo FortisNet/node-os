@@ -89,7 +89,9 @@ Applied ApplySoftOptions(const Options& wanted, Options* current) {
   merged.public_min_peers = wanted.public_min_peers;
   merged.delegated = wanted.delegated;
   if (merged.gateway != wanted.gateway || merged.subnet_bits != wanted.subnet_bits || merged.port != wanted.port ||
-      merged.https_port != wanted.https_port || merged.fwmark != wanted.fwmark)
+      merged.https_port != wanted.https_port || merged.fwmark != wanted.fwmark ||
+      merged.exit_ipv4 != wanted.exit_ipv4 || merged.exit_uplink != wanted.exit_uplink ||
+      merged.exit_dns != wanted.exit_dns || merged.exit_blocked != wanted.exit_blocked)
     return Applied::kRestart;
   const bool limits = merged.udp_packets != wanted.udp_packets ||
                       merged.udp_source_packets != wanted.udp_source_packets ||
@@ -588,9 +590,18 @@ std::string Leases::Enroll(const std::string& id, const std::string& key) {
 }
 
 std::string Leases::LeaseJson(const Lease& lease) const {
-  return "{\"serverPublicKey\":" + Quote(kernel_.Key()) + ",\"endpoint\":" + Quote(options_.endpoint) +
-         ",\"address\":" + Quote(options_.Address(lease.address) + "/32") + ",\"allowedIps\":[" +
-         Quote(options_.Address(1) + "/32") + "],\"expiresAtMs\":" + std::to_string(lease.expiry) + "}";
+  std::string result = "{\"serverPublicKey\":" + Quote(kernel_.Key()) + ",\"endpoint\":" + Quote(options_.endpoint) +
+                       ",\"address\":" + Quote(options_.Address(lease.address) + "/32") + ",\"allowedIps\":[" +
+                       Quote(options_.Address(1) + "/32") + "],\"expiresAtMs\":" + std::to_string(lease.expiry);
+  if (options_.exit_ipv4 && kernel_.ExitReady()) {
+    result += R"(,"exitProfile":{"allowedIps":["0.0.0.0/0"],"dns":[)";
+    for (size_t i = 0; i < options_.exit_dns.size(); ++i) {
+      if (i) result += ',';
+      result += Quote(options_.exit_dns[i]);
+    }
+    result += "]}";
+  }
+  return result + "}";
 }
 
 // Give a claimed lease a new full term without touching its WireGuard
@@ -658,6 +669,8 @@ std::string Leases::Status() const {
          ",\"listenPort\":" + std::to_string(options_.port) +
          ",\"address\":" + Quote(options_.Address(1) + "/" + std::to_string(options_.subnet_bits)) +
          ",\"fwmark\":" + std::to_string(options_.fwmark) + ",\"httpsPort\":" + std::to_string(options_.https_port) +
+         ",\"exitConfigured\":" + (options_.exit_ipv4 ? "true" : "false") +
+         ",\"exitReady\":" + (options_.exit_ipv4 && kernel_.ExitReady() ? "true" : "false") +
          ",\"leaseSeconds\":" + std::to_string(options_.lease_seconds) +
          ",\"configuredPeers\":" + std::to_string(configured) + ",\"reservedSlots\":" + std::to_string(peers_.size()) +
          ",\"peerLimit\":" + std::to_string(options_.peer_limit) +

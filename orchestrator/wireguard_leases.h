@@ -58,6 +58,9 @@ struct Options {
   unsigned public_min_peers = 1;
   uint32_t fwmark = 0;
   bool delegated = false;
+  bool exit_ipv4 = false;
+  std::string exit_uplink{};
+  std::vector<std::string> exit_dns{}, exit_blocked{};
 
   // Address 1 is the node. A lease holds a number from 2 up to LastAddress().
   std::string Address(unsigned number) const;
@@ -89,6 +92,7 @@ class KernelPort {
  public:
   virtual ~KernelPort() = default;
   virtual const std::string& Key() const = 0;
+  virtual bool ExitReady() const { return false; }
   // Install a peer and its firewall entries as one step. False when the lease
   // has expired. On a refusal nothing of the peer is left and an ordinary
   // exception is thrown. If that could not be confirmed, UncertainKernelState.

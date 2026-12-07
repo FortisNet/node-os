@@ -34,10 +34,12 @@ struct FakeKernel final : KernelPort {
   std::map<std::string, PeerReading> readings;
   bool fail_add = false, uncertain_add = false, fail_settings = false, fail_remove = false;
   bool guard_missing = false, policy_unreadable = false, closed = false;
+  bool exit_ready = false;
   unsigned lose_policy = 0;  // address whose firewall entries vanished
   uint64_t udp_drops = 0;
 
   const std::string& Key() const override { return server; }
+  bool ExitReady() const override { return exit_ready; }
   bool Add(const std::string& key, unsigned address, uint64_t) override {
     if (uncertain_add) throw UncertainKernelState("peer entry may be left");
     if (fail_add) throw std::runtime_error("kernel refused the peer");
@@ -585,6 +587,28 @@ void RenewalKeepsTheSession() {
   CHECK(f.Root("block " + a) == "OK" && f.Root("renew " + a) == "MISSING");
 }
 
+void ExitProfileFollowsKernelReadiness() {
+  Fixture f;
+  f.options.delegated = true;
+  const auto id = Id('a');
+  const auto request = id + " " + K('k');
+  const auto legacy = f.Node("enroll " + request);
+  CHECK(Has(legacy, R"("allowedIps":["10.9.8.1/32"])") && !Has(legacy, "exitProfile"));
+  f.options.exit_ipv4 = true;
+  f.options.exit_dns = {"1.1.1.1", "8.8.8.8"};
+  CHECK(f.Node("enroll " + request) == legacy);
+  f.kernel.exit_ready = true;
+  const auto exit = f.Node("enroll " + request);
+  CHECK(Has(exit, R"("exitProfile":{"allowedIps":["0.0.0.0/0"],"dns":["1.1.1.1","8.8.8.8"]})"));
+  CHECK(f.Node("renew " + request) == exit);
+  CHECK(Has(f.leases->Handle(0, {"status"}), R"("exitConfigured":true,"exitReady":true)"));
+  f.kernel.exit_ready = false;
+  CHECK(f.Node("renew " + request) == legacy);
+  auto changed = f.options;
+  changed.exit_ipv4 = false;
+  CHECK(ApplySoftOptions(changed, &f.options) == Applied::kRestart && f.options.exit_ipv4);
+}
+
 void Validators() {
   CHECK(PublicKey(K('k')) && !PublicKey(std::string(43, 'A') + "=") && !PublicKey(K('k').substr(1)));
   CHECK(!PublicKey(std::string(42, 'k') + "B=") && !PublicKey(std::string(42, '-') + "A="));
@@ -610,6 +634,7 @@ int main() {
     AThousandLeases();
     SettingsThatNeedNoRestart();
     RenewalKeepsTheSession();
+    ExitProfileFollowsKernelReadiness();
     Validators();
   } catch (const std::exception& error) {
     std::cerr << "wireguard_leases_test: unexpected exception: " << error.what() << '\n';

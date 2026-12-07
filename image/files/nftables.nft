@@ -30,6 +30,14 @@ table inet fortis {
   chain web_excess {}
   chain wireguard_input {}
   chain wireguard_output {}
+  chain wireguard_forward {}
+
+  # The helper may set this bit only after a forwarded packet passes its lease.
+  chain wireguard_forward_reset {
+    type filter hook forward priority -20; policy accept;
+    iifname "fortis-wg0" meta mark set meta mark & 0xbfffffff comment "fortis-exit"
+    oifname "fortis-wg0" meta mark set meta mark & 0xbfffffff
+  }
 
   # Existing sessions never enter this chain.
   chain web_admission {
@@ -54,6 +62,8 @@ table inet fortis {
   }
   chain forward {
     type filter hook forward priority filter; policy drop;
+    iifname "fortis-wg0" jump wireguard_forward
+    oifname "fortis-wg0" jump wireguard_forward
   }
   chain output {
     type filter hook output priority filter; policy accept;

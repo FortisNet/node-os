@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <linux/capability.h>
+#include <net/if.h>
 #include <optional>
 #include <set>
 #include <sys/prctl.h>
@@ -33,7 +34,16 @@ constexpr char kInterface[] = "fortis-wg0";
 constexpr char kTable[] = "fortis_wireguard";
 constexpr size_t kMaxRequest = 256;
 constexpr std::string_view kSettingsPrefix = "FORTIS_NATIVE_WIREGUARD_";
-constexpr std::array<std::string_view, 14> kSettings = {"SUBNET_BITS",
+constexpr uint32_t kExitPacketMark = 0x40000000;
+constexpr std::string_view kReservedExitNetworks =
+    "0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 "
+    "192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 "
+    "198.51.100.0/24 203.0.113.0/24 224.0.0.0/3";
+constexpr std::array<std::string_view, 18> kSettings = {"EXIT_IPV4",
+                                                        "EXIT_UPLINK",
+                                                        "EXIT_DNS",
+                                                        "EXIT_BLOCKED_CIDRS",
+                                                        "SUBNET_BITS",
                                                         "UDP_SOURCE_PACKETS",
                                                         "ENROLL_COOLDOWN",
                                                         "PUBLIC_MIN_PEERS",
@@ -51,6 +61,24 @@ class UnsupportedKernel : public std::runtime_error {
  public:
   UnsupportedKernel() : std::runtime_error("Linux WireGuard is unavailable in this kernel") {}
 };
+
+uint32_t Ipv4(const std::string& value) {
+  in_addr address{};
+  Require(value.find('\0') == std::string::npos && inet_pton(AF_INET, value.c_str(), &address) == 1,
+          "WireGuard exit requires IPv4 addresses");
+  return ntohl(address.s_addr);
+}
+
+std::pair<uint32_t, uint32_t> ExitNetwork(const std::string& value) {
+  const auto slash = value.find('/');
+  Require(slash != std::string::npos, "WireGuard exit exclusions require IPv4 CIDRs");
+  const auto prefix = Integer(value.substr(slash + 1), 32);
+  Require(prefix > 0, "WireGuard exit exclusions cannot cover the whole Internet");
+  const auto mask = UINT32_MAX << (32 - prefix);
+  const auto address = Ipv4(value.substr(0, slash));
+  Require((address & mask) == address, "WireGuard exit exclusion has host bits set");
+  return {address, mask};
+}
 
 Options Configure(const std::map<std::string, std::string>& settings, unsigned https_port) {
   const auto value = [&](const char* key, const char* fallback) {
@@ -93,7 +121,32 @@ Options Configure(const std::map<std::string, std::string>& settings, unsigned h
                   .enroll_cooldown_seconds = static_cast<unsigned>(Integer(value("ENROLL_COOLDOWN", "60"), 86400)),
                   .public_min_peers = number("PUBLIC_MIN_PEERS", "3", kMaxPeers),
                   .fwmark = static_cast<uint32_t>(Integer(value("FWMARK", "0"), UINT32_MAX)),
-                  .delegated = Integer(value("NODE_MANAGED", "0"), 1) != 0};
+                  .delegated = Integer(value("NODE_MANAGED", "0"), 1) != 0,
+                  .exit_ipv4 = Integer(value("EXIT_IPV4", "0"), 1) != 0,
+                  .exit_uplink = value("EXIT_UPLINK", ""),
+                  .exit_dns = Words(value("EXIT_DNS", "")),
+                  .exit_blocked = Words(value("EXIT_BLOCKED_CIDRS", ""))};
+  Require(options.exit_dns.size() <= 2 && options.exit_blocked.size() <= 32, "too many WireGuard exit settings");
+  for (const auto& cidr : options.exit_blocked) (void)ExitNetwork(cidr);
+  if (!options.exit_uplink.empty())
+    Require(options.exit_uplink.size() < IFNAMSIZ &&
+                options.exit_uplink.find_first_not_of(
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == std::string::npos &&
+                options.exit_uplink != "lo" && options.exit_uplink != kInterface,
+            "invalid WireGuard exit uplink");
+  if (options.exit_ipv4) {
+    Require(!options.exit_uplink.empty() && !options.exit_dns.empty(), "WireGuard exit needs an uplink and IPv4 DNS");
+    Require((options.fwmark & kExitPacketMark) == 0, "WireGuard FWMARK uses the reserved exit bit");
+  }
+  auto blocked = Words(std::string(kReservedExitNetworks));
+  blocked.insert(blocked.end(), options.exit_blocked.begin(), options.exit_blocked.end());
+  for (const auto& dns : options.exit_dns) {
+    const auto ip = Ipv4(dns);
+    for (const auto& cidr : blocked) {
+      const auto [address, mask] = ExitNetwork(cidr);
+      Require((ip & mask) != address, "WireGuard exit DNS must be a permitted public IPv4 address");
+    }
+  }
   Require(options.peer_limit + 1 <= options.LastAddress(),
           "WireGuard subnet is too small for the peer limit; widen it with SUBNET_BITS or lower PEERS");
   return options;
@@ -197,12 +250,27 @@ class Kernel final : public KernelPort {
     updates::interrupted = 0;
     try {
       Tool({"/sbin/ip", "link", "delete", kInterface}, kLinkDeleteSeconds);
-      if (machine_) Nft("flush chain inet fortis wireguard_input\nflush chain inet fortis wireguard_output\n");
+      if (machine_)
+        Nft("flush chain inet fortis wireguard_input\nflush chain inet fortis wireguard_output\n"
+            "flush chain inet fortis wireguard_forward\n");
       (void)Command({"/usr/sbin/nft", "delete", "table", "inet", kTable}, 30);
     } catch (const std::exception&) { std::cerr << "WireGuard shutdown could not remove kernel state\n"; }
   }
 
   void Start() {
+    if (options_.exit_ipv4) {
+      Require(machine_, "WireGuard IPv4 exit requires the native host firewall");
+      Require(HasExitUplink(), "WireGuard exit uplink does not exist or is loopback");
+      Require(Slurp("/proc/sys/net/ipv4/ip_forward", 8, true) == "1", "enable IPv4 forwarding on the host");
+      for (const auto& resolver : options_.exit_dns) {
+        const auto route = Words(ReadTool({"/sbin/ip", "-4", "route", "get", resolver}));
+        const auto device = std::find(route.begin(), route.end(), "dev");
+        Require(device != route.end() && std::next(device) != route.end() && *std::next(device) == options_.exit_uplink,
+                "WireGuard exit DNS must be routed through the configured uplink");
+      }
+    }
+    exit_connections_.clear();
+    next_exit_check_ = {};
     const auto key = state_ / "server.key";
     if (!fs::exists(key)) AtomicFile(key, ReadTool({"/usr/bin/wg", "genkey"}) + "\n");
     struct stat mode {};
@@ -239,6 +307,7 @@ class Kernel final : public KernelPort {
     public_key_ = ReadTool({"/usr/bin/wg", "show", kInterface, "public-key"});
     Require(PublicKey(public_key_), "could not read WireGuard public key");
     SetupFirewall();
+    CheckExit();
   }
 
   void Up() { Tool({"/sbin/ip", "link", "set", kInterface, "up"}); }
@@ -279,9 +348,38 @@ class Kernel final : public KernelPort {
     rules.append("delete counter inet fortis_wireguard drops_").append(std::to_string(address)).append("\n");
     Nft(rules);
     Tool({"/usr/bin/wg", "set", kInterface, "peer", key, "remove"});
+    exit_connections_.erase(address);
   }
 
   const std::string& Key() const override { return public_key_; }
+  bool ExitReady() const override { return exit_ready_; }
+
+  void CheckExit() {
+    if (!options_.exit_ipv4) return;
+    const auto now = SteadyClock::now();
+    if (now < next_exit_check_) return;
+    next_exit_check_ = now + std::chrono::seconds(1);
+    exit_ready_ = false;
+    try {
+      Require(Slurp("/proc/sys/net/ipv4/ip_forward", 8, true) == "1" && HasExitUplink(),
+              "WireGuard exit forwarding or uplink is unavailable");
+      for (const auto& [table, chain] :
+           {std::pair{"fortis", "wireguard_forward_reset"}, std::pair{"fortis", "wireguard_forward"},
+            std::pair{kTable, "vpn_forward"}, std::pair{kTable, "exit_nat"}}) {
+        const auto rules = ReadTool({"/usr/sbin/nft", "list", "chain", "inet", table, chain});
+        Require(rules.find("fortis-exit") != std::string::npos, "WireGuard exit firewall rules are missing");
+      }
+      const auto native_forward = ReadTool({"/usr/sbin/nft", "list", "chain", "inet", "fortis", "forward"});
+      Require(native_forward.find("policy drop") != std::string::npos &&
+                  native_forward.find("iifname \"fortis-wg0\" jump wireguard_forward") != std::string::npos &&
+                  native_forward.find("oifname \"fortis-wg0\" jump wireguard_forward") != std::string::npos,
+              "WireGuard exit requires the native default-drop forward hook");
+      exit_ready_ = true;
+    } catch (const std::exception&) {
+      Close();
+      throw;
+    }
+  }
 
   void Keepalive(const std::string& key, unsigned seconds) override {
     Tool({"/usr/bin/wg", "set", kInterface, "peer", key, "persistent-keepalive", std::to_string(seconds)});
@@ -429,6 +527,12 @@ class Kernel final : public KernelPort {
   }
 
  private:
+  bool HasExitUplink() const {
+    const auto type = "/sys/class/net/" + options_.exit_uplink + "/type";
+    const auto hardware = Slurp(type.c_str(), 8, true);
+    return if_nametoindex(options_.exit_uplink.c_str()) != 0 && !hardware.empty() && hardware != "772";
+  }
+
   static std::string PeerChain(std::string_view direction, unsigned address) {
     return "lease_" + std::string(direction) + '_' + std::to_string(address);
   }
@@ -447,7 +551,27 @@ class Kernel final : public KernelPort {
   // and map entries. For an installed one (`fresh` false) they empty its
   // chains and fill them again, which is how a deadline or a rate changes
   // without the peer leaving the maps.
-  std::string LeaseRules(const std::string& ip, unsigned address, uint64_t expiry, bool fresh = true) const {
+  std::string ExitPair(bool incoming) const {
+    const auto uplink = Quote(options_.exit_uplink);
+    return incoming ? "iifname \"fortis-wg0\" oifname " + uplink : "iifname " + uplink + " oifname \"fortis-wg0\"";
+  }
+
+  // Connection tracking can outlive a lease and its address can be reused.
+  // Never reuse the connection mark, even across a helper restart.
+  uint32_t NewConnectionMark() {
+    if (next_connmark_ == connmark_end_) {
+      const auto file = state_ / "next-exit-connection";
+      const auto first = fs::exists(file) ? Integer(Read(file, 32), UINT32_MAX) : 1;
+      Require(first && first <= UINT32_MAX - 4096, "WireGuard exit connection marks exhausted");
+      next_connmark_ = static_cast<uint32_t>(first);
+      connmark_end_ = next_connmark_ + 4096;
+      AtomicFile(file, std::to_string(connmark_end_));
+    }
+    return next_connmark_++;
+  }
+
+  std::string LeaseRules(const std::string& ip, unsigned address, uint64_t expiry, bool fresh = true) {
+    if (options_.exit_ipv4 && fresh) exit_connections_[address] = NewConnectionMark();
     const auto seconds = static_cast<time_t>(expiry / 1000);
     tm utc{};
     std::array<char, 32> timestamp{};
@@ -475,6 +599,27 @@ class Kernel final : public KernelPort {
           .append(counter)
           .append(" counter name peer_dropped drop\n");
       rules.append(rule).append(" jump aggregate_").append(direction).append("\n");
+      if (options_.exit_ipv4) {
+        const bool incoming = direction == "in";
+        const auto pair = ExitPair(incoming);
+        const auto connection = std::to_string(exit_connections_.at(address));
+        if (incoming)
+          rules.append(rule)
+              .append(" ")
+              .append(pair)
+              .append(" ct state new ct direction original ct mark 0 ct mark set ")
+              .append(connection)
+              .append("\n");
+        rules.append(rule)
+            .append(" ")
+            .append(pair)
+            .append(" ct mark ")
+            .append(connection)
+            .append(" meta mark set meta mark | ")
+            .append(std::to_string(kExitPacketMark))
+            .append(" accept\n");
+        rules.append(rule).append(" ").append(pair).append(" drop\n");
+      }
       rules.append(rule).append(" accept\n");
       if (!fresh) continue;
       rules.append("add element inet fortis_wireguard peer_")
@@ -525,6 +670,24 @@ class Kernel final : public KernelPort {
   void SetupFirewall() {
     const auto https = std::to_string(options_.https_port);
     const auto address = options_.Address(1);
+    std::vector<std::string> forward;
+    std::string exit_table;
+    if (options_.exit_ipv4) {
+      const auto outbound = ExitPair(true);
+      const auto inbound = ExitPair(false);
+      forward = {outbound +
+                     " ip daddr != @exit_blocked ct state { new, established, related }"
+                     " ip saddr vmap @peer_in comment \"fortis-exit\"",
+                 inbound + " ct state { established, related } ip daddr vmap @peer_out"};
+      exit_table = "  set exit_blocked { type ipv4_addr; flags interval; auto-merge; elements = { ";
+      auto networks = Words(std::string(kReservedExitNetworks));
+      networks.insert(networks.end(), options_.exit_blocked.begin(), options_.exit_blocked.end());
+      for (const auto& cidr : networks) exit_table += cidr + ", ";
+      exit_table.resize(exit_table.size() - 2);
+      exit_table += " } }\n  chain exit_nat {\n    type nat hook postrouting priority srcnat; policy accept;\n    " +
+                    outbound + " ip saddr " + options_.Address(0) + "/" + std::to_string(options_.subnet_bits) +
+                    " masquerade comment \"fortis-exit\"\n  }\n";
+    }
     std::string rules =
         // Start from an empty table whether or not one exists. `destroy table`
         // would say the same in one line but needs Linux 6.3.
@@ -549,13 +712,17 @@ class Kernel final : public KernelPort {
         " ip daddr vmap @peer_out\n"
         "    oifname \"fortis-wg0\" drop\n"
         "  }\n  chain vpn_forward {\n"
-        "    type filter hook forward priority -10; policy accept;\n"
+        "    type filter hook forward priority -10; policy accept;\n" +
+        Lines("    ", forward) +
         "    iifname \"fortis-wg0\" drop\n    oifname \"fortis-wg0\" drop\n"
-        "  }\n  chain aggregate_in {\n    " +
-        AggregateRule() + "\n  }\n  chain aggregate_out {\n    " + AggregateRule() + "\n" + "  }\n}\n";
+        "  }\n" +
+        exit_table + "  chain aggregate_in {\n    " + AggregateRule() + "\n  }\n  chain aggregate_out {\n    " +
+        AggregateRule() + "\n" + "  }\n}\n";
     if (machine_) {
       rules +=
           "flush chain inet fortis wireguard_input\nflush chain inet fortis wireguard_output\n"
+          "add chain inet fortis wireguard_forward\n"
+          "flush chain inet fortis wireguard_forward\n"
           "add rule inet fortis wireguard_input iifname \"fortis-wg0\" ip daddr " +
           address + " tcp dport " + https +
           " accept\n"
@@ -564,6 +731,12 @@ class Kernel final : public KernelPort {
           " accept\n"
           "add rule inet fortis wireguard_output ip saddr " +
           address + " tcp sport " + https + " accept\n";
+      if (options_.exit_ipv4) {
+        const auto prefix = "add rule inet fortis wireguard_forward meta nfproto ipv4 meta mark & " +
+                            std::to_string(kExitPacketMark) + " != 0 ";
+        rules += prefix + ExitPair(true) + " accept comment \"fortis-exit\"\n";
+        rules += prefix + ExitPair(false) + " ct state { established, related } accept\n";
+      }
     }
     Nft(rules);
   }
@@ -572,8 +745,12 @@ class Kernel final : public KernelPort {
   const Options& options_;
   bool machine_;
   bool owns_interface_ = false;
+  bool exit_ready_ = false;
+  uint32_t next_connmark_ = 0, connmark_end_ = 0;
+  std::map<unsigned, uint32_t> exit_connections_;
   std::string public_key_;
   SteadyClock::time_point next_flush_{};
+  SteadyClock::time_point next_exit_check_{};
 };
 
 // From here on the helper only changes the interface, the firewall and files
@@ -716,6 +893,7 @@ int Serve(const fs::path& state, const fs::path& published, const fs::path& conf
       // only thing that notices a removed firewall table in a container,
       // where no other table filters the interface.
       leases.Guard();
+      kernel.CheckExit();
       leases.Expire();
       leases.Sample();
       kernel.Housekeeping();
@@ -886,9 +1064,11 @@ void SetOptions(const fs::path& config, int argc, char** argv, unsigned https_po
     Require(argc == 3 && std::string_view(argv[0]) == "set" &&
                 std::find(kSettings.begin(), kSettings.end(), std::string_view(argv[1])) != kSettings.end(),
             "usage: fortis wireguard on|off|set ENDPOINT|ADDRESS|PORT|PEERS|LEASE_SECONDS|UDP_PACKETS|"
-            "UDP_SOURCE_PACKETS|PEER_KBYTES|TOTAL_KBYTES|NODE_MANAGED|ENROLL_COOLDOWN|PUBLIC_MIN_PEERS|FWMARK VALUE");
+            "UDP_SOURCE_PACKETS|PEER_KBYTES|TOTAL_KBYTES|NODE_MANAGED|ENROLL_COOLDOWN|PUBLIC_MIN_PEERS|FWMARK|"
+            "EXIT_IPV4|EXIT_UPLINK|EXIT_DNS|EXIT_BLOCKED_CIDRS VALUE");
     key = std::string(kSettingsPrefix) + argv[1];
     value = argv[2];
+    Require(value.find_first_of("\r\n") == std::string::npos, "WireGuard settings must be on one line");
   }
   settings[key] = value;
   // Permit configuring an off host before the operator supplies its endpoint.
