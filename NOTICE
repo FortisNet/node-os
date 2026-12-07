@@ -11,6 +11,8 @@ and copyright notices apply to those parts:
   lib/ORIGIN.json records each origin.
 - Mbed TLS (Apache-2.0) is built from a pinned source archive that
   tools/fetch-mbedtls.sh downloads; its license is copied into every release.
+- OpenSSL (Apache-2.0) is built from the pinned archive downloaded by
+  tools/fetch-openssl.sh; its license is copied into every release.
 - Releases are static programs that contain parts of musl and of the GCC
   runtime libraries: third_party/native-runtime/.
 - The sandbox manager packages gVisor: sandbox/third_party/gvisor-runtime/.

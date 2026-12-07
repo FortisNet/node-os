@@ -76,7 +76,7 @@ def input_hashes():
         relative = path.relative_to(HERE)
         if not path.is_file() or SKIPPED & set(relative.parts):
             continue
-        if relative.parts[0] == '.deps' and path.suffix != '.bz2':
+        if relative.parts[0] == '.deps' and not path.name.endswith(('.tar.bz2', '.tar.gz')):
             continue
         hashes[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     return hashes
@@ -142,9 +142,10 @@ def stage(name, log):
         files = sorted(str(path.relative_to(HERE)) for path in HERE.rglob('*.py')
                        if not SKIPPED & set(path.relative_to(HERE).parts))
         return run(['pyflakes3', *files], log)
-    # The checkers read the Mbed TLS headers and the generated page shell of
+    # The checkers read the TLS headers and the generated page shell of
     # the Clang build tree.
-    if run(make('clang', 'build-verify/clang/mbedtls-3.6.7/.built', 'build-verify/clang/generated/page_shell.inc'), log):
+    if run(make('clang', 'build-verify/clang/mbedtls-3.6.7/.built', 'prepare-inbound-tls',
+                'build-verify/clang/generated/page_shell.inc'), log):
         return 1
     flags, files = compile_flags(), sources()
     if name == 'analyzer':
@@ -172,6 +173,7 @@ def stage(name, log):
     return run(['cppcheck', '--enable=warning,performance,portability', '--inline-suppr', '--error-exitcode=1',
                 '--std=c++23', '--platform=unix64', '--language=c++', '-D__EXCEPTIONS=1',
                 '-D__cpp_exceptions=199711L', '--suppress=*:*/mbedtls-3.6.7/*',
+                '--suppress=*:*/openssl-3.5.10*/*',
                 '--suppress=assertWithSideEffect:tests/*', '--suppress=missingIncludeSystem',
                 f'--cppcheck-build-dir={cache}', '--template=gcc', f'-j{os.cpu_count() or 2}',
                 *includes, *files], log)
@@ -245,8 +247,9 @@ def outside(arguments):
     if subprocess.run(['docker', 'image', 'inspect', tag], capture_output=True).returncode:
         if os.environ.get('FORTIS_VERIFY_BUILD_IMAGE') == '1' or not pull_gate_image(tag, published):
             build_gate_image(recipe, tag)
-    # The archive is fetched here: the gate's container needs no network.
+    # Fetch both TLS archives so the gate's container needs no network.
     subprocess.run([str(HERE / 'tools/fetch-mbedtls.sh')], check=True)
+    subprocess.run([str(HERE / 'tools/fetch-openssl.sh')], check=True)
     command = ['docker', 'run', '--rm', '--init', '--network', 'none', '-v', f'{HERE}:/work', '-w', '/work',
                '-e', 'FORTIS_VERIFY_CONTAINER=1', '-e', 'PYTHONDONTWRITEBYTECODE=1']
     if sys.platform.startswith('linux'):

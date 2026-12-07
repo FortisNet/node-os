@@ -18,6 +18,11 @@ their own history in the node repository.
   With a compatible Node release, serve HTTPS on both certified IPs and
   show them in the landing page footer.
 
+### Changed
+
+- Maintenance HTTPS requires TLS 1.3 and prefers `X25519MLKEM768`.
+  The bundled Node release controls the same policy during normal service.
+
 ## [0.4.0] - 2026-12-06
 
 Node OS images bundle signed FortisNet Node `0.0.3`.

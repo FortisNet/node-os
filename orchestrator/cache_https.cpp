@@ -1,9 +1,10 @@
 #include "cache_https.h"
 
+#include "inbound_tls.h"
+
 #include <cstdlib>
 #include <memory>
-#include <mbedtls/ssl.h>
-#include <psa/crypto.h>
+#include <mbedtls/platform_util.h>
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/mman.h>
@@ -20,90 +21,55 @@ uint64_t Milliseconds(SteadyClock::time_point point) {
   return std::chrono::duration_cast<std::chrono::milliseconds>(point.time_since_epoch()).count();
 }
 
-int Random(void*, unsigned char* output, size_t size) {
-  return psa_generate_random(output, size) == PSA_SUCCESS ? 0 : -1;
+crypto::tls::Server LoadCertificate(const fs::path& directory, std::string_view kind) {
+  const auto base = directory / kind;
+  const auto pem = Read(base.string() + ".pem", 64 * 1024);
+  auto secret = Read(base.string() + ".key", 16 * 1024);
+  mbedtls_x509_crt chain;
+  mbedtls_x509_crt_init(&chain);
+  std::unique_ptr<mbedtls_x509_crt, decltype(&mbedtls_x509_crt_free)> owner(&chain, mbedtls_x509_crt_free);
+  crypto::tls::Server server(nullptr, SSL_CTX_free);
+  if (mbedtls_x509_crt_parse(&chain, reinterpret_cast<const unsigned char*>(pem.c_str()), pem.size() + 1) == 0)
+    server = crypto::tls::MakeServer(chain, secret);
+  mbedtls_platform_zeroize(secret.data(), secret.size());
+  Require(server != nullptr, "invalid maintenance TLS certificate");
+  return server;
 }
 
-struct Certificate {
-  mbedtls_x509_crt chain;
-  mbedtls_pk_context key;
-  Certificate() {
-    mbedtls_x509_crt_init(&chain);
-    mbedtls_pk_init(&key);
-  }
-  ~Certificate() {
-    mbedtls_x509_crt_free(&chain);
-    mbedtls_pk_free(&key);
-  }
-  void Load(const fs::path& directory, std::string_view kind) {
-    const auto base = directory / kind;
-    const auto pem = Read(base.string() + ".pem", 64 * 1024);
-    auto secret = Read(base.string() + ".key", 16 * 1024);
-    const int parsed = mbedtls_pk_parse_key(&key, reinterpret_cast<const unsigned char*>(secret.c_str()),
-                                            secret.size() + 1, nullptr, 0, Random, nullptr);
-    mbedtls_platform_zeroize(secret.data(), secret.size());
-    Require(
-        parsed == 0 &&
-            mbedtls_x509_crt_parse(&chain, reinterpret_cast<const unsigned char*>(pem.c_str()), pem.size() + 1) == 0 &&
-            mbedtls_pk_check_pair(&chain.pk, &key, Random, nullptr) == 0,
-        "invalid maintenance TLS certificate");
-  }
-};
-
 struct Tls {
-  Certificate ip, domain;
+  crypto::tls::Server ip{nullptr, SSL_CTX_free};
+  crypto::tls::Server domain{nullptr, SSL_CTX_free};
   std::string ip_name, domain_name, additional_ip;
-  mbedtls_ssl_config config;
-  Tls() { mbedtls_ssl_config_init(&config); }
-  ~Tls() { mbedtls_ssl_config_free(&config); }
 
-  static int Select(void* context, mbedtls_ssl_context* ssl, const unsigned char* name, size_t size) {
-    auto& tls = *static_cast<Tls*>(context);
-    const auto matches = [&](const std::string& candidate) {
-      return candidate.size() == size && size > 0 &&
-             strncasecmp(reinterpret_cast<const char*>(name), candidate.data(), size) == 0;
-    };
-    const auto cert = matches(tls.domain_name)                               ? &tls.domain
-                      : (matches(tls.ip_name) || matches(tls.additional_ip)) ? &tls.ip
-                                                                             : nullptr;
-    return cert ? mbedtls_ssl_set_hs_own_cert(ssl, &cert->chain, &cert->key) : -1;
+  static int Select(SSL* ssl, int* alert, void* context) {
+    const auto& tls = *static_cast<Tls*>(context);
+    const char* name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    if (!name) return SSL_TLSEXT_ERR_OK;
+    if (!tls.domain_name.empty() && strcasecmp(name, tls.domain_name.c_str()) == 0) {
+      if (SSL_set_SSL_CTX(ssl, tls.domain.get())) return SSL_TLSEXT_ERR_OK;
+      *alert = SSL_AD_INTERNAL_ERROR;
+      return SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+    if (name == tls.ip_name || (!tls.additional_ip.empty() && name == tls.additional_ip)) return SSL_TLSEXT_ERR_OK;
+    *alert = SSL_AD_UNRECOGNIZED_NAME;
+    return SSL_TLSEXT_ERR_ALERT_FATAL;
   }
 
   void Load(const fs::path& directory) {
-    Require(psa_crypto_init() == PSA_SUCCESS, "maintenance TLS crypto initialization failed");
     if (const auto* ip_value = std::getenv("FORTIS_CACHE_IP")) ip_name = ip_value;
     if (const auto* ip_value = std::getenv("FORTIS_CACHE_ADDITIONAL_IP")) additional_ip = ip_value;
     if (const auto* domain_value = std::getenv("FORTIS_CACHE_DOMAIN")) domain_name = domain_value;
-    ip.Load(directory, "ip");
-    if (!domain_name.empty()) domain.Load(directory, "domain");
-    Require(mbedtls_ssl_config_defaults(&config, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM,
-                                        MBEDTLS_SSL_PRESET_DEFAULT) == 0,
-            "maintenance TLS initialization failed");
-    mbedtls_ssl_conf_rng(&config, Random, nullptr);
-    mbedtls_ssl_conf_min_tls_version(&config, MBEDTLS_SSL_VERSION_TLS1_2);
-    static const int suites[] = {MBEDTLS_TLS1_3_AES_128_GCM_SHA256,
-                                 MBEDTLS_TLS1_3_AES_256_GCM_SHA384,
-                                 MBEDTLS_TLS1_3_CHACHA20_POLY1305_SHA256,
-                                 MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-                                 MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-                                 MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-                                 MBEDTLS_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-                                 MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-                                 MBEDTLS_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-                                 0};
-    mbedtls_ssl_conf_ciphersuites(&config, suites);
-    mbedtls_ssl_conf_session_tickets(&config, MBEDTLS_SSL_SESSION_TICKETS_DISABLED);
-    static const char* protocols[] = {"http/1.1", nullptr};
-    Require(mbedtls_ssl_conf_alpn_protocols(&config, protocols) == 0 &&
-                mbedtls_ssl_conf_own_cert(&config, &ip.chain, &ip.key) == 0,
-            "maintenance TLS configuration failed");
-    mbedtls_ssl_conf_sni(&config, Select, this);
+    ip = LoadCertificate(directory, "ip");
+    if (!domain_name.empty()) domain = LoadCertificate(directory, "domain");
+    Require(SSL_CTX_set_tlsext_servername_callback(ip.get(), Select) == 1 &&
+                SSL_CTX_set_tlsext_servername_arg(ip.get(), this) == 1,
+            "maintenance TLS SNI configuration failed");
   }
 };
 
 struct Connection {
   FileDescriptor socket;
-  mbedtls_ssl_context ssl;
+  crypto::tls::Session ssl{nullptr, SSL_free};
   std::string request, response;
   std::shared_ptr<const MaintenanceCache::Snapshot> held;
   std::string_view body;
@@ -113,8 +79,7 @@ struct Connection {
   size_t written = 0;
   bool received_tls_input = false, handshake = false;
 
-  explicit Connection(int descriptor) : socket(descriptor) { mbedtls_ssl_init(&ssl); }
-  ~Connection() { mbedtls_ssl_free(&ssl); }
+  explicit Connection(int descriptor) : socket(descriptor) {}
 
   void BeginTls() {
     received_tls_input = true;
@@ -139,31 +104,24 @@ struct Connection {
     return true;
   }
 
-  static int Receive(void* pointer, unsigned char* bytes, size_t size) {
-    auto& connection = *static_cast<Connection*>(pointer);
-    const int result = static_cast<int>(recv(connection.socket.get(), bytes, size, MSG_DONTWAIT));
-    if (result > 0 && !connection.received_tls_input) connection.BeginTls();
-    return result >= 0 ? result : (errno == EAGAIN || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_READ : -1);
-  }
-  static int Send(void* pointer, const unsigned char* bytes, size_t size) {
-    const int result = static_cast<int>(
-        send(static_cast<Connection*>(pointer)->socket.get(), bytes, size, MSG_DONTWAIT | MSG_NOSIGNAL));
-    return result >= 0 ? result : (errno == EAGAIN || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_WRITE : -1);
-  }
   void BeginHttpStage(SteadyClock::time_point now) {
     deadline = std::min(now + kStageTime, accepted + kConnectionTime);
   }
   bool Wait(int result) {
-    if (result == MBEDTLS_ERR_SSL_WANT_READ) events = POLLIN;
-    else if (result == MBEDTLS_ERR_SSL_WANT_WRITE) events = POLLOUT;
+    if (result == crypto::tls::kWantRead) events = POLLIN;
+    else if (result == crypto::tls::kWantWrite) events = POLLOUT;
     else return false;
     return true;
   }
   bool Step(const std::shared_ptr<const MaintenanceCache::Snapshot>& snapshot, std::string_view authority,
             CacheTelemetry& metrics) {
     if (!handshake) {
-      const auto result = mbedtls_ssl_handshake(&ssl);
-      if (result != 0) return Wait(result);
+      if (!received_tls_input) {
+        unsigned char first_byte;
+        if (recv(socket.get(), &first_byte, 1, MSG_DONTWAIT | MSG_PEEK) > 0) BeginTls();
+      }
+      const auto result = crypto::tls::Handshake(ssl.get());
+      if (result != 1) return Wait(result);
       const auto now = SteadyClock::now();
       if (Expire(now, metrics)) return false;
       handshake = true;
@@ -171,7 +129,7 @@ struct Connection {
     }
     while (response.empty()) {
       std::array<unsigned char, 2048> bytes{};
-      const auto result = mbedtls_ssl_read(&ssl, bytes.data(), bytes.size());
+      const auto result = crypto::tls::Read(ssl.get(), bytes.data(), bytes.size());
       if (result <= 0) return Wait(result);
       request.append(reinterpret_cast<const char*>(bytes.data()), static_cast<size_t>(result));
       if (request.size() > kHeaderBytes) return false;
@@ -207,12 +165,11 @@ struct Connection {
       if (Expire(SteadyClock::now(), metrics)) return false;
       auto remaining = written < response.size() ? std::string_view(response).substr(written)
                                                  : body.substr(written - response.size());
-      const auto result = mbedtls_ssl_write(&ssl, reinterpret_cast<const unsigned char*>(remaining.data()),
-                                            std::min<size_t>(4096, remaining.size()));
+      const auto result = crypto::tls::Write(ssl.get(), remaining.data(), std::min<size_t>(4096, remaining.size()));
       if (result <= 0) return Wait(result);
       written += static_cast<size_t>(result);
     }
-    (void)mbedtls_ssl_close_notify(&ssl);
+    (void)SSL_shutdown(ssl.get());
     return false;
   }
 };
@@ -334,10 +291,8 @@ int RunCacheHttps(const fs::path& certificates, std::string_view authority) {
       (void)setsockopt(accepted, SOL_SOCKET, SO_RCVBUF, &socket_bytes, sizeof(socket_bytes));
       (void)setsockopt(accepted, SOL_SOCKET, SO_SNDBUF, &socket_bytes, sizeof(socket_bytes));
       // One reactor thread advances all TLS sessions in bounded batches.
-      if (mbedtls_ssl_setup(&client->ssl, &tls.config) == 0) {
-        mbedtls_ssl_set_bio(&client->ssl, client.get(), Connection::Send, Connection::Receive, nullptr);
-        clients.push_back(std::move(client));
-      }
+      client->ssl = crypto::tls::Accept(tls.ip.get(), accepted);
+      if (client->ssl) clients.push_back(std::move(client));
     }
     metrics->Connections(clients.size());
   }

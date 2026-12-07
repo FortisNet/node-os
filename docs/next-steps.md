@@ -63,7 +63,7 @@ Replace the distribution's service manager and setup scripts with our own progra
 
 Do not replace:
 
-- **Cryptography and TLS.** Mbed TLS stays. No home-made primitives.
+- **Cryptography and TLS.** Use upstream cryptography. OpenSSL handles inbound server TLS; Mbed TLS handles outbound HTTPS.
 - **SSH.** If operators log in remotely, keep OpenSSH or another audited server.
 - **The kernel, the C library, the bootloader, `crun`, gVisor, `nftables`, WireGuard's kernel side.** Built from pinned sources in step 2, not rewritten.
 

@@ -24,6 +24,7 @@ case "$version" in ''|*[!a-zA-Z0-9._-]*|.|..) echo 'Invalid release version' >&2
 cd "$root"
 python3 verify.py --check-inputs
 ./tools/fetch-mbedtls.sh
+sh tools/fetch-openssl.sh
 output=$root/dist/$version/$architecture
 [ ! -e "$output" ] || { echo 'Release already exists' >&2; exit 1; }
 image=fortis-node-os-release:local-$architecture
@@ -40,7 +41,7 @@ docker run --rm --platform "$platform" --network none -v "$volume:/work" \
     [ "$(gcc -dumpfullversion)" = 15.2.0 ]
     apk info -v | grep -q "^musl-1.2.6-"
     for entry in Makefile orchestrator sandbox lib keys third_party tests tools image assets verify.py; do cp -a "/input/$entry" /work/; done
-    mkdir -p .deps && cp /input/.deps/mbedtls-3.6.7.tar.bz2 .deps/
+    mkdir -p .deps && cp /input/.deps/mbedtls-3.6.7.tar.bz2 /input/.deps/openssl-3.5.10.tar.gz .deps/
     hardening_c=$(make -s -f tools/hardening.mk c)
     hardening_cxx=$(make -s -f tools/hardening.mk cxx)
     hardening_link=$(make -s -f tools/hardening.mk link)
@@ -66,6 +67,7 @@ docker run --rm --platform "$platform" --network none -v "$volume:/work" \
     cp /input/LICENSE /input/NOTICE /output/licenses/
     cp /input/third_party/native-runtime/* /output/licenses/
     cp build-release/mbedtls-3.6.7/LICENSE /output/licenses/mbedtls.LICENSE
+    cp build-release/openssl-3.5.10/LICENSE.txt /output/licenses/openssl.LICENSE
     cp /input/third_party/crypto/mldsa/LICENSE /output/licenses/mldsa.LICENSE
     cp /input/third_party/crypto/sqisign/LICENSE /output/licenses/sqisign.LICENSE
     cp /input/third_party/crypto/sqisign/NOTICE /output/licenses/sqisign.NOTICE
