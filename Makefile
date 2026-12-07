@@ -33,6 +33,8 @@ OPENSSL_SOURCE := $(BUILD)/openssl-$(OPENSSL_VERSION)
 OPENSSL_BUILD := $(OPENSSL_SOURCE)-build
 OPENSSL_LIBS := $(addprefix $(OPENSSL_BUILD)/,libssl.a libcrypto.a)
 OPENSSL_HEADERS := -I$(OPENSSL_BUILD)/include -I$(OPENSSL_SOURCE)/include
+OPENSSL_CONFIGURE_CC ?= $(CC)
+OPENSSL_CONFIGURE_CXX ?= $(CXX)
 OPENSSL_CFLAGS = -O2 $(DEPENDENCY_CFLAGS)
 MBEDTLS_DEFINES := -DMBEDTLS_THREADING_C -DMBEDTLS_THREADING_PTHREAD -DMBEDTLS_USER_CONFIG_FILE=\"fortis_mbedtls_config.h\"
 # The same defines for the library's own make, which the shell and that make
@@ -82,7 +84,7 @@ object = $(patsubst %.cpp,$(BUILD)/%.o,$(1))
 all: $(BUILD)/native-controller $(BUILD)/fortis-sandbox $(BUILD)/fortis-keyd
 
 # Objects are rebuilt when the compiler or its flags change.
-FLAGS_STAMP := $(BUILD)/.flags-$(firstword $(shell printf '%s' '$(CC) | $(CXX) | $(CXXFLAGS) | $(DEPENDENCY_CFLAGS) | $(ORCHESTRATOR_VERSION)' | cksum))
+FLAGS_STAMP := $(BUILD)/.flags-$(firstword $(shell printf '%s' '$(CC) | $(CXX) | $(CXXFLAGS) | $(DEPENDENCY_CFLAGS) | $(ORCHESTRATOR_VERSION) | $(OPENSSL_CONFIGURE_CC) | $(OPENSSL_CONFIGURE_CXX)' | cksum))
 $(FLAGS_STAMP):
 	@mkdir -p $(BUILD)
 	@rm -f $(BUILD)/.flags-*
@@ -108,8 +110,8 @@ $(OPENSSL_BUILD)/.built: $(OPENSSL_ARCHIVE) tools/fetch-openssl.sh $(FLAGS_STAMP
 	rm -rf $(OPENSSL_SOURCE) $(OPENSSL_BUILD)
 	tar -xzf $(OPENSSL_ARCHIVE) -C $(BUILD)
 	mkdir -p $(OPENSSL_BUILD)
-	cd $(OPENSSL_BUILD) && CC="$(CC)" CFLAGS="$(OPENSSL_CFLAGS)" perl ../openssl-$(OPENSSL_VERSION)/Configure no-shared no-module no-dso no-tests no-apps no-docs
-	$(MAKE) -C $(OPENSSL_BUILD) CFLAGS="$(OPENSSL_CFLAGS)" build_libs
+	cd $(OPENSSL_BUILD) && CC="$(OPENSSL_CONFIGURE_CC)" CXX="$(OPENSSL_CONFIGURE_CXX)" CFLAGS="$(OPENSSL_CFLAGS)" perl ../openssl-$(OPENSSL_VERSION)/Configure no-shared no-module no-dso no-tests no-apps no-docs
+	$(MAKE) -C $(OPENSSL_BUILD) CC="$(CC)" CXX="$(CXX)" CFLAGS="$(OPENSSL_CFLAGS)" build_libs
 	touch $@
 
 $(OPENSSL_LIBS): $(OPENSSL_BUILD)/.built

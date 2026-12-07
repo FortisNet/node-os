@@ -47,7 +47,8 @@ def validate_commands(records, expected_sources, output, dependency_roots=('/mbe
     links = 0
     for record in records:
         if record['returncode'] != 0:
-            raise ValueError('failed compiler invocation in release audit')
+            raise ValueError(f"failed compiler invocation in release audit (exit {record['returncode']}): "
+                             + shlex.join(record['arguments']))
         args = record['arguments'][1:]
         if any(x.startswith('@') or (x.startswith('-Wp,') and ('FORTIFY_SOURCE' in x or 'GLIBCXX_ASSERTIONS' in x)) for x in args):
             raise ValueError('opaque protection override in compiler audit')
