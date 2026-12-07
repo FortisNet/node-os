@@ -117,11 +117,58 @@ def check_console(host, device_id):
 
 
 def counter(host, name):
-    result = host.shell(['nft', '-j', 'list', 'counter', 'inet', 'fortis_wireguard', name])
-    return next(line['counter']['packets'] for line in json.loads(result.stdout)['nftables'] if 'counter' in line)
+    result = host.shell(['nft', 'list', 'counter', 'inet', 'fortis_wireguard', name])
+    words = result.stdout.split()
+    return int(words[words.index('packets') + 1])
 
 
 HELPER = '^/usr/libexec/fortis/native-controller /etc/fortis/orchestrator.conf wireguard-service$'
+
+EXIT_RESPONDER = """
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket
+from threading import Thread
+
+def resolver():
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(('0.0.0.0', 53))
+    while True:
+        payload, peer = udp.recvfrom(512)
+        if len(payload) >= 12:
+            udp.sendto(payload[:2] + bytes.fromhex('81800001000000000000') + payload[12:], peer)
+
+class Server(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def do_GET(self):
+        reply = b'x' * 131072 if self.path == '/large' else self.client_address[0].encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+        self.wfile.flush()
+
+Thread(target=resolver, daemon=True).start()
+ThreadingHTTPServer(('0.0.0.0', 8080), Server).serve_forever()
+"""
+
+EXIT_STREAM = """
+from http.client import HTTPConnection
+import sys
+
+connection = HTTPConnection(sys.argv[1], 8080, timeout=2)
+connection.connect()
+original = connection.sock
+for _ in sys.stdin:
+    try:
+        connection.request('GET', '/')
+        reply = connection.getresponse()
+        assert connection.sock is original and reply.status == 200
+        print(reply.read().decode(), flush=True)
+    except TimeoutError:
+        print('blocked', flush=True)
+        break
+"""
 
 
 def signal_helper(host, signal):
@@ -421,18 +468,199 @@ def exercise(args, scratch, host, client):
     print('Interactive fortis controls and server key rotation passed', flush=True)
 
 
+def exit_exercise(args, scratch, host, client, network, responder):
+    key, public_key = scratch / 'exit-key.pem', scratch / 'exit-public.pem'
+    run('openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', key)
+    run('openssl', 'pkey', '-in', key, '-pubout', '-out', public_key)
+    release = package(scratch, 'wireguard-exit-lab', args.release, key)
+    key.unlink()
+    host.start(public_key, authority_arguments=('--sysctl', 'net.ipv4.ip_forward=1'))
+    install(host, release)
+    # Exercise the VM firewall and helper in the same isolated Linux namespace.
+    host.shell(['sh', '-ec', 'test -f /.dockerenv && rm /.dockerenv && nft -f /etc/nftables.nft'])
+    host.fortis('wireguard', 'set', 'ENDPOINT', 'wireguard.test:51820')
+    host.fortis('wireguard', 'on')
+    until(lambda: 'interface' in wireguard_status(host), 'native WireGuard helper', 25)
+
+    target, deny, source = '93.184.216.7', '93.184.216.8', '93.184.216.6'
+    run('docker', 'network', 'create', '--internal', '--subnet', '93.184.216.0/24', network)
+    run('docker', 'run', '-d', '--name', responder, '--cap-add', 'NET_ADMIN', TOOLS_IMAGE, 'sleep', '300')
+    run('docker', 'exec', responder, 'apk', 'add', '--no-cache', 'python3', 'iproute2')
+    run('docker', 'network', 'connect', '--ip', target, network, responder)
+    run('docker', 'network', 'disconnect', 'bridge', responder)
+    route = run('docker', 'exec', responder, 'ip', '-4', 'route', 'show', '93.184.216.0/24').stdout.split()
+    run('docker', 'exec', responder, 'ip', 'addr', 'add', deny + '/24', 'dev', route[route.index('dev') + 1])
+    run('docker', 'exec', '-d', responder, 'python3', '-c', EXIT_RESPONDER)
+    run('docker', 'network', 'connect', '--ip', source, network, host.authority)
+    route = host.shell(['ip', '-4', 'route', 'show', '93.184.216.0/24']).stdout.split()
+    uplink = route[route.index('dev') + 1]
+    endpoint = run('docker', 'inspect', '-f',
+                   '{{(index .NetworkSettings.Networks "bridge").IPAddress}}', host.authority).stdout.strip()
+    run('docker', 'run', '-d', '--name', client, '--cap-add', 'NET_ADMIN', TOOLS_IMAGE, 'sleep', '300')
+
+    def peer(*argv, **kwargs):
+        return run('docker', 'exec', client, *argv, **kwargs)
+
+    peer('apk', 'add', '--no-cache', 'wireguard-tools-wg', 'curl', 'python3')
+    run('docker', 'cp', host.ca, f'{client}:/tmp/ca.pem')
+    pubkey = peer('sh', '-ec', 'umask 077; wg genkey > /tmp/exit.key; wg pubkey < /tmp/exit.key').stdout.strip()
+    device_id, token = device(host)
+
+    def enroll():
+        host.fortis('wireguard', 'approve', device_id, pubkey)
+        status, result = claim(host, pubkey, token)
+        assert status == 200
+        return result
+
+    lease = enroll()
+    gateway = lease['allowedIps'][0].split('/')[0]
+    peer('ip', 'link', 'add', 'peer0', 'type', 'wireguard')
+    peer('ip', 'addr', 'add', lease['address'], 'dev', 'peer0')
+    peer('ip', 'link', 'set', 'peer0', 'up')
+    peer('ip', 'route', 'replace', lease['allowedIps'][0], 'dev', 'peer0')
+
+    def configure(lease, routes):
+        peer('wg', 'set', 'peer0', 'peer', lease['serverPublicKey'], 'remove')
+        peer('wg', 'set', 'peer0', 'private-key', '/tmp/exit.key', 'peer', lease['serverPublicKey'],
+             'allowed-ips', routes, 'endpoint', f'{endpoint}:51820')
+
+    def https():
+        return peer('curl', '-fsS', '--max-time', '3', '--cacert', '/tmp/ca.pem',
+                    '--connect-to', f'127.0.0.1:443:{gateway}:443', 'https://127.0.0.1/healthz',
+                    ok=None).returncode == 0
+
+    def fetch(address, **kwargs):
+        return peer('curl', '-fsS', '--max-time', '2', f'http://{address}:8080', **kwargs)
+
+    assert 'exitProfile' not in lease
+    configure(lease, '0.0.0.0/0')
+    peer('ip', 'route', 'replace', target + '/32', 'dev', 'peer0')
+    until(https, 'HTTPS-only lease', 10)
+    assert fetch(target, ok=False).returncode == 28
+    host.fortis('wireguard', 'set', 'EXIT_IPV4', '1', ok=False)
+    host.fortis('wireguard', 'set', 'EXIT_UPLINK', 'lo', ok=False)
+    host.fortis('wireguard', 'set', 'EXIT_DNS', '169.254.169.254', ok=False)
+    host.fortis('wireguard', 'set', 'EXIT_UPLINK', uplink)
+    host.fortis('wireguard', 'set', 'EXIT_DNS', target)
+    host.fortis('wireguard', 'set', 'EXIT_BLOCKED_CIDRS', deny + '/32')
+    host.fortis('wireguard', 'set', 'EXIT_IPV4', '1')
+    until(lambda: wireguard_status(host).get('exitReady'), 'IPv4 exit ready', 25)
+    status, lease = claim(host, pubkey, token)
+    assert status == 200 and lease['exitProfile'] == {'allowedIps': ['0.0.0.0/0'], 'dns': [target]}
+    configure(lease, ','.join(lease['exitProfile']['allowedIps']))
+    peer('ip', 'route', 'replace', endpoint + '/32', 'dev', 'eth0')
+    peer('ip', 'route', 'replace', 'default', 'dev', 'peer0')
+    until(lambda: fetch(target, ok=None).stdout.strip() == source, 'NATed IPv4 exit', 14)
+    assert len(peer('curl', '-fsS', '--max-time', '3', f'http://{target}:8080/large').stdout) == 131072
+    assert fetch(deny, ok=False).returncode == 28
+    assert https()
+    peer('python3', '-c',
+         "import socket,sys; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(3); "
+         "q=bytes.fromhex('123401000001000000000000076578616d706c65036f72670000010001'); "
+         "s.sendto(q,(sys.argv[1],53)); assert s.recv(512)[:4] == bytes.fromhex('12348180')", target)
+    # Responder back toward the allocated lease, without an established flow.
+    run('docker', 'exec', responder, 'ip', 'route', 'replace', lease['address'], 'via', source)
+    run('docker', 'exec', '-d', client, 'python3', '-m', 'http.server', '8080')
+    until(lambda: peer('curl', '-fsS', '--max-time', '1', 'http://127.0.0.1:8080',
+                       ok=None).returncode == 0, 'client test listener', 8)
+    run('docker', 'exec', responder, 'python3', '-c',
+        "import socket,sys\n"
+        "try:\n"
+        "    socket.create_connection((sys.argv[1], 8080), timeout=1).close()\n"
+        "except TimeoutError:\n"
+        "    raise SystemExit(0)\n"
+        "raise AssertionError('unsolicited connection reached the peer')", lease['address'].split('/')[0])
+
+    def blocked_stream(action, *, recovering=False):
+        until(lambda: fetch(target, ok=None).stdout.strip() == source,
+              'exit stream established before ' + action.__name__, 8)
+        process = subprocess.Popen(['docker', 'exec', '-i', client, 'python3', '-u', '-c', EXIT_STREAM, target],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            process.stdin.write('before\n')
+            process.stdin.flush()
+            assert select.select([process.stdout], [], [], 8)[0] and process.stdout.readline().strip() == source, action.__name__
+            action()
+            process.stdin.write('after\n')
+            process.stdin.flush()
+            assert select.select([process.stdout], [], [], 8)[0] and process.stdout.readline().strip() == 'blocked', action.__name__
+            if not recovering:
+                assert fetch(target, ok=False).returncode == 28
+        finally:
+            process.stdin.close()
+            process.wait(timeout=8)
+
+    def replace_peer():
+        host.fortis('wireguard', 'revoke', device_id)
+        assert fetch(target, ok=False).returncode == 28
+        replacement = enroll()
+        assert replacement['address'] == lease['address']
+        configure(replacement, '0.0.0.0/0')
+        until(lambda: fetch(target, ok=None).stdout.strip() == source, 'new connection after address reuse', 10)
+
+    blocked_stream(replace_peer, recovering=True)
+    host.fortis('wireguard', 'revoke', device_id)
+    host.fortis('wireguard', 'set', 'LEASE_SECONDS', '14')
+    until(lambda: wireguard_status(host).get('leaseSeconds') == 14, 'short exit leases', 15)
+    lease = enroll()
+    configure(lease, '0.0.0.0/0')
+
+    def expire():
+        signal_helper(host, '-STOP')
+        until(lambda: time.time() * 1000 > lease['expiresAtMs'] + 250, 'exit lease deadline', 18)
+        assert host.shell(['wg', 'show', 'fortis-wg0', 'peers']).stdout.strip() == pubkey
+
+    try:
+        blocked_stream(expire)
+    finally:
+        signal_helper(host, '-CONT')
+    until(lambda: not json.loads(host.fortis('wireguard', 'peers').stdout), 'expired exit peer removed', 12)
+    host.fortis('wireguard', 'set', 'LEASE_SECONDS', '60')
+    until(lambda: wireguard_status(host).get('leaseSeconds') == 60, 'normal exit leases', 15)
+    lease = enroll()
+    configure(lease, '0.0.0.0/0')
+    def disable():
+        host.fortis('wireguard', 'set', 'EXIT_IPV4', '0')
+        until(lambda: wireguard_status(host).get('exitConfigured') is False, 'exit disabled', 20)
+
+    blocked_stream(disable)
+    assert 'exitProfile' not in claim(host, pubkey, token)[1]
+    configure(lease, '0.0.0.0/0')
+    until(https, 'HTTPS after exit disable', 12)
+    host.fortis('wireguard', 'set', 'EXIT_IPV4', '1')
+    until(lambda: wireguard_status(host).get('exitReady'), 'exit re-enabled', 20)
+    configure(lease, '0.0.0.0/0')
+    old_pid = helper_pid(host)
+
+    def reload_firewall():
+        host.shell(['nft', '-f', '/etc/nftables.nft'])
+
+    blocked_stream(reload_firewall, recovering=True)
+    until(lambda: helper_pid(host) not in ('', old_pid) and wireguard_status(host).get('exitReady'),
+          'exit recovered after firewall reload', 25)
+    configure(lease, '0.0.0.0/0')
+    until(lambda: fetch(target, ok=None).stdout.strip() == source, 'exit after firewall reload', 12)
+    assert host.request('/healthz')[0] == 200
+    print('IPv4 exit NAT, DNS, lease expiry, revocation, disable and firewall recovery passed', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', required=True)
     parser.add_argument('--release', type=Path, required=True, help='directory containing fortis-node and manifest')
+    parser.add_argument('--ipv4-exit', action='store_true', help='exercise native firewall and dedicated IPv4 exit')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='fortis-wireguard-') as folder:
         scratch = Path(folder)
         label = f'fortis-wg-{os.getpid()}'
         host = Host(label, args.image, scratch)
         client = label + '-peer'
+        network, responder = label + '-uplink', label + '-responder'
         try:
-            exercise(args, scratch, host, client)
+            if args.ipv4_exit:
+                exit_exercise(args, scratch, host, client, network, responder)
+            else:
+                exercise(args, scratch, host, client)
         except Exception:
             print(run('docker', 'logs', host.name, ok=None).stdout, flush=True)
             print(run('docker', 'logs', host.name, ok=None).stderr, flush=True)
@@ -442,6 +670,9 @@ def main():
         finally:
             run('docker', 'rm', '-f', client, ok=None)
             host.cleanup()
+            if args.ipv4_exit:
+                run('docker', 'rm', '-f', responder, ok=None)
+                run('docker', 'network', 'rm', network, ok=None)
     return 0
 
 

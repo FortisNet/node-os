@@ -75,10 +75,11 @@ class Host:
         self.data = name + '-data'
         self.ca = scratch / (name + '-ca.pem')
 
-    def start(self, public_key, *, memory_limit=None, environment=None):
+    def start(self, public_key, *, memory_limit=None, environment=None, authority_arguments=()):
         run('docker', 'volume', 'create', self.volume)
         run('docker', 'volume', 'create', self.data)
         run('docker', 'run', '-d', '--name', self.authority,
+            *authority_arguments,
             '-p', '127.0.0.1::443', '-v', f'{self.volume}:/shared',
             '-v', f'{ROOT}/tests:/tests:ro', '-e', 'PYTHONPATH=/tests',
             TOOLS_IMAGE, 'sh', '-ec',

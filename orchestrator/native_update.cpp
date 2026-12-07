@@ -3671,6 +3671,13 @@ int main(int argc, char** argv) {
           try {
             return wireguard::Operator(argc - 3, argv + 3);
           } catch (const std::exception&) {
+            if (settings.Value("FORTIS_NATIVE_WIREGUARD_EXIT_IPV4", "0") == "1") {
+              const auto failure = wireguard::LastFailure(settings.root / "wireguard");
+              std::cout << "{\"enabled\":true,\"available\":false,\"exitConfigured\":true,\"exitReady\":false,"
+                           "\"lastFailure\":"
+                        << Quote(failure) << "}\n";
+              return 0;
+            }
             if (!fs::is_regular_file(report)) throw;
           }
         }

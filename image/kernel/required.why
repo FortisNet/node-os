@@ -38,5 +38,9 @@ CONFIG_NF_TABLES	image/files/nftables.nft declares tables, sets, limits and coun
 CONFIG_NF_TABLES_INET	image/files/nftables.nft installs one inet table for IPv4 and IPv6
 CONFIG_NF_CONNTRACK	image/files/nftables.nft makes decisions about established, invalid and new connections
 CONFIG_NFT_CT	image/files/nftables.nft reads the tracked connection state
+CONFIG_NF_NAT	orchestrator/wireguard.cpp translates IPv4 exit traffic
+CONFIG_NF_NAT_MASQUERADE	orchestrator/wireguard.cpp supports dynamic exit uplink addresses
+CONFIG_NFT_NAT	orchestrator/wireguard.cpp installs the IPv4 exit NAT chain
+CONFIG_NFT_MASQ	orchestrator/wireguard.cpp masquerades the WireGuard tunnel subnet
 CONFIG_NFT_LIMIT	image/files/nftables.nft rate limits incoming web requests
 CONFIG_WIREGUARD	orchestrator/wireguard.cpp creates the WireGuard interface through rtnetlink
