@@ -113,6 +113,28 @@ certificate and briefly restarts a running node. Open the domain over
 HTTPS after the command succeeds. DNS pointing at the node does not
 register the domain by itself.
 
+Node OS saves the hostname in persistent host settings. Automatic and
+manual Node binary updates preserve the setting, so the hostname stays
+registered across those updates.
+
+#### Restore the domain after rebuilding a Droplet
+
+A rebuild from a fresh disk image starts with fresh host settings. If you
+kept the Reserved IP, make sure it is assigned to the rebuilt Droplet and
+the hostname's DNS A record still points to it. If the address changed,
+update the A record and wait for it to resolve to the new address.
+
+Once the node is serving and TCP port 80 is reachable, sign in over SSH
+and run:
+
+```sh
+doas fortis domain add DOMAIN_NAME
+doas fortis domain list
+```
+
+The first command registers the hostname and obtains its certificate.
+Confirm the second prints the hostname, then open it over HTTPS.
+
 ## Fortis DID
 
 On first boot, `fortis-keyd` creates the host's persistent post-quantum
