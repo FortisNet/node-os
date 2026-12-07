@@ -34,6 +34,7 @@ constexpr char kNodeEnvFile[] = "operator-node.env";
 constexpr char kNodeEnvRollback[] = "operator-node.env.rollback";
 constexpr char kPriceWarmCoins[] = "FORTIS_PRICE_WARM_COINS";
 constexpr char kHttpsDomain[] = "FORTIS_HTTPS_DOMAIN";
+constexpr char kAdditionalIp[] = "FORTIS_HTTPS_ADDITIONAL_IP";
 constexpr std::string_view kDefaultPriceWarmCoins =
     "bitcoin,ethereum,binancecoin,ripple,solana,algorand,tron,avalanche-2,"
     "the-open-network,dogecoin,cardano,polkadot,chainlink,litecoin,bitcoin-cash,stellar";
@@ -317,6 +318,11 @@ bool HttpsDomainName(std::string_view name) {
     name.remove_prefix(dot + 1);
   }
 }
+bool ValidAdditionalIp(const Settings& settings, const std::string& address) {
+  in_addr parsed{};
+  return address != settings.address &&
+         (PublicAddress(address) || (settings.acme_loopback && inet_pton(AF_INET, address.c_str(), &parsed) == 1));
+}
 void LoadNodeEnvironment(Settings& settings) {
   PrivateFile(settings.env);
   settings.environment = KeyValues(Read(settings.env, kNodeEnvBytes), true);
@@ -326,13 +332,17 @@ void LoadNodeEnvironment(Settings& settings) {
     PrivateFile(path);
     settings.operator_environment = KeyValues(Read(path, kNodeEnvBytes));
     for (const auto& [name, value] : settings.operator_environment) {
-      Require((name == kServiceOverrides || name == kHttpsDomain || OperatorEnvName(name)) && OperatorEnvValue(value),
+      Require((name == kServiceOverrides || name == kHttpsDomain || name == kAdditionalIp || OperatorEnvName(name)) &&
+                  OperatorEnvValue(value),
               "invalid operator node environment");
       if (name == kHttpsDomain) Require(value.empty() || HttpsDomainName(value), "invalid saved HTTPS domain");
       settings.environment[name] = value;
     }
   }
   settings.domain = settings.Environment(kHttpsDomain);
+  settings.additional_ip = settings.Environment(kAdditionalIp);
+  Require(!settings.https || settings.additional_ip.empty() || ValidAdditionalIp(settings, settings.additional_ip),
+          "the additional HTTPS IP must be a different public IPv4 address");
 }
 std::string EnvironmentText(const std::map<std::string, std::string>& environment) {
   std::string text;
@@ -555,12 +565,8 @@ Settings Configure(const fs::path& path, bool stopping) {
     c.acme_contact = c.Value("FORTIS_NATIVE_ACME_CONTACT");
     c.acme_user = static_cast<unsigned>(Integer(c.Value("FORTIS_NATIVE_ACME_USER", "10002"), 65534));
     c.acme_loopback = Integer(c.Value("FORTIS_NATIVE_ACME_LOOPBACK", "0"), 1) != 0;
-    c.additional_ip = c.Environment("FORTIS_HTTPS_ADDITIONAL_IP");
-    in_addr additional_address{};
-    Require(c.additional_ip.empty() ||
-                (c.additional_ip != c.address &&
-                 (PublicAddress(c.additional_ip) ||
-                  (c.acme_loopback && inet_pton(AF_INET, c.additional_ip.c_str(), &additional_address) == 1))),
+    c.additional_ip = c.Environment(kAdditionalIp);
+    Require(c.additional_ip.empty() || ValidAdditionalIp(c, c.additional_ip),
             "the additional HTTPS IP must be a different public IPv4 address");
     Require(c.acme_user >= 1000 && c.acme_user != 10001 && c.acme_user != kKeysUser &&
                 (!c.acme_loopback || !c.require_mount),
@@ -800,7 +806,8 @@ uint64_t CacheMemoryAvailable() {
 }
 
 CacheHttpsPlan PlannedCacheHttps(const fs::path& config) {
-  const auto c = Configure(config, true);
+  auto c = Configure(config, true);
+  LoadNodeEnvironment(c);
   Require(c.https, "maintenance cache requires HTTPS");
   CacheHttpsPlan launch;
   launch.capacity = MaintenanceCache::CapacityFor(CacheConnectionLimit(c), CacheMemoryAvailable());
@@ -1149,6 +1156,7 @@ class Controller final {
   void EnvironmentAction(std::string_view mode, const std::string& name, const std::string& value);
   void PricesAction(std::string_view mode, std::string_view id);
   void DomainAction(std::string_view mode, std::string_view name);
+  void IpAction(std::string_view mode, const std::string& address);
   const std::string& RestartedRelease() const { return restarted_release_; }
 
  private:
@@ -1641,6 +1649,7 @@ HostFacts Controller::Facts(std::string_view state) {
   if (!waiting_for_.empty()) facts.orchestrator.push_back({"Setup", waiting_for_, Health::kWaiting});
   if (c_.https) {
     facts.address = c_.address;
+    facts.additional_ip = c_.additional_ip;
     facts.domain = c_.domain;
     HealthCheck certificate{"Certificate", "Not issued yet.", Health::kWaiting};
     if (details.certificate) {
@@ -3356,6 +3365,35 @@ void Controller::DomainAction(std::string_view mode, std::string_view name) {
   std::cout << domain << (adding ? " configured" : " removed")
             << (running ? "; node restarted\n" : "; saved for the next start\n");
 }
+void Controller::IpAction(std::string_view mode, const std::string& address) {
+  Require(c_.https, "IP management requires direct HTTPS");
+  if (mode == "list") {
+    if (!c_.address.empty()) std::cout << "Primary: " << c_.address << '\n';
+    if (!c_.additional_ip.empty()) std::cout << "Additional: " << c_.additional_ip << '\n';
+    return;
+  }
+  Require(ValidAdditionalIp(c_, address), "the additional HTTPS IP must be a different public IPv4 address");
+  Require(!fs::exists(c_.root / "pending"), "interrupted update: recover first");
+  RecoverEnvironment();
+  const bool adding = mode == "add";
+  Require(c_.additional_ip.empty() || c_.additional_ip == address,
+          "a different additional IP is configured; remove it first");
+  const bool running = Running();
+  if ((adding && c_.additional_ip == address && (!running || CertifiedAdditionalIp(c_) == address)) ||
+      (!adding && c_.additional_ip.empty())) {
+    std::cout << address << (adding ? " is already configured\n" : " is already removed\n");
+    return;
+  }
+  auto settings = c_.operator_environment;
+  settings[kAdditionalIp] = adding ? address : "";
+  ApplyEnvironment(settings, running, [&] {
+    Require(!adding || CertifiedAdditionalIp(c_) == address,
+            "the certificate authority did not validate the additional IP");
+  });
+  PublishHealth();
+  std::cout << address << (adding ? " configured" : " removed")
+            << (running ? "; node restarted\n" : "; saved for the next start\n");
+}
 void Controller::EnvironmentAction(std::string_view mode, const std::string& name, const std::string& value) {
   if (mode == "list") {
     for (const auto& [key, ignored] : c_.environment)
@@ -3696,15 +3734,15 @@ int main(int argc, char** argv) {
         return wireguard::OfflineOperator(settings.root / "wireguard", argc - 3, argv + 3);
       return wireguard::Operator(argc - 3, argv + 3);
     }
-    Require(argc >= 3 &&
-                (argc <= 4 ||
-                 (argc == 5 && (std::string_view(argv[2]) == "update-commit" ||
-                                std::string_view(argv[2]) == "service" || std::string_view(argv[2]) == "env" ||
-                                std::string_view(argv[2]) == "firewall" || std::string_view(argv[2]) == "cache" ||
-                                std::string_view(argv[2]) == "prices" || std::string_view(argv[2]) == "domain" ||
-                                (std::string_view(argv[2]) == "update" && std::string_view(argv[3]) == "--unsigned")))),
+    Require(argc >= 3 && (argc <= 4 ||
+                          (argc == 5 &&
+                           (std::string_view(argv[2]) == "update-commit" || std::string_view(argv[2]) == "service" ||
+                            std::string_view(argv[2]) == "env" || std::string_view(argv[2]) == "firewall" ||
+                            std::string_view(argv[2]) == "cache" || std::string_view(argv[2]) == "prices" ||
+                            std::string_view(argv[2]) == "domain" || std::string_view(argv[2]) == "ip" ||
+                            (std::string_view(argv[2]) == "update" && std::string_view(argv[3]) == "--unsigned")))),
             "usage: native-controller CONFIG "
-            "start|stop|update|update-commit|auto-update|cache|service|env|prices|domain|firewall|wireguard|"
+            "start|stop|update|update-commit|auto-update|cache|service|env|prices|domain|ip|firewall|wireguard|"
             "sandbox|recover|status|adopt|retry|supervise|certificates|node_backup|data_backup|backup-dir|restore|"
             "releases|fetch|"
             "console|first-boot|keeper [PACKAGE|FOLDER|VERSION|SHA [FOLDER]|--unsigned /absolute/FOLDER]");
@@ -3799,6 +3837,14 @@ int main(int argc, char** argv) {
     if (action == "keeper") {
       const auto plan = Plan(config);
       return RunKeeper(plan);
+    }
+    if (action == "ip") {
+      const std::string_view mode = argc >= 4 ? argv[3] : "";
+      Require((mode == "list" && argc == 4) || ((mode == "add" || mode == "remove") && argc == 5),
+              "usage: fortis ip list | add ADDRESS | remove ADDRESS");
+      Controller controller(Configure(config, false));
+      controller.IpAction(mode, argc == 5 ? argv[4] : "");
+      return 0;
     }
     if (action == "domain") {
       const std::string_view mode = argc >= 4 ? argv[3] : "";

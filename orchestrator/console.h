@@ -32,7 +32,7 @@ struct Report {
   int status = 503;
   std::string node_os, architecture, runs_in, channel, store;
   bool automatic_updates = false;
-  std::string address, name, waiting_for;
+  std::string address, additional_ip, name, waiting_for;
   unsigned processors = 0;
   uint64_t memory_bytes = 0, disk_bytes = 0, disk_free_bytes = 0;
   std::string did, machine_id;
@@ -53,7 +53,7 @@ struct Report {
 /** Read health.json and node.json from the folder the orchestrator publishes them in. */
 Report Load(const std::filesystem::path& published);
 
-enum class Screen { kOverview, kServices, kReleases, kHealth, kIdentity, kLog, kActions, kFirewall, kWireGuard };
+enum class Screen { kOverview, kServices, kReleases, kHealth, kIdentity, kLog, kActions, kFirewall, kWireGuard, kIps };
 /** One screen as lines of plain ASCII, at most `width` characters each.
  * With `color`, states are coloured with ANSI codes (not counted in width). */
 std::vector<std::string> Render(const Report& report, Screen screen, unsigned width, bool color,

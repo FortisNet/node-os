@@ -385,6 +385,7 @@ const std::pair<Screen, const char*> kScreens[] = {
     {Screen::kOverview, "Overview"}, {Screen::kServices, "Services"}, {Screen::kReleases, "Releases"},
     {Screen::kHealth, "Health"},     {Screen::kIdentity, "Identity"}, {Screen::kLog, "Log"},
     {Screen::kActions, "Actions"},   {Screen::kFirewall, "Firewall"}, {Screen::kWireGuard, "WireGuard"},
+    {Screen::kIps, "IPs"},
 };
 
 // ---- the terminal ------------------------------------------------------------------------------
@@ -504,7 +505,7 @@ std::string Frame(const Report& report, Screen screen, unsigned cols, unsigned r
   size_t selected_tab = 0, through_selected = 0;
   for (size_t i = 0; i < std::size(kScreens); ++i) {
     const auto& [id, name] = kScreens[i];
-    const std::string tab = std::to_string(i + 1) + " " + name;
+    const std::string tab = std::to_string((i + 1) % 10) + " " + name;
     tabs.push_back(id == screen ? Paint("[" + tab + "]", "7", color) : " " + tab + " ");
     if (id == screen) selected_tab = i;
   }
@@ -533,14 +534,15 @@ std::string Frame(const Report& report, Screen screen, unsigned cols, unsigned r
   const size_t start = screen == Screen::kLog ? end - view.offset : view.offset;
   std::string out = "\x1b[H\x1b[2J" + rule + "\r\n" + boxed(title) + "\r\n" + boxed(tab_bar) + "\r\n" + rule + "\r\n";
   for (size_t i = start; i < lines.size() && i - start < room; ++i) out += boxed(lines[i]) + "\r\n";
-  const std::string foot = notice.empty() ? (screen == Screen::kActions ? "< > tabs  ^ v pick  Enter run  q"
-                                             : screen == Screen::kFirewall && report.firewall_detail.empty()
-                                                 ? "< > tabs  ^ v pick  Enter open  q"
-                                             : screen == Screen::kFirewall  ? "^ v scroll  n/p pages  b back"
-                                             : screen == Screen::kWireGuard ? "< > tabs  ^ v scroll  Enter command  q"
-                                             : screen == Screen::kServices  ? "< > tabs  ^ v pick  Space toggle"
-                                                                            : "< > tabs  ^ v scroll  q quit")
-                                          : notice;
+  const std::string foot =
+      notice.empty()
+          ? (screen == Screen::kActions                                      ? "< > tabs  ^ v pick  Enter run  q"
+             : screen == Screen::kFirewall && report.firewall_detail.empty() ? "< > tabs  ^ v pick  Enter open  q"
+             : screen == Screen::kFirewall                                   ? "^ v scroll  n/p pages  b back"
+             : screen == Screen::kWireGuard || screen == Screen::kIps        ? "< > tabs  ^ v scroll  Enter command  q"
+             : screen == Screen::kServices                                   ? "< > tabs  ^ v pick  Space toggle"
+                                                                             : "< > tabs  ^ v scroll  q quit")
+          : notice;
   out += boxed(foot) + "\r\n" + rule;
   return out;
 }
@@ -716,6 +718,7 @@ Report Load(const std::filesystem::path& published) {
   r.store = node.Text(node.Get(host, "store"));
   r.automatic_updates = node.True(node.Get(host, "automaticUpdates"));
   r.address = node.Text(node.Get(host, "address"));
+  r.additional_ip = node.Text(node.Get(host, "additionalIp"));
   r.name = node.Text(node.Get(host, "name"));
   r.waiting_for = node.Text(node.Get(n, "waitingFor"));
   const auto machine = node.Get(n, "machine");
@@ -754,6 +757,12 @@ std::vector<std::string> Render(const Report& report, Screen screen, unsigned wi
     case Screen::kIdentity: Identity(out, report, width); break;
     case Screen::kLog: Log(out, log, width); break;
     case Screen::kActions: Actions(out, width); break;
+    case Screen::kIps:
+      Attribute(out, "Primary", report.address.empty() ? "Not configured" : report.address, width);
+      Attribute(out, "Additional", report.additional_ip.empty() ? "Not configured" : report.additional_ip, width);
+      out.emplace_back();
+      Paragraph(out, "Commands: list, add ADDRESS, remove ADDRESS. Changes may restart the node.", width);
+      break;
     case Screen::kWireGuard:
       for (const auto& line : report.wireguard) out.push_back(Clip(line, width));
       break;
@@ -834,6 +843,10 @@ int Run(const std::filesystem::path& published, const std::string& self, const s
       tab = static_cast<size_t>(key - '1');
       continue;
     }
+    if (key == '0') {
+      tab = std::size(kScreens) - 1;
+      continue;
+    }
     if (key == kUp || key == kDown) {
       const auto menu = MenuSize(report, screen);
       auto& position = menu ? view.selection : view.offset;
@@ -843,13 +856,14 @@ int Run(const std::filesystem::path& published, const std::string& self, const s
       continue;
     }
 
-    if (screen == Screen::kWireGuard && (key == '\r' || key == '\n') && geteuid() == 0) {
+    if ((screen == Screen::kWireGuard || screen == Screen::kIps) && (key == '\r' || key == '\n') && geteuid() == 0) {
+      const char* command = screen == Screen::kIps ? "ip" : "wireguard";
       terminal.Cooked();
-      std::cout << "\nfortis wireguard " << std::flush;
+      std::cout << "\nfortis " << command << ' ' << std::flush;
       std::string line;
       std::getline(std::cin, line);
       std::istringstream input(line);
-      std::vector<std::string> arguments{"wireguard"};
+      std::vector<std::string> arguments{command};
       for (std::string part; input >> part;) arguments.push_back(std::move(part));
       if (arguments.size() > 1 && line.size() <= 256) {
         const int status = RunInvocation(self, config, std::move(arguments));

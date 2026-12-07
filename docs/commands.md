@@ -54,6 +54,8 @@ open its input prompt. Press **Q** to quit.
 | `6` | **Log**: the end of the orchestrator's log |
 | `7` | **Actions**: select an operator command and press **Enter**, or use the letter beside it. Update accepts a version, `commit:SHA` with the full 40-character SHA, or an absolute signed release folder. Install, stop, restore and recovery actions ask for confirmation |
 | `8` | **Firewall**: inspect recent requests by source IP |
+| `9` | **WireGuard**: inspect or manage the host tunnel |
+| `0` | **IPs**: show configured HTTPS addresses. Press **Enter** to run an IP command as an administrator |
 | `q` | Quit |
 
 It refreshes every two seconds, works without colour (`NO_COLOR`, or a plain
@@ -105,6 +107,9 @@ On a VM, run `doas fortis COMMAND` after logging in. For a container, run
 | `fortis domain list` | Print the configured HTTPS hostname, if any |
 | `fortis domain add HOSTNAME` | Set the HTTPS hostname and obtain a certificate when Node starts |
 | `fortis domain remove HOSTNAME` | Remove the HTTPS hostname so Node serves by IP address |
+| `fortis ip list` | Show the primary and additional HTTPS IPv4 addresses |
+| `fortis ip add ADDRESS` | Keep the primary address and configure an additional public IPv4 for HTTPS |
+| `fortis ip remove ADDRESS` | Remove the additional address |
 | `fortis certificates` | Renew the HTTPS certificate if it is due |
 | `fortis console snapshot` | Every console screen once, as plain text |
 | `fortis help` | The list of commands |
