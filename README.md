@@ -13,7 +13,7 @@ x86-64 and ARM64.
 
 On first boot, the image configures the host, obtains a certificate
 when the configured authority can reach it, and verifies and starts the
-bundled node. The status page shows progress. The
+selected signed Node release. The status page shows progress. The
 [first-boot guide](docs/first-boot.md) covers public deployment and local testing.
 
 [![Build](https://github.com/FortisNet/node-os/actions/workflows/build.yml/badge.svg)](https://github.com/FortisNet/node-os/actions/workflows/build.yml)
@@ -65,9 +65,7 @@ can also [build them yourself](#building). To read what happens on first start r
   3. Open `http://ADDRESS/` to see first-boot progress. When the certificate
     and node are ready, open `https://ADDRESS/`.
 
-  For DigitalOcean, use the Docker instructions below. Before treating the
-  custom disk image as supported there, verify the exact release on a test
-  Droplet. [Cloud boot check](docs/first-boot.md#checking-a-disk-image-on-a-test-vm)
+  For DigitalOcean, see [Install on a DigitalOcean Droplet](#install-on-a-digitalocean-droplet).
 
 - On a server with Docker
 
@@ -84,6 +82,43 @@ can also [build them yourself](#building). To read what happens on first start r
   Docker picks the image for the server's processor, Intel/AMD or ARM.
   To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
+### Install on a DigitalOcean Droplet
+
+Open the [latest numbered Node OS release](https://github.com/FortisNet/node-os/releases/latest)
+on GitHub. Under **Assets**, find the x86-64 disk image named
+`fortis-node-os-x86_64-COMMIT.qcow2` and copy its direct download link.
+The URL should end in `.qcow2`. For example, this URL points to
+the `v0.5.0` disk image:
+
+```text
+https://github.com/FortisNet/node-os/releases/download/v0.5.0/fortis-node-os-x86_64-0ca062b9cf1b.qcow2
+```
+
+1. In the DigitalOcean Control Panel, open **Droplets → Create Droplet**.
+   Under **Choose an image**, select **Custom Images → Add Custom Image**.
+2. Click **Upload an Image**, choose **Import via URL**, and paste the link
+   into **Enter a URL we can pull the image from**. If the upload controls
+   open on the **Backups & Snapshots** page, use its **Custom Images** tab.
+3. Under **Select Distribution**, choose **Other**. Name the image, choose
+   the region where you’ll create the Droplet, and click **Add Custom Image**.
+   Wait for the import to finish.
+4. Return to **Create Droplet**. Under **Choose an image → Custom Images**,
+   select the imported Node OS image. Add your SSH key and create the Droplet.
+   Keep TCP ports 80 and 443 reachable for certificate validation and HTTPS.
+5. Open `http://PUBLIC_IP/` to see first-boot progress. Once the node is
+   ready, open `https://PUBLIC_IP/`.
+
+The Droplet boots directly into FortisNet Node OS. On first boot, Node OS
+checks the signed stable channel and downloads the latest compatible
+FortisNet Node release. It uses the signed Node release bundled in the
+image if the channel is unavailable or offers no newer compatible version.
+Automatic Node updates are enabled by default. While the node is running,
+Node OS checks the channel every ten minutes by default and installs
+eligible signed Node updates automatically.
+[Automatic updates](docs/releases.md#automatic-updates)
+
+[DigitalOcean custom image upload guide](https://docs.digitalocean.com/products/custom-images/how-to/upload/) ·
+[Cloud boot checks](docs/first-boot.md#checking-a-disk-image-on-a-test-vm)
 
 ## Operating a host commands
 
