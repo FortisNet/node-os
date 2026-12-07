@@ -95,6 +95,24 @@ without arguments to open the interactive console.
 - [Interactive console](docs/commands.md#the-console-fortis)
 - [Full command reference](docs/commands.md#every-command)
 
+### Register a domain for an IP-based node
+
+Point the domain's DNS A record at the node's public IPv4 address. On
+DigitalOcean, use the Reserved IP if it is the address the node serves.
+Keep TCP port 80 reachable for certificate validation.
+
+After DNS resolves to that address, sign in to the host over SSH and
+register the hostname explicitly:
+
+```sh
+doas fortis domain add DOMAIN_NAME
+```
+
+Use the hostname without a URL scheme or port. Node OS obtains the
+certificate and briefly restarts a running node. Open the domain over
+HTTPS after the command succeeds. DNS pointing at the node does not
+register the domain by itself.
+
 ## Fortis DID
 
 On first boot, `fortis-keyd` creates the host's persistent post-quantum

@@ -155,6 +155,7 @@ std::string FootFacts(const HostFacts& facts) {
              escaped + "</a></dd>";
     };
     if (facts.public_https_ip) endpoint("Public IP", facts.address);
+    if (!facts.public_https_additional_ip.empty()) endpoint("Additional public IP", facts.public_https_additional_ip);
     if (facts.public_https_domain) endpoint("Domain", facts.domain);
   }
   out += "<dt>Maintenance HTTPS budget</dt><dd>";

@@ -173,50 +173,61 @@ class Authority:
             if self.refuse_orders:
                 raise Refusal('rateLimited', 'too many certificates already issued', 429)
             identifiers = payload['identifiers']
-            if len(identifiers) != 1 or identifiers[0]['type'] not in ('ip', 'dns'):
-                raise Refusal('rejectedIdentifier', 'one name or address')
+            if not (len(identifiers) == 1 and identifiers[0]['type'] in ('ip', 'dns') or
+                    len(identifiers) == 2 and all(identifier['type'] == 'ip' for identifier in identifiers)):
+                raise Refusal('rejectedIdentifier', 'one name or up to two addresses')
             if identifiers[0]['type'] == 'ip' and payload.get('profile') != 'shortlived':
                 raise Refusal('rejectedIdentifier', 'addresses need the short-lived profile')
-            self.orders.append({'account': kid, 'identifier': identifiers[0], 'profile': payload.get('profile'),
-                                'token': secrets.token_urlsafe(24), 'authorization': 'pending', 'status': 'pending',
-                                'certificate': None, 'reason': None})
+            authorizations = [{'identifier': identifier, 'token': secrets.token_urlsafe(24),
+                               'authorization': 'pending', 'reason': None} for identifier in identifiers]
+            self.orders.append({'account': kid, 'profile': payload.get('profile'), 'authorizations': authorizations,
+                                'status': 'pending', 'certificate': None})
             return 201, self.order(len(self.orders) - 1), self.url(f'/order/{len(self.orders) - 1}'), None
         kind, _, number = path.strip('/').partition('/')
-        order = self.orders[int(number)]
+        number, _, index = number.partition('/')
+        number = int(number)
+        order = self.orders[number]
         if order['account'] != kid:
             raise Refusal('unauthorized', 'another account')
         if kind == 'order':
-            return 200, self.order(int(number)), None, None
+            return 200, self.order(number), None, None
         if kind == 'authz':
-            return 200, self.authorization(int(number)), None, None
+            return 200, self.authorization(number, int(index)), None, None
         if kind == 'chall':
             if payload != {}:
                 raise Refusal('malformed', 'a challenge is answered with an empty object')
-            if order['authorization'] == 'pending':
-                self.validate(order, kid)
-            return 200, self.authorization(int(number))['challenges'][0], None, None
+            authorization = order['authorizations'][int(index)]
+            if authorization['authorization'] == 'pending':
+                self.validate(authorization, kid)
+            return 200, self.authorization(number, int(index))['challenges'][0], None, None
         if kind == 'finalize':
-            if order['authorization'] != 'valid':
+            if not self.ready(order):
                 raise Refusal('orderNotReady', 'not authorized yet', 403)
-            order['certificate'] = self.issue(int(number), order, unb64(payload['csr']))
+            order['certificate'] = self.issue(number, order, unb64(payload['csr']))
             order['status'] = 'valid'
-            return 200, self.order(int(number)), None, None
+            return 200, self.order(number), None, None
         if kind == 'cert' and order['certificate']:
             return 200, order['certificate'], None, 'application/pem-certificate-chain'
         raise Refusal('malformed', 'unknown resource', 404)
 
+    @staticmethod
+    def ready(order):
+        return all(auth['authorization'] == 'valid' for auth in order['authorizations'])
+
     def order(self, number):
         order = self.orders[number]
-        document = {'status': 'ready' if order['status'] == 'pending' and order['authorization'] == 'valid'
-                    else order['status'], 'identifiers': [order['identifier']],
-                    'authorizations': [self.url(f'/authz/{number}')], 'finalize': self.url(f'/finalize/{number}')}
+        authorizations = order['authorizations']
+        document = {'status': 'ready' if order['status'] == 'pending' and self.ready(order) else order['status'],
+                    'identifiers': [auth['identifier'] for auth in authorizations],
+                    'authorizations': [self.url(f'/authz/{number}/{i}') for i in range(len(authorizations))],
+                    'finalize': self.url(f'/finalize/{number}')}
         if order['certificate']:
             document['certificate'] = self.url(f'/cert/{number}')
         return document
 
-    def authorization(self, number):
-        order = self.orders[number]
-        challenge = {'type': 'http-01', 'url': self.url(f'/chall/{number}'), 'token': order['token'],
+    def authorization(self, number, index):
+        order = self.orders[number]['authorizations'][index]
+        challenge = {'type': 'http-01', 'url': self.url(f'/chall/{number}/{index}'), 'token': order['token'],
                      'status': order['authorization']}
         if order['reason']:
             challenge['error'] = self.problem('unauthorized', order['reason'])
@@ -240,27 +251,32 @@ class Authority:
         if observed == expected:
             order['authorization'] = 'valid'
         else:
-            order['authorization'], order['status'] = 'invalid', 'invalid'
+            order['authorization'] = 'invalid'
             order['reason'] = 'the challenge file was not served at this name or address'
 
     def issue(self, number, order, request: bytes):
         base = self.work / f'order-{number}'
         base.with_suffix('.csr').write_bytes(request)
         subject = subprocess.run(['openssl', 'req', '-inform', 'DER', '-in', str(base.with_suffix('.csr')), '-noout',
-                                  '-verify', '-subject', '-nameopt', 'RFC2253'], capture_output=True, text=True)
+                                  '-verify', '-subject', '-nameopt', 'RFC2253', '-text'], capture_output=True, text=True)
         if subject.returncode != 0:
             raise Refusal('badCSR', 'request does not verify')
         # Some OpenSSL versions print the verification result on the same stream.
         self.subjects.append(next(line for line in subject.stdout.splitlines() if line.startswith('subject=')))
-        identifier = order['identifier']
+        identifiers = [auth['identifier'] for auth in order['authorizations']]
         # As the public authority does: an address is named in the alternative
         # names only.
-        if identifier['type'] == 'ip' and 'CN=' in self.subjects[-1]:
+        if identifiers[0]['type'] == 'ip' and 'CN=' in self.subjects[-1]:
             raise Refusal('badCSR', 'CSR contains IP address in Common Name')
-        value = self.issue_for or identifier['value']
-        name = ('IP:' if identifier['type'] == 'ip' else 'DNS:') + value
+        expected_sans = {('IP Address:' if identifier['type'] == 'ip' else 'DNS:') + identifier['value']
+                         for identifier in identifiers}
+        san_text = subject.stdout.partition('X509v3 Subject Alternative Name:')[2].strip().splitlines()
+        if not san_text or set(san_text[0].split(', ')) != expected_sans:
+            raise Refusal('badCSR', 'CSR names do not match the order')
+        names = ','.join(('IP:' if identifier['type'] == 'ip' else 'DNS:') + (self.issue_for or identifier['value'])
+                         for identifier in identifiers)
         base.with_suffix('.ext').write_text('basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\n'
-                                            f'extendedKeyUsage=serverAuth\nsubjectAltName={name}\n')
+                                            f'extendedKeyUsage=serverAuth\nsubjectAltName={names}\n')
         now = time.time()
         stamp = lambda offset: time.strftime('%Y%m%d%H%M%SZ', time.gmtime(now + offset * 86400))
         result = subprocess.run(['openssl', 'ca', '-batch', '-config', str(self.work / 'ca.cnf'), '-notext',

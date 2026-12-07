@@ -52,7 +52,7 @@ struct Certificate {
 
 struct Tls {
   Certificate ip, domain;
-  std::string ip_name, domain_name;
+  std::string ip_name, domain_name, additional_ip;
   mbedtls_ssl_config config;
   Tls() { mbedtls_ssl_config_init(&config); }
   ~Tls() { mbedtls_ssl_config_free(&config); }
@@ -63,13 +63,16 @@ struct Tls {
       return candidate.size() == size && size > 0 &&
              strncasecmp(reinterpret_cast<const char*>(name), candidate.data(), size) == 0;
     };
-    const auto cert = matches(tls.domain_name) ? &tls.domain : matches(tls.ip_name) ? &tls.ip : nullptr;
+    const auto cert = matches(tls.domain_name)                               ? &tls.domain
+                      : (matches(tls.ip_name) || matches(tls.additional_ip)) ? &tls.ip
+                                                                             : nullptr;
     return cert ? mbedtls_ssl_set_hs_own_cert(ssl, &cert->chain, &cert->key) : -1;
   }
 
   void Load(const fs::path& directory) {
     Require(psa_crypto_init() == PSA_SUCCESS, "maintenance TLS crypto initialization failed");
     if (const auto* ip_value = std::getenv("FORTIS_CACHE_IP")) ip_name = ip_value;
+    if (const auto* ip_value = std::getenv("FORTIS_CACHE_ADDITIONAL_IP")) additional_ip = ip_value;
     if (const auto* domain_value = std::getenv("FORTIS_CACHE_DOMAIN")) domain_name = domain_value;
     ip.Load(directory, "ip");
     if (!domain_name.empty()) domain.Load(directory, "domain");

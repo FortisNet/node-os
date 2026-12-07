@@ -20,10 +20,11 @@ struct Settings {
   bool allow_loopback = false;     // a local test authority only
   unsigned timeout_seconds = 180;  // for one whole certificate
 };
-/** What a certificate is for: one IPv4 address or one DNS name. */
+/** What a certificate is for: one or two IPv4 addresses, or one DNS name. */
 struct Identifier {
   bool ip = false;
   std::string value;
+  std::string additional_ip{};
 };
 struct Issued {
   std::string chain;  // PEM, the certificate first, then its issuers

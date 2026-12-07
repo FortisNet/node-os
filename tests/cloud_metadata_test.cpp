@@ -20,18 +20,22 @@ using fortis::http::OutboundRequest;
 
 void Discovery() {
   size_t requests = 0;
-  const auto digital_ocean = DiscoverCloudPublicAddress([&](const OutboundRequest& request) -> std::string {
-    assert(request.connect_ipv4 == 0xa9fea9fe && request.plaintext);
-    assert(request.allow_address(nullptr, request.connect_ipv4) && !request.allow_address(nullptr, 0x7f000001));
-    assert(request.timeout_ms == 750 && request.max_response_bytes == 512 && request.skip_non_2xx_body);
-    ++requests;
-    assert(request.method == OutboundMethod::kGet);
-    const std::string_view path = request.path;
-    if (path == "/metadata/v1/reserved_ip/ipv4/active") return "true\n";
-    assert(path == "/metadata/v1/reserved_ip/ipv4/ip_address");
-    return " 209.38.163.83\r\n";
-  });
-  assert(digital_ocean == "209.38.163.83" && requests == 2);
+  std::string original;
+  const auto digital_ocean = DiscoverCloudPublicAddress(
+      [&](const OutboundRequest& request) -> std::string {
+        assert(request.connect_ipv4 == 0xa9fea9fe && request.plaintext);
+        assert(request.allow_address(nullptr, request.connect_ipv4) && !request.allow_address(nullptr, 0x7f000001));
+        assert(request.timeout_ms == 750 && request.max_response_bytes == 512 && request.skip_non_2xx_body);
+        ++requests;
+        assert(request.method == OutboundMethod::kGet);
+        const std::string_view path = request.path;
+        if (path == "/metadata/v1/reserved_ip/ipv4/active") return "true\n";
+        if (path == "/metadata/v1/interfaces/public/0/ipv4/address") return "138.68.142.87";
+        assert(path == "/metadata/v1/reserved_ip/ipv4/ip_address");
+        return " 209.38.163.83\r\n";
+      },
+      &original);
+  assert(digital_ocean == "209.38.163.83" && original == "138.68.142.87" && requests == 3);
 
   const auto legacy = DiscoverCloudPublicAddress([](const OutboundRequest& request) -> std::string {
     const std::string_view path = request.path;

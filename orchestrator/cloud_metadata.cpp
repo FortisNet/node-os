@@ -43,7 +43,9 @@ std::string Trim(const std::string& value) {
 
 }  // namespace
 
-std::string DiscoverCloudPublicAddress(const std::function<std::string(const http::OutboundRequest&)>& exchange) {
+std::string DiscoverCloudPublicAddress(const std::function<std::string(const http::OutboundRequest&)>& exchange,
+                                       std::string* additional_ip) {
+  if (additional_ip) additional_ip->clear();
   const auto public_ip = [&exchange](const http::OutboundRequest& request) {
     auto address = Trim(exchange(request));
     // inet_pton takes a C string, so reject an embedded NUL before validating.
@@ -58,7 +60,13 @@ std::string DiscoverCloudPublicAddress(const std::function<std::string(const htt
     const auto active = Trim(exchange(MetadataRequest(kDigitalOceanStatus[i])));
     if (active == "false") break;
     if (active != "true") continue;
-    if (auto address = public_ip(MetadataRequest(kDigitalOceanAddress[i])); !address.empty()) return address;
+    if (auto address = public_ip(MetadataRequest(kDigitalOceanAddress[i])); !address.empty()) {
+      if (additional_ip) {
+        auto original = public_ip(MetadataRequest("/metadata/v1/interfaces/public/0/ipv4/address"));
+        if (original != address) *additional_ip = std::move(original);
+      }
+      return address;
+    }
   }
 
   // Only IMDSv2 is used. The token is sent solely to the EC2 public address
@@ -94,6 +102,8 @@ std::string DiscoverCloudPublicAddress(const std::function<std::string(const htt
   return public_ip(azure);
 }
 
-std::string DiscoverCloudPublicAddress() { return DiscoverCloudPublicAddress(ExchangeMetadata); }
+std::string DiscoverCloudPublicAddress(std::string* additional_ip) {
+  return DiscoverCloudPublicAddress(ExchangeMetadata, additional_ip);
+}
 
 }  // namespace fortis::host::updates

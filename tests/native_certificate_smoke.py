@@ -125,7 +125,7 @@ FORTIS_NATIVE_MIN_REQUESTS=0
         run([*command, 'update', release])
         page_log = base / 'state/log/page.log'
         result['page_server_ran_in_its_own_container'] = page_log.exists() and \
-            any(order['authorization'] == 'valid' for order in authority.orders)
+            any(authority.ready(order) for order in authority.orders)
         result['authority_saw'] = {'user_agents': sorted(authority.user_agents), 'subjects': authority.subjects,
                                    'profiles': [order['profile'] for order in authority.orders]}
         if authority.user_agents != {'FortisNet-Orchestrator/1'} or \
