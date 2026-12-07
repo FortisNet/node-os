@@ -45,7 +45,9 @@ docker run --rm --platform "$platform" --network none -v "$volume:/work" \
     hardening_c=$(make -s -f tools/hardening.mk c)
     hardening_cxx=$(make -s -f tools/hardening.mk cxx)
     hardening_link=$(make -s -f tools/hardening.mk link)
+    # Keep OpenSSL capability probes separate from the audited production build.
     make -j"$FORTIS_BUILD_JOBS" BUILD=build-release ORCHESTRATOR_VERSION="$VERSION" \
+      OPENSSL_CONFIGURE_CC=gcc OPENSSL_CONFIGURE_CXX=g++ \
       CXX="python3 /work/tools/compiler_audit.py /output/compiler-commands.jsonl g++" \
       CC="python3 /work/tools/compiler_audit.py /output/compiler-commands.jsonl gcc" \
       DEPENDENCY_CFLAGS="$hardening_c" \

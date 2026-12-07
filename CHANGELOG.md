@@ -10,6 +10,10 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.5.0] - 2026-12-07
+
+Node OS images bundle signed FortisNet Node `0.0.4`.
+
 ### Added
 
 - Dedicated native hosts can opt into a WireGuard IPv4 exit. Active
