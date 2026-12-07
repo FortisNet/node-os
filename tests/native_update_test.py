@@ -1283,7 +1283,7 @@ FORTIS_NATIVE_RELEASE_STORE=
         listed = subprocess.run(['sh', str(ROOT / 'image/files/fortis'), 'help'], capture_output=True, text=True)
         self.assertEqual(listed.returncode, 0)
         for command in ('fortis status', 'fortis fetch VERSION', 'fortis update VERSION', 'fortis node_backup',
-                        'fortis data_backup',
+                        'fortis data_backup', 'fortis ip add ADDRESS',
                         'fortis console snapshot'):
             self.assertIn(command, listed.stdout)
 
@@ -1319,8 +1319,20 @@ FORTIS_NATIVE_RELEASE_STORE=
             expect(b'> [off] Network catalog')
             os.write(master, b' ')
             expect(b'> [on ] Network catalog')
-            # Left from the first tab wraps to the last one, WireGuard.
+            # Left from Overview wraps to IPs. The zero shortcut also opens it.
             os.write(master, b'\x1b[D\x1b[D')
+            expect(b'[0 IPs]')
+            expect(b'Additional')
+            os.write(master, b'1')
+            expect(b'[1 Overview]')
+            os.write(master, b'0')
+            expect(b'[0 IPs]')
+            if os.geteuid() == 0:
+                os.write(master, b'\r')
+                expect(b'fortis ip ')
+                os.write(master, b'\n')
+                expect(b'[0 IPs]')
+            os.write(master, b'\x1b[D')
             expect(b'[9 WireGuard]')
             os.write(master, b'\x1b[D')
             expect(b'[8 Firewall]')
@@ -2459,6 +2471,45 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertIn('DNS:node.example', self.subject('domain'))
         self.assertEqual(list(self.challenges.iterdir()), [])
         self.assertIn('Certificates are current', self.run_action('certificates').stdout)
+
+    def test_operator_can_add_and_remove_an_additional_https_ip(self):
+        self.direct_https(domain='')
+        self.run_action('update', self.release)
+        self.assertEqual(self.run_action('ip', 'list').stdout, 'Primary: 127.0.0.1\n')
+        self.run_action('ip', 'add', local='127.0.0.1', success=False)
+        self.run_action('ip', 'add', local='https://127.0.0.2', success=False)
+
+        self.run_action('ip', 'add', local='127.0.0.2')
+        self.assertEqual(self.run_action('ip', 'list').stdout, 'Primary: 127.0.0.1\nAdditional: 127.0.0.2\n')
+        self.assertIn('IP Address:127.0.0.1', self.subject('ip'))
+        self.assertIn('IP Address:127.0.0.2', self.subject('ip'))
+        self.assertEqual(json.loads(self.published('node.json'))['host']['additionalIp'], '127.0.0.2')
+        snapshot = self.run_action('console', 'snapshot').stdout
+        self.assertIn('== IPs ==', snapshot)
+        self.assertIn('127.0.0.2', snapshot)
+        before = self.keeper('state')
+        self.run_action('ip', 'add', local='127.0.0.2')
+        self.run_action('ip', 'add', local='127.0.0.3', success=False)
+        self.run_action('ip', 'remove', local='127.0.0.3', success=False)
+        self.assertEqual(self.keeper('state'), before)
+        self.run_action('update', self.package('two'))
+        self.assertIn('FORTIS_HTTPS_ADDITIONAL_IP=127.0.0.2', self.launched()['config']['process']['env'])
+
+        self.run_action('ip', 'remove', local='127.0.0.2')
+        self.assertEqual(self.run_action('ip', 'list').stdout, 'Primary: 127.0.0.1\n')
+        self.assertIsNone(json.loads(self.published('node.json'))['host']['additionalIp'])
+        self.assertNotIn('FORTIS_HTTPS_ADDITIONAL_IP=127.0.0.2', self.launched()['config']['process']['env'])
+        self.assertEqual(self.health()['status'], 200)
+
+    def test_failed_operator_ip_add_restores_primary_service(self):
+        self.direct_https(domain='')
+        self.run_action('update', self.release)
+        self.authority.fail_names.add('127.0.0.2')
+        result = self.run_action('ip', 'add', local='127.0.0.2', success=False)
+        self.assertIn('previous settings restored', result.stderr)
+        self.assertEqual(self.run_action('ip', 'list').stdout, 'Primary: 127.0.0.1\n')
+        self.assertFalse((self.root / 'operator-node.env.rollback').exists())
+        self.assertEqual(self.health()['status'], 200)
 
     def test_unreachable_additional_address_does_not_block_primary(self):
         self.direct_https(domain='')

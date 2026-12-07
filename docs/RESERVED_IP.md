@@ -59,6 +59,25 @@ provisioning the VM. An existing installation keeps the address in
 requires updating the host configuration and obtaining the matching
 certificate. Node OS does not rebind HTTPS while a node is serving.
 
+### Add a Reserved IP after first boot
+
+Once the Reserved IP is attached and TCP ports 80 and 443 reach the
+Droplet through it, sign in over SSH and add it as the additional address.
+The original public IPv4 remains the primary address.
+
+```sh
+doas fortis ip list
+doas fortis ip add ADDRESS
+```
+
+The command saves the address in the host's persistent settings. It
+restarts a running node to request a certificate for both addresses and
+restores the previous settings if the certificate request fails. Open both
+addresses over HTTPS to verify them. Use `doas fortis ip remove ADDRESS`
+to remove the additional address. The interactive `doas fortis` console
+has the same commands under **IPs**. Press `0` to open the tab and Enter
+to run a command.
+
 Node OS orders one IP certificate covering both addresses, so direct
 HTTPS works even when a client sends no TLS server name for a numeric IP.
 Both public IPs must reach the listener and TCP port 80 for ACME. If the

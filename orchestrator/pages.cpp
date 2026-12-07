@@ -407,6 +407,7 @@ std::string RenderNodeJson(const HostFacts& facts) {
          ",\"activeResponderConnectionLimit\":" + std::to_string(facts.cache_active_capacity.connections) + "}" +
          ",\"store\":" + (facts.store.empty() ? "null" : Quote(facts.store)) +
          ",\"address\":" + (facts.address.empty() ? "null" : Quote(facts.address)) +
+         ",\"additionalIp\":" + (facts.additional_ip.empty() ? "null" : Quote(facts.additional_ip)) +
          ",\"name\":" + (facts.domain.empty() ? "null" : Quote(facts.domain)) +
          "},\"machine\":{\"processors\":" + std::to_string(facts.processors) +
          ",\"memoryBytes\":" + std::to_string(facts.memory_bytes) + ",\"memoryUsedBytes\":" +
