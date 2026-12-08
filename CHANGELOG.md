@@ -12,6 +12,8 @@ their own history in the node repository.
 
 ## [0.6.0] - 2026-12-08
 
+Node OS images bundle signed FortisNet Node `0.0.5`.
+
 ### Added
 
 - Discover the host location from first-boot metadata on DigitalOcean,
