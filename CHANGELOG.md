@@ -10,6 +10,22 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.6.0] - 2026-12-08
+
+### Added
+
+- Discover the host location from first-boot metadata on DigitalOcean,
+  AWS EC2, Google Compute Engine, Azure, and Oracle Cloud. Show the ISO
+  country code beside the HTTPS IPs and report the location in
+  `/node.json` and `/health.json`.
+- Manage a second public HTTPS IPv4 address with `fortis ip` or the
+  **IPs** tab. This also works for a Reserved IP attached after first boot.
+
+### Documentation
+
+- Explain DigitalOcean disk image imports and how to restore an HTTPS
+  domain after rebuilding a Droplet.
+
 ## [0.5.0] - 2026-12-07
 
 Node OS images bundle signed FortisNet Node `0.0.4`.
