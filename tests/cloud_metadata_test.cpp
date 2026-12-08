@@ -15,6 +15,7 @@
 namespace {
 
 using fortis::host::updates::DiscoverCloudPublicAddress;
+using fortis::host::updates::DiscoverCloudLocation;
 using fortis::http::OutboundMethod;
 using fortis::http::OutboundRequest;
 
@@ -94,6 +95,73 @@ void Discovery() {
   assert(DiscoverCloudPublicAddress([](const OutboundRequest&) { return std::string{}; }).empty());
 }
 
+void Locations() {
+  const auto digital_ocean = DiscoverCloudLocation([](const OutboundRequest& request) -> std::string {
+    assert(std::string_view(request.path) == "/metadata/v1/region" && request.header_count == 0);
+    return " lon1\n";
+  });
+  assert(digital_ocean.provider == "digitalocean" && digital_ocean.region == "lon1");
+  assert(digital_ocean.country_code == "GB" && digital_ocean.zone.empty() && digital_ocean.source == "cloud-metadata");
+
+  const auto aws = [](std::string_view zone) {
+    return DiscoverCloudLocation([zone](const OutboundRequest& request) -> std::string {
+      const std::string_view path = request.path;
+      assert(request.connect_ipv4 == 0xa9fea9fe && request.timeout_ms == 750 && request.max_response_bytes == 512);
+      if (path == "/metadata/v1/region") return {};
+      assert(request.header_count == 1);
+      if (path == "/latest/api/token") {
+        assert(request.method == OutboundMethod::kPutEmpty);
+        return "fixture-token";
+      }
+      assert(std::string_view(request.headers[0].name) == "X-aws-ec2-metadata-token");
+      assert(std::string_view(request.headers[0].value) == "fixture-token");
+      if (path == "/latest/meta-data/placement/region") return "us-east-1";
+      assert(path == "/latest/meta-data/placement/availability-zone");
+      return std::string(zone);
+    });
+  };
+  const auto ec2 = aws("us-east-1a");
+  assert(ec2.provider == "aws" && ec2.region == "us-east-1" && ec2.zone == "us-east-1a" && ec2.country_code == "US");
+  assert(aws("us-east-1-bue-1a").country_code.empty());
+
+  const auto google = DiscoverCloudLocation([](const OutboundRequest& request) -> std::string {
+    const std::string_view path = request.path;
+    if (path == "/latest/api/token") return "bad\r\ntoken";
+    assert(!path.starts_with("/latest/meta-data/"));
+    if (path != "/computeMetadata/v1/instance/zone") return {};
+    assert(std::string_view(request.headers[0].name) == "Metadata-Flavor");
+    assert(std::string_view(request.headers[0].value) == "Google");
+    return "projects/12345/zones/europe-west1-b";
+  });
+  assert(google.provider == "google-cloud" && google.region == "europe-west1" && google.zone == "europe-west1-b");
+  assert(google.country_code == "BE");
+
+  const auto azure = DiscoverCloudLocation([](const OutboundRequest& request) -> std::string {
+    const std::string_view path = request.path;
+    if (!path.starts_with("/metadata/instance/compute/")) return {};
+    assert(path.ends_with("?api-version=2025-04-07&format=text"));
+    assert(std::string_view(request.headers[0].name) == "Metadata");
+    assert(std::string_view(request.headers[0].value) == "true");
+    return path.starts_with("/metadata/instance/compute/location?") ? "northeurope" : "2";
+  });
+  assert(azure.provider == "azure" && azure.region == "northeurope" && azure.zone == "2" && azure.country_code == "IE");
+
+  const auto oracle = DiscoverCloudLocation([](const OutboundRequest& request) -> std::string {
+    const std::string_view path = request.path;
+    if (!path.starts_with("/opc/v2/instance/")) return {};
+    assert(std::string_view(request.headers[0].name) == "Authorization");
+    assert(std::string_view(request.headers[0].value) == "Bearer Oracle");
+    return path.ends_with("/canonicalRegionName") ? "eu-frankfurt-1" : "fra-ad-1";
+  });
+  assert(oracle.provider == "oracle-cloud" && oracle.region == "eu-frankfurt-1" && oracle.zone == "fra-ad-1");
+  assert(oracle.country_code == "DE");
+
+  const auto unknown = DiscoverCloudLocation([](const OutboundRequest&) { return std::string("new9"); });
+  assert(unknown.region == "new9" && unknown.country_code.empty());
+  assert(DiscoverCloudLocation([](const OutboundRequest&) { return std::string{}; }).source.empty());
+  assert(DiscoverCloudLocation([](const OutboundRequest&) { return std::string("lon1\0bad", 8); }).source.empty());
+}
+
 void EmptyPutOverHttp() {
   using fortis::host::Check;
   using fortis::host::FileDescriptor;
@@ -154,6 +222,7 @@ void EmptyPutOverHttp() {
 
 int main() try {
   Discovery();
+  Locations();
   EmptyPutOverHttp();
 } catch (const std::exception& error) {
   std::fprintf(stderr, "cloud metadata test failed: %s\n", error.what());

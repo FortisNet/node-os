@@ -2125,6 +2125,17 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertEqual(settings['FORTIS_NATIVE_AUTO_UPDATE'], '1')
         self.assertFalse((self.root / 'app/current').exists())
 
+    def test_first_boot_location_persists_and_is_published(self):
+        host = self.new_host(FORTIS_NATIVE_LOCATION_COUNTRY='GB', FORTIS_NATIVE_LOCATION_REGION='london')
+        self.first_boot(host)
+        self.run_action('tick')
+        expected = {'provider': None, 'region': 'london', 'zone': None, 'countryCode': 'GB', 'source': 'operator'}
+        self.assertEqual(self.health()['orchestrator']['location'], expected)
+        self.assertEqual(json.loads(self.published('node.json'))['host']['location'], expected)
+        self.assertIn('>127.0.0.1</a> GB</dd>', self.published('index.html'))
+        self.run_action('update', self.package('two'))
+        self.assertEqual(self.health()['orchestrator']['location'], expected)
+
     def test_new_host_waits_for_a_certificate_without_blaming_the_release(self):
         host = self.new_host()
         self.first_boot(host)

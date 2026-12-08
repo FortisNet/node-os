@@ -158,6 +158,7 @@ struct Settings {
   unsigned fetch_user = 10004;
   bool store_loopback = false;
   std::string name, domain, address, additional_ip, ca, acme_directory, acme_contact;
+  CloudLocation location;
   unsigned acme_user = 10002;
   bool acme_loopback = false;
   unsigned port = 8080, health = 8080, http = 80, attempts = 30, observation = 30, samples = 10,
@@ -396,6 +397,10 @@ Settings Configure(const fs::path& path, bool stopping) {
   Settings c{};
   c.config = path;
   c.values = KeyValues(Read(path, 16384), true);
+  c.location = {c.Value("FORTIS_NATIVE_LOCATION_PROVIDER"), c.Value("FORTIS_NATIVE_LOCATION_REGION"),
+                c.Value("FORTIS_NATIVE_LOCATION_ZONE"), c.Value("FORTIS_NATIVE_LOCATION_COUNTRY"),
+                c.Value("FORTIS_NATIVE_LOCATION_SOURCE", "operator")};
+  Require(c.location.Valid(), "invalid host location settings");
   c.root = c.Value("FORTIS_NATIVE_ROOT");
   c.data = c.Value("FORTIS_NATIVE_DATA");
   c.env = c.Value("FORTIS_NATIVE_ENV");
@@ -1580,6 +1585,7 @@ void Controller::RefreshDashboard(DashboardCache& cache, const std::string& sele
 HostFacts Controller::Facts(std::string_view state) {
   using Health = HealthCheck::State;
   HostFacts facts;
+  facts.location = c_.location;
   facts.maintenance_cache_enabled = c_.maintenance_cache;
   facts.cache_https_configured = c_.https;
   facts.cache_connections_limit = CacheConnectionLimit(c_);

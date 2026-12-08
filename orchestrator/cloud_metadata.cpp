@@ -41,7 +41,130 @@ std::string Trim(const std::string& value) {
   return value.substr(first, value.find_last_not_of(whitespace) - first + 1);
 }
 
+http::OutboundRequest Ec2Request(const char* path,
+                                 const std::function<std::string(const http::OutboundRequest&)>& exchange) {
+  auto session = MetadataRequest("/latest/api/token");
+  session.method = http::OutboundMethod::kPutEmpty;
+  session.header_count = 1;
+  session.headers[0] = {"X-aws-ec2-metadata-token-ttl-seconds", "60"};
+  auto token = exchange(session);
+  auto request = MetadataRequest(path);
+  if (!token.empty() && token.size() < sizeof(request.headers[0].value) &&
+      std::all_of(token.begin(), token.end(), [](unsigned char c) { return c > 0x20 && c < 0x7f; })) {
+    request.header_count = 1;
+    request.headers[0] = {"X-aws-ec2-metadata-token", {}};
+    std::copy(token.begin(), token.end(), request.headers[0].value);
+  }
+  mbedtls_platform_zeroize(token.data(), token.size());
+  return request;
+}
+
+http::OutboundRequest ProviderRequest(const char* path, const http::OutboundHeader& header) {
+  auto request = MetadataRequest(path);
+  request.header_count = 1;
+  request.headers[0] = header;
+  return request;
+}
+
+struct RegionCountries {
+  std::string_view country, regions;
+};
+
+// Match whole region codes from the providers' documented region lists.
+// Unknown codes remain visible without assigning a country.
+#include "cloud_regions.inc"
+
+template <size_t Count>
+std::string CountryFor(std::string_view region, const RegionCountries (&countries)[Count]) {
+  for (const auto& [country, list] : countries) {
+    auto codes = list;
+    while (!codes.empty()) {
+      const auto end = codes.find(' ');
+      if (codes.substr(0, end) == region) return std::string(country);
+      if (end == std::string_view::npos) break;
+      codes.remove_prefix(end + 1);
+    }
+  }
+  return {};
+}
+
+bool CloudLocationCode(std::string_view value) {
+  const auto alnum = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
+  return !value.empty() && value.size() <= 64 && alnum(value.front()) && alnum(value.back()) &&
+         std::all_of(value.begin(), value.end(), [&](char c) { return alnum(c) || c == '-'; });
+}
+
+bool CloudCountryCode(std::string_view value) {
+  return value.size() == 2 && std::all_of(value.begin(), value.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+}
 }  // namespace
+
+bool CloudLocation::Valid() const {
+  return (provider.empty() || CloudLocationCode(provider)) && (region.empty() || CloudLocationCode(region)) &&
+         (zone.empty() || CloudLocationCode(zone)) && (country_code.empty() || CloudCountryCode(country_code)) &&
+         (source.empty() || source == "operator" || source == "cloud-metadata");
+}
+
+CloudLocation DiscoverCloudLocation(const std::function<std::string(const http::OutboundRequest&)>& exchange) {
+  const auto read_code = [&exchange](const http::OutboundRequest& request) {
+    auto code = Trim(exchange(request));
+    return CloudLocationCode(code) ? code : std::string{};
+  };
+  auto region = read_code(MetadataRequest("/metadata/v1/region"));
+  if (!region.empty()) return {"digitalocean", region, {}, CountryFor(region, kDigitalOceanRegions), "cloud-metadata"};
+
+  auto ec2 = Ec2Request("/latest/meta-data/placement/region", exchange);
+  std::string zone;
+  if (ec2.header_count) {
+    region = read_code(ec2);
+    if (!region.empty()) {
+      ec2.path = "/latest/meta-data/placement/availability-zone";
+      zone = read_code(ec2);
+    }
+    mbedtls_platform_zeroize(ec2.headers[0].value, sizeof(ec2.headers[0].value));
+  }
+  if (!region.empty()) {
+    // A Local or Wavelength Zone may be in a different country from its parent region.
+    const bool regional = zone.empty() || (zone.starts_with(region) && zone.size() == region.size() + 1 &&
+                                           zone.back() >= 'a' && zone.back() <= 'z');
+    return {"aws", region, zone, regional ? CountryFor(region, kAwsRegions) : "", "cloud-metadata"};
+  }
+
+  constexpr std::string_view projects = "projects/";
+  const auto google =
+      Trim(exchange(ProviderRequest("/computeMetadata/v1/instance/zone", {"Metadata-Flavor", "Google"})));
+  if (google.starts_with(projects)) {
+    const auto zones = google.find("/zones/", projects.size());
+    const auto project = std::string_view(google).substr(projects.size(), zones - projects.size());
+    if (zones != std::string::npos && !project.empty() &&
+        std::all_of(project.begin(), project.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+      zone = google.substr(zones + 7);
+      if (CloudLocationCode(zone) && zone.size() > 2 && zone[zone.size() - 2] == '-' && zone.back() >= 'a' &&
+          zone.back() <= 'z') {
+        region = zone.substr(0, zone.size() - 2);
+        if (CloudLocationCode(region))
+          return {"google-cloud", region, zone, CountryFor(region, kGoogleRegions), "cloud-metadata"};
+      }
+    }
+  }
+
+  const auto azure = [](const char* path) { return ProviderRequest(path, {"Metadata", "true"}); };
+  region = read_code(azure("/metadata/instance/compute/location?api-version=2025-04-07&format=text"));
+  if (!region.empty()) {
+    zone = read_code(azure("/metadata/instance/compute/zone?api-version=2025-04-07&format=text"));
+    return {"azure", region, zone, CountryFor(region, kAzureRegions), "cloud-metadata"};
+  }
+
+  const auto oracle = [](const char* path) { return ProviderRequest(path, {"Authorization", "Bearer Oracle"}); };
+  region = read_code(oracle("/opc/v2/instance/canonicalRegionName"));
+  if (!region.empty()) {
+    zone = read_code(oracle("/opc/v2/instance/ociAdName"));
+    return {"oracle-cloud", region, zone, CountryFor(region, kOracleRegions), "cloud-metadata"};
+  }
+  return {};
+}
+
+CloudLocation DiscoverCloudLocation() { return DiscoverCloudLocation(ExchangeMetadata); }
 
 std::string DiscoverCloudPublicAddress(const std::function<std::string(const http::OutboundRequest&)>& exchange,
                                        std::string* additional_ip) {
@@ -69,21 +192,7 @@ std::string DiscoverCloudPublicAddress(const std::function<std::string(const htt
     }
   }
 
-  // Only IMDSv2 is used. The token is sent solely to the EC2 public address
-  // endpoint on this same link-local server.
-  auto session = MetadataRequest("/latest/api/token");
-  session.method = http::OutboundMethod::kPutEmpty;
-  session.header_count = 1;
-  session.headers[0] = {"X-aws-ec2-metadata-token-ttl-seconds", "60"};
-  auto token = exchange(session);
-  auto ec2 = MetadataRequest("/latest/meta-data/public-ipv4");
-  if (!token.empty() && token.size() < sizeof(ec2.headers[0].value) &&
-      std::all_of(token.begin(), token.end(), [](unsigned char c) { return c > 0x20 && c < 0x7f; })) {
-    ec2.header_count = 1;
-    ec2.headers[0] = {"X-aws-ec2-metadata-token", {}};
-    std::copy(token.begin(), token.end(), ec2.headers[0].value);
-  }
-  mbedtls_platform_zeroize(token.data(), token.size());
+  auto ec2 = Ec2Request("/latest/meta-data/public-ipv4", exchange);
   if (ec2.header_count) {
     auto address = public_ip(ec2);
     mbedtls_platform_zeroize(ec2.headers[0].value, sizeof(ec2.headers[0].value));

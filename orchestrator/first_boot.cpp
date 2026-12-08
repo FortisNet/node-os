@@ -95,6 +95,17 @@ bool FirstBoot(const fs::path& config, const fs::path& prefix) {
   in_addr parsed{};
   Require(inet_pton(AF_INET, address.c_str(), &parsed) == 1, "this machine has no network address yet");
 
+  CloudLocation location;
+  if (overrides.contains("FORTIS_NATIVE_LOCATION_PROVIDER") || overrides.contains("FORTIS_NATIVE_LOCATION_REGION") ||
+      overrides.contains("FORTIS_NATIVE_LOCATION_ZONE") || overrides.contains("FORTIS_NATIVE_LOCATION_COUNTRY")) {
+    location = {take("FORTIS_NATIVE_LOCATION_PROVIDER", {}), take("FORTIS_NATIVE_LOCATION_REGION", {}),
+                take("FORTIS_NATIVE_LOCATION_ZONE", {}), take("FORTIS_NATIVE_LOCATION_COUNTRY", {}), "operator"};
+  } else if (prefix.empty() && HostKind() == "machine") {
+    location = DiscoverCloudLocation();
+  }
+  overrides.erase("FORTIS_NATIVE_LOCATION_SOURCE");
+  Require(location.Valid(), "invalid host location settings");
+
   // A real host already has /var, /var/lib and /etc. Under a prefix they are
   // created here, open to traversal as they are on a real host: the
   // unprivileged certificate and fetch processes must reach their folders.
@@ -145,6 +156,13 @@ bool FirstBoot(const fs::path& config, const fs::path& prefix) {
                                           {"FORTIS_NATIVE_MIN_REQUESTS", "0"}};
   if (fs::is_regular_file(share / "recovery-public.pem"))
     host["FORTIS_NATIVE_RECOVERY_KEY"] = (share / "recovery-public.pem").string();
+  if (!location.source.empty()) {
+    host["FORTIS_NATIVE_LOCATION_PROVIDER"] = location.provider;
+    host["FORTIS_NATIVE_LOCATION_REGION"] = location.region;
+    host["FORTIS_NATIVE_LOCATION_ZONE"] = location.zone;
+    host["FORTIS_NATIVE_LOCATION_COUNTRY"] = location.country_code;
+    host["FORTIS_NATIVE_LOCATION_SOURCE"] = location.source;
+  }
   // Node service switches also use the FORTIS_NATIVE_ prefix.
   for (const auto& [key, value] : overrides) {
     Require(Token(key, 100) && value.find('\n') == std::string::npos && value.size() <= 2048,

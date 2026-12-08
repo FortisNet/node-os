@@ -1,4 +1,5 @@
 #pragma once
+#include "cloud_metadata.h"
 #include "maintenance_cache.h"
 
 #include "native_control_support.h"
@@ -86,6 +87,7 @@ struct HostFacts {
   std::optional<uint64_t> memory_used_bytes;
   std::string memory_scope;
   std::string address, additional_ip, domain;  // configured HTTPS names for the host report
+  CloudLocation location;
   unsigned public_https_port = 0;
   bool public_https_ip = false, public_https_domain = false;  // eligible for landing-page links
   std::string public_https_additional_ip;

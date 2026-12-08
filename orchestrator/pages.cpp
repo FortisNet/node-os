@@ -148,14 +148,17 @@ std::string FootFacts(const HostFacts& facts) {
       "</dd><dt>Node OS</dt><dd>" + Escape(facts.orchestrator_version) + "</dd><dt>Node release</dt><dd>" +
       (facts.node_version.empty() ? std::string("None installed") : Escape(facts.node_version)) + "</dd>";
   if (facts.public_https_port) {
-    const auto endpoint = [&](std::string_view label, const std::string& host) {
+    const auto endpoint = [&](std::string_view label, const std::string& host, std::string_view country = {}) {
       const auto escaped = Escape(host);
       const auto port = facts.public_https_port == 443 ? std::string{} : ":" + std::to_string(facts.public_https_port);
       out += "<dt>" + std::string(label) + "</dt><dd class=\"endpoint\"><a href=\"https://" + escaped + port + "/\">" +
-             escaped + "</a></dd>";
+             escaped + "</a>";
+      if (!country.empty()) out += " " + Escape(country);
+      out += "</dd>";
     };
-    if (facts.public_https_ip) endpoint("Public IP", facts.address);
-    if (!facts.public_https_additional_ip.empty()) endpoint("Additional public IP", facts.public_https_additional_ip);
+    if (facts.public_https_ip) endpoint("Public IP", facts.address, facts.location.country_code);
+    if (!facts.public_https_additional_ip.empty())
+      endpoint("Additional public IP", facts.public_https_additional_ip, facts.location.country_code);
     if (facts.public_https_domain) endpoint("Domain", facts.domain);
   }
   out += "<dt>Maintenance HTTPS budget</dt><dd>";
@@ -330,6 +333,15 @@ std::string NodeUpdates(const HostFacts& facts) {
 }
 std::string JsonNumberOrNull(uint64_t value) { return value ? std::to_string(value) : "null"; }
 /** "identity":{"did":...,"machine":...}, null for each value not known. */
+std::string JsonLocation(const CloudLocation& location) {
+  if (location.provider.empty() && location.region.empty() && location.zone.empty() && location.country_code.empty())
+    return "null";
+  const auto optional = [](const std::string& value) { return value.empty() ? "null" : Quote(value); };
+  return "{\"provider\":" + optional(location.provider) + ",\"region\":" + optional(location.region) +
+         ",\"zone\":" + optional(location.zone) + ",\"countryCode\":" + optional(location.country_code) +
+         ",\"source\":" + optional(location.source) + "}";
+}
+
 std::string JsonIdentity(const HostFacts& facts) {
   return ",\"identity\":{\"did\":" + (facts.did.empty() ? std::string("null") : Quote(facts.did)) +
          ",\"machine\":" + (facts.machine_id.empty() ? std::string("null") : Quote(facts.machine_id)) + "}";
@@ -363,8 +375,8 @@ std::string RenderHealthJson(const HostFacts& facts) {
                     ",\"status\":" + std::to_string(status) + ",\"healthy\":" + (status == 200 ? "true" : "false") +
                     ",\"orchestrator\":{\"version\":" + Quote(facts.orchestrator_version) +
                     ",\"architecture\":" + Quote(facts.architecture) + ",\"runsIn\":" + Quote(facts.runs_in) +
-                    ",\"checks\":" + JsonChecks(facts.orchestrator) + "}" + JsonIdentity(facts) +
-                    ",\"node\":{\"state\":" + Quote(facts.node_state);
+                    ",\"location\":" + JsonLocation(facts.location) + ",\"checks\":" + JsonChecks(facts.orchestrator) +
+                    "}" + JsonIdentity(facts) + ",\"node\":{\"state\":" + Quote(facts.node_state);
   if (!facts.node_version.empty())
     out += ",\"version\":" + Quote(facts.node_version) + ",\"sha256\":" + Quote(facts.node_sha256);
   return out + ",\"checks\":" + JsonChecks(facts.node) + "}}\n";
@@ -407,6 +419,7 @@ std::string RenderNodeJson(const HostFacts& facts) {
          ",\"activeResponderConnectionLimit\":" + std::to_string(facts.cache_active_capacity.connections) + "}" +
          ",\"store\":" + (facts.store.empty() ? "null" : Quote(facts.store)) +
          ",\"address\":" + (facts.address.empty() ? "null" : Quote(facts.address)) +
+         ",\"location\":" + JsonLocation(facts.location) +
          ",\"additionalIp\":" + (facts.additional_ip.empty() ? "null" : Quote(facts.additional_ip)) +
          ",\"name\":" + (facts.domain.empty() ? "null" : Quote(facts.domain)) +
          "},\"machine\":{\"processors\":" + std::to_string(facts.processors) +

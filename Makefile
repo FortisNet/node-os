@@ -117,6 +117,7 @@ $(OPENSSL_BUILD)/.built: $(OPENSSL_ARCHIVE) tools/fetch-openssl.sh $(FLAGS_STAMP
 $(OPENSSL_LIBS): $(OPENSSL_BUILD)/.built
 $(BUILD)/orchestrator/cache_https.o: $(OPENSSL_BUILD)/.built
 $(BUILD)/orchestrator/cache_https.o: CPPFLAGS += $(OPENSSL_HEADERS)
+$(BUILD)/orchestrator/cloud_metadata.o: orchestrator/cloud_regions.inc
 
 .PHONY: prepare-inbound-tls
 prepare-inbound-tls: $(OPENSSL_BUILD)/.built

@@ -2,12 +2,22 @@
 
 #include <functional>
 #include <string>
+#include <string_view>
 
 namespace fortis::http {
 struct OutboundRequest;
 }
 
 namespace fortis::host::updates {
+
+struct CloudLocation {
+  std::string provider, region, zone, country_code, source;
+
+  bool Valid() const;
+};
+
+CloudLocation DiscoverCloudLocation();
+CloudLocation DiscoverCloudLocation(const std::function<std::string(const http::OutboundRequest&)>& exchange);
 
 /** The directly associated cloud IPv4 address, or empty when no supported
  * metadata service reports one. Only first boot uses this to select HTTPS. */
