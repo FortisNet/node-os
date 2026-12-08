@@ -93,6 +93,40 @@ certificate. A wrong answer therefore costs a failed request, nothing more.
 | `FORTIS_HTTPS_IP` | Give the address yourself; then nobody is asked |
 | `FORTIS_NATIVE_ADDRESS_LOOKUP` | The services to ask, separated by spaces. Default `https://checkip.amazonaws.com https://icanhazip.com`. `off` asks nobody |
 
+### Hosting country and region
+
+On a VM, Node OS reads location metadata once at first boot and persists
+it in the host configuration. The country code comes from a built-in
+mapping of documented provider regions. Unknown region codes are saved
+with an empty country. AWS Local and Wavelength Zones report the zone
+and parent region with the country omitted because their locations can
+differ. The probes use the provider's link-local metadata endpoint,
+independently of the public IP selection.
+
+| Provider | Metadata used |
+| --- | --- |
+| DigitalOcean | [Droplet region metadata](https://docs.digitalocean.com/reference/api/metadata/droplet-properties/#get-region) and [region list](https://docs.digitalocean.com/platform/regional-availability/) |
+| AWS EC2 | [Region and availability zone via IMDSv2](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-metadata.html) and [region list](https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html) |
+| Google Compute Engine | [Instance zone](https://docs.cloud.google.com/compute/docs/metadata/predefined-metadata-keys) and [regions and zones](https://docs.cloud.google.com/compute/docs/regions-zones) |
+| Microsoft Azure | [Compute location and zone](https://learn.microsoft.com/en-us/azure/virtual-machines/instance-metadata-service) and [region list](https://learn.microsoft.com/en-us/azure/reliability/regions-list) |
+| Oracle Cloud Infrastructure | [Canonical region and availability domain via IMDSv2](https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/gettingmetadata.htm) and [region list](https://docs.oracle.com/en-us/iaas/Content/General/Concepts/regions.htm) |
+
+To set a location yourself, add `FORTIS_NATIVE_LOCATION_COUNTRY` with an
+uppercase ISO 3166-1 alpha-2 code such as `GB` to first-boot settings.
+You can also set `FORTIS_NATIVE_LOCATION_PROVIDER`,
+`FORTIS_NATIVE_LOCATION_REGION`, and `FORTIS_NATIVE_LOCATION_ZONE`.
+Location settings take precedence as a group. For hosts already
+provisioned, set the same fields in `/etc/fortis/orchestrator.conf`
+with `FORTIS_NATIVE_LOCATION_SOURCE=operator`.
+
+The landing page shows the host's country code beside its HTTPS IP
+addresses. The location is reported as `host.location` in `/node.json`
+and `orchestrator.location` in `/health.json`. Both use the same object
+with `provider`, `region`, `zone`, `countryCode`, and `source`.
+The Node worker can read those reports from its read-only
+`/deployment` mount. Missing fields are `null`. An unavailable location
+does not affect host readiness.
+
 ## Local Docker and HTTPS
 
 `127.0.0.1` reaches only your own computer. The default certificate flow
