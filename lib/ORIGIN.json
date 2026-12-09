@@ -25,11 +25,11 @@
   },
   "outbound_https.cpp": {
     "from": "src/http/outbound_https.cpp",
-    "sha256": "8a463fd7690c8fb5aed4b4a1590748930e4911e1533de0c11eb8c42a1de46a6b"
+    "sha256": "c88915d2e3611af8ebf93005c50b1471c01478b37cf51f8d6e8f14a1918fee5d"
   },
   "outbound_https.h": {
     "from": "src/http/outbound_https.h",
-    "sha256": "e52773d5a3367680b42bb477908070249f394b997096825f9be5688b6265f814"
+    "sha256": "fe102e7bbe89a40150a32496398f26cf9659fa6aa48ec1178731b7eb553538f2"
   },
   "ownership.h": {
     "from": "src/base/ownership.h",

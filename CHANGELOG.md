@@ -10,6 +10,15 @@ their own history in the node repository.
 
 ## Unreleased
 
+### Changed
+
+- The orchestrator's HTTPS client reuses TLS connections (ported from the
+  node's client). Certificate requests, release downloads and the
+  maintenance-cache warmer skip the TLS handshake when they call the same
+  host again. Readiness and health checks of the node still open a new
+  connection each time, so they test the node's listener and certificate
+  as they are now.
+
 ## [0.6.0] - 2026-12-08
 
 Node OS images bundle signed FortisNet Node `0.0.5`.
