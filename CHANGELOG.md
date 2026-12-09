@@ -10,6 +10,10 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.7.0] - 2026-12-09
+
+Node OS images bundle signed FortisNet Node `0.0.8`.
+
 ### Changed
 
 - The orchestrator's HTTPS client reuses TLS connections (ported from the
