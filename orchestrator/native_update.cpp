@@ -860,6 +860,9 @@ std::optional<Reply> Fetch(const std::string& host, unsigned port, const std::st
   request.timeout_ms = timeout_ms;
   request.authorization_bearer = bearer;
   request.user_agent = "FortisNet-Orchestrator";
+  // A readiness answer must come from a connection and handshake made now,
+  // not from one pooled before an update or a certificate change.
+  request.reuse_connection = false;
   std::vector<unsigned char> body(request.max_response_bytes);
   const auto response = http::OutboundHttpsRequest(request, body.data(), body.size());
   if (response.error != http::OutboundError::kNone) return std::nullopt;
