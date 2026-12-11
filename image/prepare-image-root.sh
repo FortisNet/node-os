@@ -3,15 +3,15 @@
 # provide. The caller has already verified and installed the locked packages.
 set -eu
 
-[ "$#" -eq 2 ] || { echo "Usage: $0 APK_ROOT ARCHITECTURE" >&2; exit 2; }
+[ "$#" -eq 3 ] || { echo "Usage: $0 APK_ROOT ARCHITECTURE USE_OPENRC" >&2; exit 2; }
 root=$(CDPATH='' cd -- "$1" && pwd)
 [ "$root" != / ] && [ -f "$root/lib/apk/db/installed" ] ||
   { echo "Expected an installed APK root: $root" >&2; exit 1; }
 case "$2" in x86_64|aarch64) ;; *) echo "Unsupported architecture: $2" >&2; exit 2 ;; esac
 umask 022
 
-# These IDs match the seeded images. The base package supplies root, shadow
-# and sshd. The other service users normally come from install scripts.
+# These IDs match the seeded images. The root already has base accounts.
+# The service users below normally come from package install scripts.
 identities="$(dirname -- "$0")/files/container-accounts"
 for file in passwd group; do
   awk -F: 'seen_name[$1]++ || seen_id[$3]++ { exit 1 }' \
@@ -32,14 +32,17 @@ shadow=$root/etc/shadow
 work=$(mktemp "$root/etc/.shadow.XXXXXXXX")
 trap 'rm -f -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
-# Lock root, whose password field is empty in alpine-baselayout-data.
+# Ensure root is locked even if the base came from alpine-baselayout-data.
 awk -F: 'BEGIN { OFS=":" } $1 == "root" { $2="!*" } { print }' "$shadow" > "$work"
 awk -F: '{ password=($1=="alpine" ? "*" : "!"); print $1 ":" password "::0:::::" }' "$identities/passwd" >> "$work"
 chown 0:42 "$work"
 chmod 640 "$work"
 mv -f -- "$work" "$shadow"
 
-mkdir -p "$root/home/alpine" "$root/etc/runlevels/boot" "$root/etc/runlevels/default"
+mkdir -p "$root/home/alpine"
+if [ "$3" = yes ]; then
+  mkdir -p "$root/etc/runlevels/boot" "$root/etc/runlevels/default"
+fi
 chown 1000:1000 "$root/home/alpine"
 chmod 2755 "$root/home/alpine"
 printf '%s\n' "$2" > "$root/etc/apk/arch"

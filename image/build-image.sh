@@ -36,7 +36,11 @@
 # Set FORTIS_DIRECT_ROOTFS=1 to build experimental containers directly from
 # the signed packages. This emits both container architectures with a -direct
 # suffix and skips the VM disk. FORTIS_DIRECT_VM=1 builds the same containers
-# plus a fresh x86_64 VM disk. The default release build still uses its seed.
+# plus a fresh x86_64 VM disk. Set FORTIS_VM_INIT=1 to use Fortis process 1
+# in the direct VM, or FORTIS_VM_PROVISION=1 to add Fortis first boot.
+# FORTIS_VM_STATE_VOLUME=1 also requires a dedicated ext4 state volume.
+# FORTIS_VM_NO_APK=1 selects the state-volume VM without on-host APK.
+# The default release build still uses its cloud disk seed.
 #
 # The seeded build container runs privileged to mount the scratch filesystem.
 set -eu
@@ -83,6 +87,26 @@ case "${FORTIS_DIRECT_VM:-0}" in
   1) direct_vm=yes; direct_rootfs=yes ;;
   *) echo 'FORTIS_DIRECT_VM must be 0 or 1.' >&2; exit 2 ;;
 esac
+case "${FORTIS_VM_INIT:-0}" in
+  0) vm_init=no ;;
+  1) vm_init=yes; direct_vm=yes; direct_rootfs=yes ;;
+  *) echo 'FORTIS_VM_INIT must be 0 or 1.' >&2; exit 2 ;;
+esac
+case "${FORTIS_VM_PROVISION:-0}" in
+  0) vm_provision=no ;;
+  1) vm_provision=yes; vm_init=yes; direct_vm=yes; direct_rootfs=yes ;;
+  *) echo 'FORTIS_VM_PROVISION must be 0 or 1.' >&2; exit 2 ;;
+esac
+case "${FORTIS_VM_STATE_VOLUME:-0}" in
+  0) vm_state_volume=no ;;
+  1) vm_state_volume=yes; vm_provision=yes; vm_init=yes; direct_vm=yes; direct_rootfs=yes ;;
+  *) echo 'FORTIS_VM_STATE_VOLUME must be 0 or 1.' >&2; exit 2 ;;
+esac
+case "${FORTIS_VM_NO_APK:-0}" in
+  0) vm_no_apk=no ;;
+  1) vm_no_apk=yes; vm_state_volume=yes; vm_provision=yes; vm_init=yes; direct_vm=yes; direct_rootfs=yes ;;
+  *) echo 'FORTIS_VM_NO_APK must be 0 or 1.' >&2; exit 2 ;;
+esac
 output_dir=${FORTIS_IMAGE_DIR:-$image_dir/../dist/image}
 base_url=https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud
 base_sha512_x86_64=82908bad6166949b41be00264c1990952c0df0e746a71d6051e9f8a6dadae56cac505f54fcf61b38db9c32d32face832c7cc9879e44bb935ff804fdc5741d93a
@@ -99,6 +123,10 @@ if [ "$commit" = unknown ] || [ -n "$(git -C "$image_dir" status --porcelain -- 
   short=$short-modified
 fi
 if [ "$direct_rootfs" = yes ]; then short=$short-direct; fi
+if [ "$vm_init" = yes ]; then short=$short-init; fi
+if [ "$vm_provision" = yes ]; then short=$short-provision; fi
+if [ "$vm_state_volume" = yes ]; then short=$short-state; fi
+if [ "$vm_no_apk" = yes ]; then short=$short-no-apk; fi
 built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 digest() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d ' ' -f 1; else shasum -a 256 "$1" | cut -d ' ' -f 1; fi; }
 
@@ -116,6 +144,23 @@ disk_tools=$(docker build --platform linux/amd64 -q - < "$image_dir/kernel/Docke
 # Keep these directories owned by the caller so the EXIT trap can remove
 # their contents after the privileged container writes the boot files.
 mkdir -p "$work/boot/kernel" "$work/boot/limine"
+
+if [ "$vm_init" = yes ]; then
+  init_tools=$(docker build --platform linux/amd64 -q - < "$image_dir/kernel/Dockerfile.init")
+  docker run --rm --platform linux/amd64 --network none \
+    -v "$image_dir/kernel:/src:ro" -v "$root_dir/lib:/lib-src:ro" -v "$work/boot:/out" \
+    -e "FORTIS_PROVISION=$vm_provision" "$init_tools" sh -ec '
+      g++ -std=c++23 -Wall -Wextra -Wpedantic -Werror -Os -static-pie \
+        -fstack-protector-strong -Wl,-z,relro,-z,now -s /src/fortis-init.cpp -o /out/fortis-init
+      if readelf -l /out/fortis-init | grep -q INTERP; then exit 1; fi
+      if [ "$FORTIS_PROVISION" = yes ]; then
+        g++ -std=c++23 -Wall -Wextra -Wpedantic -Werror -Os -static-pie \
+          -fstack-protector-strong -Wl,-z,relro,-z,now -s -I/lib-src \
+          /src/fortis-provision.cpp /lib-src/bounded_json.cpp -o /out/fortis-provision
+        if readelf -l /out/fortis-provision | grep -q INTERP; then exit 1; fi
+      fi
+    '
+fi
 
 verify_kernel() {
   packaged=$work/boot/kernel
@@ -174,16 +219,53 @@ else
 fi
 
 index_sha256=$(field "${architecture}_index_sha256" "$snapshot_pin")
+lock=$image_dir/package-locks/$architecture.tsv
+container_only=no
+use_vm_init=no
+use_vm_provision=no
+use_vm_state_volume=no
+use_vm_no_apk=no
+if [ "$direct_rootfs" = yes ] && [ "$2" = no ]; then
+  container_only=yes
+  profile_lock=$work/$architecture.container.tsv
+  "$image_dir/select-package-lock.sh" "$image_dir/packages.container" "$lock" > "$profile_lock"
+  lock=$profile_lock
+elif [ "$vm_init" = yes ] && [ "$2" = yes ]; then
+  use_vm_init=yes
+  profile_lock=$work/$architecture.vm-init.tsv
+  removed=$work/$architecture.vm-init.remove
+  cat "$image_dir/packages.vm-init.remove" > "$removed"
+  if [ "$vm_provision" = yes ]; then
+    use_vm_provision=yes
+    cat "$image_dir/packages.vm-provision.remove" "$image_dir/packages.fortis-layout.remove" >> "$removed"
+  fi
+  use_vm_state_volume=$vm_state_volume
+  use_vm_no_apk=$vm_no_apk
+  if [ "$use_vm_no_apk" = yes ]; then
+    cat "$image_dir/packages.vm-no-apk.remove" >> "$removed"
+  fi
+  awk -F'\t' 'NR==FNR { omitted[$1]=1; next } !($1 in omitted)' "$removed" "$lock" > "$profile_lock"
+  lock=$profile_lock
+fi
 if [ ! -d "$work/$architecture" ]; then
+  stage_lock=$lock
+  if [ "$direct_rootfs" = yes ] && [ "$2" = yes ]; then
+    # The later container can retain packages omitted by the VM profile.
+    container_lock=$work/$architecture.container.tsv
+    "$image_dir/select-package-lock.sh" "$image_dir/packages.container" \
+      "$image_dir/package-locks/$architecture.tsv" > "$container_lock"
+    stage_lock=$work/$architecture.staging.tsv
+    LC_ALL=C sort -u "$lock" "$container_lock" > "$stage_lock"
+  fi
   (cd "$root_dir" && PYTHONDONTWRITEBYTECODE=1 python3 -m tools.stage_apk_snapshot \
-    "$snapshot_url" "$architecture" "$image_dir/package-locks/$architecture.tsv" \
-    "$index_sha256" "$work/$architecture")
+    "$snapshot_url" "$architecture" "$stage_lock" "$index_sha256" "$work/$architecture")
 fi
 
 privileged=
 if [ "$direct_rootfs" = no ]; then privileged=--privileged; fi
 docker run --rm ${privileged:+--privileged} --network none \
   -v "$work/$architecture:/snapshot:ro" \
+  -v "$lock:/image.lock:ro" \
   -v "$work/boot:/boot-artifacts" \
   -v "$output_dir:/out" \
   -v "$image_dir:/image:ro" \
@@ -191,7 +273,8 @@ docker run --rm ${privileged:+--privileged} --network none \
   -v "$public_key:/release-public.pem:ro" \
   -v "$orchestrator/$architecture:/orchestrator:ro" \
   -e "BASE_NAME=$base_name" -e "OUTPUT_NAME=$output_name" -e "ARCHITECTURE=$architecture" -e "DISK=$2" \
-  -e "DIRECT_ROOTFS=$direct_rootfs" \
+  -e "DIRECT_ROOTFS=$direct_rootfs" -e "CONTAINER_ONLY=$container_only" -e "USE_VM_INIT=$use_vm_init" -e "USE_VM_PROVISION=$use_vm_provision" \
+  -e "USE_VM_STATE_VOLUME=$use_vm_state_volume" -e "USE_VM_NO_APK=$use_vm_no_apk" \
   -e "IMAGE_COMMIT=$commit" -e "IMAGE_MODIFIED=$modified" -e "IMAGE_BUILT=$built" \
   -e "IMAGE_TAG=$container_tag" -e "SNAPSHOT_URL=$snapshot_url" -e "INDEX_SHA256=$index_sha256" \
   -e "ORCHESTRATOR_VERSION=$(field version "$orchestrator/$architecture/controller.manifest")" \
@@ -203,17 +286,17 @@ docker run --rm ${privileged:+--privileged} --network none \
   -e "KEY_SHA256=$(digest "$public_key")" \
   "$disk_tools" sh -euc '
     cd /tmp
-    lock=/image/package-locks/$ARCHITECTURE.tsv
+    lock=/image.lock
     if [ "$DIRECT_ROOTFS" = yes ]; then
-      if [ "$DISK" = no ]; then
-        # The package snapshot includes boot packages for the x86_64 VM.
-        awk -F"\t" "\$1 != \"fortis-linux\" && \$1 != \"fortis-limine\"" "$lock" > container.lock
-        lock=container.lock
-      fi
       mkdir /mnt/root
       /image/install-signed-root.sh /snapshot /image/apk-repository-public.pem \
         "$ARCHITECTURE" "$lock" /mnt/root /image/apk-vendor-keys
-      /image/prepare-image-root.sh /mnt/root "$ARCHITECTURE"
+      if [ "$CONTAINER_ONLY" = yes ] || [ "$USE_VM_PROVISION" = yes ]; then
+        /image/prepare-fortis-layout.sh /mnt/root
+      fi
+      use_openrc=no
+      if [ "$DISK" = yes ] && [ "$USE_VM_INIT" = no ]; then use_openrc=yes; fi
+      /image/prepare-image-root.sh /mnt/root "$ARCHITECTURE" "$use_openrc"
     else
       qemu-img convert -O raw "/out/$BASE_NAME" disk.raw
       geometry=$(sfdisk --dump disk.raw | awk -F"[=, ]+" "/type=0FC63DAF-8483-4772-8E79-3D69D8477DE4/ {print \$4, \$6}")
@@ -234,16 +317,31 @@ docker run --rm ${privileged:+--privileged} --network none \
         "$ARCHITECTURE" "$lock" /verified /image/apk-vendor-keys
       /image/apply-snapshot-root.sh /mnt/root /verified
     fi
-    install -m 644 /image/apk-repository-public.pem /mnt/root/etc/apk/keys/fortis-apk.pub
-    printf "ndx %s%s/Packages.adb\n" "$SNAPSHOT_URL" "$ARCHITECTURE" > /mnt/root/etc/apk/repositories
+    if [ "$USE_VM_NO_APK" = no ]; then
+      install -m 644 /image/apk-repository-public.pem /mnt/root/etc/apk/keys/fortis-apk.pub
+      printf "ndx %s%s/Packages.adb\n" "$SNAPSHOT_URL" "$ARCHITECTURE" > /mnt/root/etc/apk/repositories
+    fi
     if [ "$DISK" = yes ]; then
       # Tiny Cloud expects root device names from the former initramfs.
       # Use sysfs to identify the root device on the direct-boot disk.
       if [ "$DIRECT_ROOTFS" = no ]; then
         printf "\nSKIP_INIT_ACTIONS=expand_root\n" >> /mnt/root/etc/tiny-cloud.conf
       fi
-      install -m 755 /image/files/fortis-grow-root.openrc /mnt/root/etc/init.d/fortis-grow-root
-      ln -s /etc/init.d/fortis-grow-root /mnt/root/etc/runlevels/boot/fortis-grow-root
+      install -d -m 755 /mnt/root/usr/libexec/fortis
+      install -m 755 /image/files/grow-root.sh /mnt/root/usr/libexec/fortis/grow-root.sh
+      if [ "$USE_VM_INIT" = yes ]; then
+        install -m 755 /boot-artifacts/fortis-init /image/files/vm-start.sh /mnt/root/usr/libexec/fortis/
+        install -m 644 /image/files/vm-mdev.conf /mnt/root/etc/mdev.conf
+        if [ "$USE_VM_PROVISION" = yes ]; then
+          install -m 755 /boot-artifacts/fortis-provision /image/files/vm-provision.sh /mnt/root/usr/libexec/fortis/
+        fi
+        if [ "$USE_VM_STATE_VOLUME" = yes ]; then
+          install -m 755 /image/files/mount-state-volume.sh /mnt/root/usr/libexec/fortis/
+        fi
+      else
+        install -m 755 /image/files/fortis-grow-root.openrc /mnt/root/etc/init.d/fortis-grow-root
+        ln -s /etc/init.d/fortis-grow-root /mnt/root/etc/runlevels/boot/fortis-grow-root
+      fi
       for artifact in bzImage kernel.release kernel.provenance SHA256SUMS; do
         install -m 644 "/mnt/root/usr/lib/fortis/kernel/$artifact" /boot-artifacts/kernel/
       done
@@ -271,27 +369,46 @@ docker run --rm ${privileged:+--privileged} --network none \
     install -m 555 /node-release/fortis-node /mnt/root/usr/share/fortis/node-release/fortis-node
     install -m 444 /node-release/manifest /node-release/manifest.sig /mnt/root/usr/share/fortis/node-release/
     # Services: the firewall early, the orchestrator once the host is up.
-    install -m 755 /image/files/fortis-native.openrc /mnt/root/etc/init.d/fortis-native
     install -m 644 /image/files/nftables.nft /mnt/root/etc/nftables.nft
     install -d -m 755 /mnt/root/etc/fortis/firewall.d
     install -m 644 /image/files/firewall-enforce.nft /image/files/firewall-observe.nft /mnt/root/usr/share/fortis/
-    install -d -m 755 /mnt/root/etc/ssh/sshd_config.d
-    install -m 600 /image/files/sshd-fortis.conf /mnt/root/etc/ssh/sshd_config.d/10-fortis.conf
-    ln -sf /etc/init.d/nftables /mnt/root/etc/runlevels/boot/nftables
-    ln -sf /etc/init.d/fortis-native /mnt/root/etc/runlevels/default/fortis-native
+    if [ "$CONTAINER_ONLY" = no ]; then
+      install -d -m 755 /mnt/root/etc/ssh/sshd_config.d
+      install -m 600 /image/files/sshd-fortis.conf /mnt/root/etc/ssh/sshd_config.d/10-fortis.conf
+      test -x /mnt/root/usr/sbin/sshd
+      if [ "$USE_VM_INIT" = no ]; then
+        install -m 755 /image/files/fortis-native.openrc /mnt/root/etc/init.d/fortis-native
+        ln -sf /etc/init.d/nftables /mnt/root/etc/runlevels/boot/nftables
+        ln -sf /etc/init.d/fortis-native /mnt/root/etc/runlevels/default/fortis-native
+      fi
+    fi
     printf "image=fortis-node-os\narchitecture=%s\ncommit=%s\nmodified=%s\nbuilt=%s\nbase=%s\nimage_tag=%s\norchestrator=%s\norchestrator_sha256=%s\nkeyd_sha256=%s\nnode=%s\nnode_sha256=%s\nnode_source_commit=%s\nrelease_key_sha256=%s\n" \
       "$ARCHITECTURE" "$IMAGE_COMMIT" "$IMAGE_MODIFIED" "$IMAGE_BUILT" "${BASE_NAME%.qcow2}" "$IMAGE_TAG" \
       "$ORCHESTRATOR_VERSION" "$ORCHESTRATOR_SHA256" "$KEYD_SHA256" "$NODE_VERSION" "$NODE_SHA256" \
       "${NODE_SOURCE_COMMIT:-unknown}" "$KEY_SHA256" > /mnt/root/etc/fortis-image
     printf "apk_snapshot=%s\napk_index_sha256=%s\n" "$SNAPSHOT_URL" "$INDEX_SHA256" >> /mnt/root/etc/fortis-image
     chmod 644 /mnt/root/etc/fortis-image
-    for path in /usr/bin/crun /usr/bin/wg /usr/sbin/nft /usr/sbin/sshd /usr/libexec/fortis/native-controller \
+    for path in /usr/bin/crun /usr/bin/wg /usr/sbin/nft /usr/libexec/fortis/native-controller \
       /usr/libexec/fortis/fortis-keyd /usr/sbin/fortis \
-      /usr/share/fortis/node-release/fortis-node /etc/runlevels/default/fortis-native /etc/runlevels/boot/nftables; do
+      /usr/share/fortis/node-release/fortis-node; do
       [ -e "/mnt/root$path" ] || [ -L "/mnt/root$path" ] || { echo "Missing $path in image" >&2; exit 1; }
     done
     df -m /mnt/root | tail -n 1
     if [ "$DIRECT_ROOTFS" = yes ] && [ "$DISK" = yes ]; then
+      if [ "$USE_VM_INIT" = yes ]; then
+        printf "vm_init=fortis\n" >> /mnt/root/etc/fortis-image
+      fi
+      if [ "$USE_VM_PROVISION" = yes ]; then
+        printf "vm_provision=fortis\n" >> /mnt/root/etc/fortis-image
+      fi
+      if [ "$USE_VM_STATE_VOLUME" = yes ]; then
+        printf "vm_state_volume=fortis-state\n" >> /mnt/root/etc/fortis-image
+      fi
+      if [ "$USE_VM_NO_APK" = yes ]; then
+        [ ! -e /mnt/root/sbin/apk ] && [ ! -d /mnt/root/etc/apk/keys ] ||
+          { echo "The whole-image profile still has on-host APK tooling or keys." >&2; exit 1; }
+        printf "vm_os_updates=image-replacement\n" >> /mnt/root/etc/fortis-image
+      fi
       /image/kernel/create-disk.sh /mnt/root /boot-artifacts/kernel /boot-artifacts/limine /boot-artifacts/release.qcow2
       exit
     fi

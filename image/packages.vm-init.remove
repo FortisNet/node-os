@@ -1,0 +1,13 @@
+# VM packages superseded by the Fortis boot and supervision path.
+alpine-base
+alpine-conf
+busybox-mdev-openrc
+busybox-openrc
+chrony-openrc
+dhcpcd-openrc
+mdev-conf
+nftables-openrc
+openrc
+openrc-user
+openssh-server-common-openrc
+tiny-cloud-openrc

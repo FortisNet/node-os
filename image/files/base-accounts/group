@@ -1,0 +1,16 @@
+root:x:0:
+daemon:x:2:
+adm:x:4:
+tty:x:5:
+disk:x:6:
+wheel:x:10:root
+cdrom:x:19:
+dialout:x:20:
+sshd:x:22:
+input:x:23:
+video:x:27:
+kvm:x:34:
+shadow:x:42:
+users:x:100:
+nogroup:x:65533:
+nobody:x:65534:
