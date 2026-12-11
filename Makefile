@@ -72,7 +72,7 @@ LIB_SOURCES := lib/bounded_json.cpp lib/outbound_https.cpp lib/sandbox_socket.cp
 # What the node copies (docs/fortis-did.md, section 12), and the key service.
 KEYS_CLIENT_SOURCES := $(addprefix keys/client/,key_algorithms.cpp randomness.cpp mldsa87.cpp sqisign_v.cpp secp256k1.cpp key_client.cpp socket_io.cpp key_log.cpp)
 KEYS_SOURCES := $(addprefix keys/,key_service.cpp key_store.cpp secret_memory.cpp signing_log.cpp)
-TEST_SOURCES := tests/cloud_metadata_test.cpp tests/firewall_test.cpp tests/release_ledger_test.cpp tests/maintenance_cache_test.cpp tests/wireguard_stats_test.cpp tests/wireguard_leases_test.cpp tests/sandbox_spec_test.cpp tests/parser_fuzz.cpp tests/keys_test.cpp tests/key_client_tool.cpp
+TEST_SOURCES := tests/cloud_metadata_test.cpp tests/firewall_test.cpp tests/release_ledger_test.cpp tests/update_plan_test.cpp tests/maintenance_cache_test.cpp tests/wireguard_stats_test.cpp tests/wireguard_leases_test.cpp tests/sandbox_spec_test.cpp tests/parser_fuzz.cpp tests/keys_test.cpp tests/key_client_tool.cpp
 # How long `make fuzz` runs.
 FUZZ_SECONDS ?= 60
 SOURCES := $(ORCHESTRATOR_SOURCES) $(SANDBOX_SOURCES) $(LIB_SOURCES) $(KEYS_CLIENT_SOURCES) $(KEYS_SOURCES) $(TEST_SOURCES)
@@ -148,6 +148,8 @@ $(BUILD)/firewall_test: $(call object,tests/firewall_test.cpp orchestrator/firew
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS)/library/libmbedcrypto.a -pthread -o $@
 $(BUILD)/release_ledger_test: $(call object,tests/release_ledger_test.cpp orchestrator/release_ledger.cpp lib/bounded_json.cpp) $(MBEDTLS_LIBS)
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS)/library/libmbedcrypto.a -pthread -o $@
+$(BUILD)/update_plan_test: $(call object,tests/update_plan_test.cpp orchestrator/update_plan.cpp orchestrator/release_fetch.cpp lib/outbound_https.cpp) $(MBEDTLS_LIBS)
+	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS_LIBS) -pthread -o $@
 $(BUILD)/maintenance_cache_test: $(call object,tests/maintenance_cache_test.cpp orchestrator/maintenance_cache.cpp)
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) -pthread -o $@
 $(BUILD)/wireguard_stats_test: $(call object,tests/wireguard_stats_test.cpp orchestrator/wireguard_stats.cpp)
@@ -174,10 +176,11 @@ fuzz: $(BUILD)/parser_fuzz
 $(BUILD)/cloud_metadata_test: $(call object,tests/cloud_metadata_test.cpp orchestrator/cloud_metadata.cpp orchestrator/first_boot.cpp lib/outbound_https.cpp) $(MBEDTLS_LIBS)
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS_LIBS) -pthread -o $@
 
-unit-tests: $(BUILD)/cloud_metadata_test $(BUILD)/firewall_test $(BUILD)/release_ledger_test $(BUILD)/maintenance_cache_test $(BUILD)/wireguard_stats_test $(BUILD)/wireguard_leases_test $(BUILD)/sandbox_spec_test $(BUILD)/keys_test
+unit-tests: $(BUILD)/cloud_metadata_test $(BUILD)/firewall_test $(BUILD)/release_ledger_test $(BUILD)/update_plan_test $(BUILD)/maintenance_cache_test $(BUILD)/wireguard_stats_test $(BUILD)/wireguard_leases_test $(BUILD)/sandbox_spec_test $(BUILD)/keys_test
 	$(BUILD)/cloud_metadata_test
 	$(BUILD)/firewall_test
 	$(BUILD)/release_ledger_test
+	$(BUILD)/update_plan_test
 	$(BUILD)/maintenance_cache_test
 	$(BUILD)/wireguard_stats_test
 	$(BUILD)/wireguard_leases_test

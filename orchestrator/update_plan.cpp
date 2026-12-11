@@ -76,18 +76,24 @@ std::string InterfaceRefusal(unsigned needed) {
          std::to_string(kHostInterfaceMin) + " to " + std::to_string(kHostInterfaceMax);
 }
 
-ReleaseChoice ChooseRelease(const ReleaseIndex& index) {
+std::string CompatibilityRefusal(unsigned host_interface, const NodeOsVersionRange& versions,
+                                 std::string_view installed) {
+  if (!HostInterfaceOffered(host_interface)) return InterfaceRefusal(host_interface);
+  return NodeOsVersionRefusal(versions, installed);
+}
+
+ReleaseChoice ChooseRelease(const ReleaseIndex& index, std::string_view installed) {
   ReleaseChoice choice;
   for (auto entry = index.releases.rbegin(); entry != index.releases.rend(); ++entry) {
     if (entry->version.starts_with("commit-") && Hex(std::string_view(entry->version).substr(7), 40)) continue;
-    if (HostInterfaceOffered(entry->host_interface)) {
+    const auto refusal = CompatibilityRefusal(entry->host_interface, entry->node_os_versions, installed);
+    if (refusal.empty()) {
       choice.newest = *entry;
       break;
     }
     // A list may hold a thousand releases; the pages name the newest few.
     if (choice.skipped.size() < kSkippedShown)
-      choice.skipped.push_back(
-          {entry->version, InterfaceRefusal(entry->host_interface), entry->host_interface > kHostInterfaceMax});
+      choice.skipped.push_back({entry->version, refusal, entry->host_interface > kHostInterfaceMax});
   }
   return choice;
 }
