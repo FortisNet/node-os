@@ -29,6 +29,7 @@ directory. See [the package snapshot workflow](sources.md#signed-apk-repository)
 | `FORTIS_VM_PROVISION=1` | Fortis init, base filesystem and accounts, and Fortis first boot |
 | `FORTIS_VM_STATE_VOLUME=1` | Fortis provision VM with a required separate ext4 state volume |
 | `FORTIS_VM_NO_APK=1` | State-volume VM with the runtime APK executable, library, and keys removed |
+| `FORTIS_VM_BUSYBOX=1 FORTIS_VM_NO_APK=1` | No-APK VM with the reduced BusyBox packages from an updated signed snapshot |
 
 Pass the usual three arguments to [the image builder](../image/build-image.sh).
 
@@ -222,12 +223,18 @@ The full BusyBox package in the current signed snapshot still supplies
 shell and recovery tools. `FORTIS_BUSYBOX_PROFILE=vm` builds the smaller
 x86-64 source candidate using [the VM applet list](../image/busybox/vm-applets).
 The build checks the selected applets and records a digest of the list in
-its provenance. The APK wrapper gives that candidate a separate revision.
-Production adoption needs a newly signed package snapshot, an updated
-VM lock and a complete requalification using those exact signed inputs.
-Keep the existing BusyBox for container images and the fallback VM profiles.
+its provenance. The package lock gives the reduced candidate a separate revision. The offline
+[signing runner](../tools/sign-apk-snapshot.sh) takes the verified reduced
+artifacts as an optional third argument and adds those packages to the x86-64
+index alongside the standard revision. Stage the resulting snapshot through
+FortisNet/packages and commit its new index digests before selecting
+`FORTIS_VM_BUSYBOX=1`. Verify the full image using those exact signed inputs.
+The container and fallback VM locks continue to select the standard packages.
 
 The manual Actions build accepts the corresponding `image_profile` and
-runs the existing SBOM and six-boot jobs. Publish from a clean committed
+runs the existing SBOM and six-boot jobs. The Fortis provisioning checks run
+QEMU inside a Docker container with networking disabled. They enable
+`FORTIS_BOOT_DHCP_ROUTE=1` to verify that DHCP supplies a default IPv4
+route and a resolver address. Publish from a clean committed
 tree after hosted rebuild, cloud boot and recovery qualification and the
 normal signing and provenance gates.

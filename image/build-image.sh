@@ -40,6 +40,7 @@
 # in the direct VM, or FORTIS_VM_PROVISION=1 to add Fortis first boot.
 # FORTIS_VM_STATE_VOLUME=1 also requires a dedicated ext4 state volume.
 # FORTIS_VM_NO_APK=1 selects the state-volume VM without on-host APK.
+# FORTIS_VM_BUSYBOX=1 selects the reduced BusyBox from the signed snapshot.
 # The default release build still uses its cloud disk seed.
 #
 # The seeded build container runs privileged to mount the scratch filesystem.
@@ -107,6 +108,15 @@ case "${FORTIS_VM_NO_APK:-0}" in
   1) vm_no_apk=yes; vm_state_volume=yes; vm_provision=yes; vm_init=yes; direct_vm=yes; direct_rootfs=yes ;;
   *) echo 'FORTIS_VM_NO_APK must be 0 or 1.' >&2; exit 2 ;;
 esac
+case "${FORTIS_VM_BUSYBOX:-0}" in
+  0) vm_busybox=no ;;
+  1)
+    [ "$vm_no_apk" = yes ] ||
+      { echo 'FORTIS_VM_BUSYBOX requires FORTIS_VM_NO_APK=1.' >&2; exit 2; }
+    vm_busybox=yes
+    ;;
+  *) echo 'FORTIS_VM_BUSYBOX must be 0 or 1.' >&2; exit 2 ;;
+esac
 output_dir=${FORTIS_IMAGE_DIR:-$image_dir/../dist/image}
 base_url=https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud
 base_sha512_x86_64=82908bad6166949b41be00264c1990952c0df0e746a71d6051e9f8a6dadae56cac505f54fcf61b38db9c32d32face832c7cc9879e44bb935ff804fdc5741d93a
@@ -115,10 +125,14 @@ snapshot_pin=$image_dir/apk-snapshot.conf
 snapshot_url=$(field url "$snapshot_pin")
 
 # Named after its commit and carrying it inside, like every image (README.md).
-commit=$(git -C "$image_dir" rev-parse HEAD 2>/dev/null || echo unknown)
+commit=unknown
+checkout=$(git -C "$root_dir" rev-parse --show-toplevel 2>/dev/null || true)
+if [ "$checkout" = "$root_dir" ]; then
+  commit=$(git -C "$root_dir" rev-parse HEAD 2>/dev/null || echo unknown)
+fi
 case "$commit" in unknown) short=unknown ;; *) short=$(printf '%s' "$commit" | cut -c1-12) ;; esac
 modified=no
-if [ "$commit" = unknown ] || [ -n "$(git -C "$image_dir" status --porcelain -- "$image_dir/.." 2>/dev/null)" ]; then
+if [ "$commit" = unknown ] || [ -n "$(git -C "$root_dir" status --porcelain 2>/dev/null)" ]; then
   modified=yes
   short=$short-modified
 fi
@@ -127,6 +141,7 @@ if [ "$vm_init" = yes ]; then short=$short-init; fi
 if [ "$vm_provision" = yes ]; then short=$short-provision; fi
 if [ "$vm_state_volume" = yes ]; then short=$short-state; fi
 if [ "$vm_no_apk" = yes ]; then short=$short-no-apk; fi
+if [ "$vm_busybox" = yes ]; then short=$short-busybox-vm; fi
 built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 digest() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d ' ' -f 1; else shasum -a 256 "$1" | cut -d ' ' -f 1; fi; }
 
@@ -225,6 +240,7 @@ use_vm_init=no
 use_vm_provision=no
 use_vm_state_volume=no
 use_vm_no_apk=no
+use_vm_busybox=no
 if [ "$direct_rootfs" = yes ] && [ "$2" = no ]; then
   container_only=yes
   profile_lock=$work/$architecture.container.tsv
@@ -241,15 +257,29 @@ elif [ "$vm_init" = yes ] && [ "$2" = yes ]; then
   fi
   use_vm_state_volume=$vm_state_volume
   use_vm_no_apk=$vm_no_apk
+  use_vm_busybox=$vm_busybox
   if [ "$use_vm_no_apk" = yes ]; then
     cat "$image_dir/packages.vm-no-apk.remove" >> "$removed"
   fi
   awk -F'\t' 'NR==FNR { omitted[$1]=1; next } !($1 in omitted)' "$removed" "$lock" > "$profile_lock"
   lock=$profile_lock
 fi
-if [ ! -d "$work/$architecture" ]; then
+snapshot=$work/$architecture
+if [ "$use_vm_busybox" = yes ]; then
+  vm_lock=$work/$architecture.busybox-vm.tsv
+  awk -F '\t' '
+    NR==FNR { version[$1]=$2; next }
+    $1 in version { print $1 "\t" version[$1]; delete version[$1]; next }
+    { print }
+    END { if (length(version)) exit 1 }
+  ' "$image_dir/package-locks/busybox-vm.tsv" "$lock" > "$vm_lock"
+  lock=$vm_lock
+  # The container still uses the standard BusyBox package revision.
+  snapshot=$snapshot-vm
+fi
+if [ ! -d "$snapshot" ]; then
   stage_lock=$lock
-  if [ "$direct_rootfs" = yes ] && [ "$2" = yes ]; then
+  if [ "$direct_rootfs" = yes ] && [ "$2" = yes ] && [ "$use_vm_busybox" = no ]; then
     # The later container can retain packages omitted by the VM profile.
     container_lock=$work/$architecture.container.tsv
     "$image_dir/select-package-lock.sh" "$image_dir/packages.container" \
@@ -258,13 +288,13 @@ if [ ! -d "$work/$architecture" ]; then
     LC_ALL=C sort -u "$lock" "$container_lock" > "$stage_lock"
   fi
   (cd "$root_dir" && PYTHONDONTWRITEBYTECODE=1 python3 -m tools.stage_apk_snapshot \
-    "$snapshot_url" "$architecture" "$stage_lock" "$index_sha256" "$work/$architecture")
+    "$snapshot_url" "$architecture" "$stage_lock" "$index_sha256" "$snapshot")
 fi
 
 privileged=
 if [ "$direct_rootfs" = no ]; then privileged=--privileged; fi
 docker run --rm ${privileged:+--privileged} --network none \
-  -v "$work/$architecture:/snapshot:ro" \
+  -v "$snapshot:/snapshot:ro" \
   -v "$lock:/image.lock:ro" \
   -v "$work/boot:/boot-artifacts" \
   -v "$output_dir:/out" \
@@ -274,7 +304,7 @@ docker run --rm ${privileged:+--privileged} --network none \
   -v "$orchestrator/$architecture:/orchestrator:ro" \
   -e "BASE_NAME=$base_name" -e "OUTPUT_NAME=$output_name" -e "ARCHITECTURE=$architecture" -e "DISK=$2" \
   -e "DIRECT_ROOTFS=$direct_rootfs" -e "CONTAINER_ONLY=$container_only" -e "USE_VM_INIT=$use_vm_init" -e "USE_VM_PROVISION=$use_vm_provision" \
-  -e "USE_VM_STATE_VOLUME=$use_vm_state_volume" -e "USE_VM_NO_APK=$use_vm_no_apk" \
+  -e "USE_VM_STATE_VOLUME=$use_vm_state_volume" -e "USE_VM_NO_APK=$use_vm_no_apk" -e "USE_VM_BUSYBOX=$use_vm_busybox" \
   -e "IMAGE_COMMIT=$commit" -e "IMAGE_MODIFIED=$modified" -e "IMAGE_BUILT=$built" \
   -e "IMAGE_TAG=$container_tag" -e "SNAPSHOT_URL=$snapshot_url" -e "INDEX_SHA256=$index_sha256" \
   -e "ORCHESTRATOR_VERSION=$(field version "$orchestrator/$architecture/controller.manifest")" \
@@ -320,6 +350,9 @@ docker run --rm ${privileged:+--privileged} --network none \
     if [ "$USE_VM_NO_APK" = no ]; then
       install -m 644 /image/apk-repository-public.pem /mnt/root/etc/apk/keys/fortis-apk.pub
       printf "ndx %s%s/Packages.adb\n" "$SNAPSHOT_URL" "$ARCHITECTURE" > /mnt/root/etc/apk/repositories
+    fi
+    if [ "$USE_VM_BUSYBOX" = yes ]; then
+      grep -Fxq profile=vm /mnt/root/usr/share/fortis/busybox.provenance
     fi
     if [ "$DISK" = yes ]; then
       # Tiny Cloud expects root device names from the former initramfs.
@@ -408,6 +441,9 @@ docker run --rm ${privileged:+--privileged} --network none \
         [ ! -e /mnt/root/sbin/apk ] && [ ! -d /mnt/root/etc/apk/keys ] ||
           { echo "The whole-image profile still has on-host APK tooling or keys." >&2; exit 1; }
         printf "vm_os_updates=image-replacement\n" >> /mnt/root/etc/fortis-image
+      fi
+      if [ "$USE_VM_BUSYBOX" = yes ]; then
+        printf "vm_busybox=reduced\n" >> /mnt/root/etc/fortis-image
       fi
       /image/kernel/create-disk.sh /mnt/root /boot-artifacts/kernel /boot-artifacts/limine /boot-artifacts/release.qcow2
       exit

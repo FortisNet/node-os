@@ -13,6 +13,13 @@ kernel=$2 firmware=$3 bus=$4 report=$5
 port=${FORTIS_BOOT_SSH_PORT:-22220}
 limit=${FORTIS_BOOT_TIMEOUT:-240}
 check_reboot=${FORTIS_BOOT_REBOOT:-0}
+check_dhcp_route=${FORTIS_BOOT_DHCP_ROUTE:-0}
+restrict_network=on
+case "$check_dhcp_route" in
+  0) ;;
+  1) restrict_network=off ;; # Use an isolated QEMU runner, such as Docker --network none.
+  *) echo "FORTIS_BOOT_DHCP_ROUTE must be 0 or 1." >&2; exit 2 ;;
+esac
 state_disk=${FORTIS_BOOT_STATE_DISK:-}
 state_proof=${FORTIS_BOOT_STATE_PROOF:-}
 case "$port:$limit" in *[!0-9:]*) echo "Expected numeric port and timeout" >&2; exit 2 ;; esac
@@ -66,7 +73,7 @@ qemu-img resize -q "$tmp/boot.qcow2" +1G
 set -- -machine q35 -accel "${FORTIS_QEMU_ACCEL:-tcg}" -cpu "${FORTIS_QEMU_CPU:-max}" \
   -smp "${FORTIS_QEMU_SMP:-2}" -m 2048 -display none -monitor none \
   -serial "file:$report/serial.log" \
-  -netdev "user,id=net,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-pci,netdev=net \
+  -netdev "user,id=net,restrict=$restrict_network,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-pci,netdev=net \
   -drive "if=none,id=root,format=qcow2,file=$tmp/boot.qcow2"
 if [ "$check_reboot" -eq 0 ]; then set -- "$@" -no-reboot; fi
 case "$firmware" in
@@ -104,7 +111,7 @@ guest_ssh() {
     -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$tmp/known_hosts" alpine@127.0.0.1 "$@"
 }
 guest_probe() {
-  guest_ssh 'doas sh -se' <<'GUEST'
+  guest_ssh "doas sh -se -- $check_dhcp_route" <<'GUEST'
 printf 'kernel=%s\n' "$(uname -r)"
 printf 'boot_id=%s\n' "$(cat /proc/sys/kernel/random/boot_id)"
 # A kernel-mounted root may appear as /dev/root in /proc/mounts. Resolve
@@ -138,6 +145,11 @@ fi
 if grep -qx 'vm_provision=fortis' /etc/fortis-image; then
   [ ! -e /usr/sbin/tiny-cloud ]
   [ "$(hostname)" = fortis-qemu ]
+  if [ "$1" -eq 1 ]; then
+    ip -4 route show default | grep -q '^default via '
+    grep -Eq '^nameserver[[:space:]]+[0-9.]+' /etc/resolv.conf
+    printf 'dhcp_route_dns=present\n'
+  fi
   grep -qx 'ID=fortis-node-os' /etc/os-release
   [ "$(stat -c '%u:%g:%a' /etc/shadow)" = 0:42:640 ]
   [ "$(stat -c '%u:%g:%a' /tmp)" = 0:0:1777 ]
@@ -152,6 +164,11 @@ if grep -qx 'vm_os_updates=image-replacement' /etc/fortis-image; then
   ! command -v apk >/dev/null 2>&1
   [ ! -d /etc/apk/keys ]
   printf 'apk=absent\n'
+fi
+if grep -qx 'vm_busybox=reduced' /etc/fortis-image; then
+  grep -qx 'profile=vm' /usr/share/fortis/busybox.provenance
+  [ "$(busybox --list | wc -l)" -le 120 ]
+  printf 'vm_busybox=reduced\n'
 fi
 printf 'image_%s\n' "$(grep '^commit=' /etc/fortis-image)"
 sed -n '/^kernel_/p' /etc/fortis-image
