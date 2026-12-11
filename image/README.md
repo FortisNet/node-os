@@ -451,6 +451,24 @@ node's isolation under `crun`. It prints no secrets.
 ssh alpine@DROPLET_ADDRESS cat /var/log/fortis-bootcheck.txt
 ```
 
+## Try the direct image build
+
+Set `FORTIS_DIRECT_ROOTFS=1` when invoking `image/build-image.sh` with its
+usual Node release, public key and orchestrator release arguments. The build
+installs the signed APK snapshot into a fresh root and emits AMD64 and ARM64
+container archives with `-direct` in their names and tags. It needs no Alpine
+cloud disk.
+
+Set `FORTIS_DIRECT_VM=1` to also produce an x86_64 QCOW2 with a fresh GPT,
+the packaged Limine BIOS and UEFI boot files, and the same OpenRC and Tiny Cloud
+services. This VM enables serial ttyS0 and VGA tty1 login prompts in its inittab.
+The default release invocation continues to use the Alpine cloud disk.
+
+On a host of the matching architecture, pass the emitted image tag to
+`image/test-container.sh` to exercise first boot and the bundled Node. The
+[direct image build handoff](../docs/direct-image-build.md) describes the
+implementation and the verification sequence.
+
 ## How packages are removed without running the image
 
 The package manager cannot be run on an image that is never mounted or
