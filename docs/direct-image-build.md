@@ -317,8 +317,16 @@ reboot then chose `eth0` automatically, reapplied provider metadata,
 restored SSH and the firewall, and served Node 0.0.10 over public HTTPS.
 The new boot ID differed while the DID, machine ID, and operator key
 stayed the same. This live check used the repaired installed disk.
-A fresh DigitalOcean boot of the rebuilt corrected QCOW2 remains a
-release qualification step.
+The corrected QCOW2 then booted from a fresh disk on that same Droplet
+as `test4-node-os-x86_64-da94414ca2cb-direct-init-provision`. It selected
+`eth0` automatically, installed the operator key from DigitalOcean
+metadata, grew ext4 to 9.2 GiB, and started the firewall and Node 0.0.10.
+The new ED25519 host key was checked against the DigitalOcean console
+before connecting through SSH. A normal reboot preserved that host key,
+the operator key, and the new node identity. Public HTTPS returned 200
+before and after the reboot. No rescue-shell changes or uplink override
+were used for this fresh image. Evidence is in
+`dist/digitalocean-fortis-qualification/fresh-test4/summary.json`.
 
 The provider's initial power-off waited for its forced-shutdown fallback.
 A read-only check of the unmounted EFI partition found the FAT dirty flag.
