@@ -10,6 +10,19 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.8.0] - 2026-12-11
+
+Node OS images bundle signed FortisNet Node `0.0.9`.
+
+### Added
+
+- The Node updater reads minimum and optional maximum Node OS versions
+  from the signed release and channel metadata. It skips incompatible
+  candidates before downloading or starting their executables. If no
+  compatible update is available, the running Node continues serving.
+- Administrators can set the Node HTTPS keep-alive idle timeout through
+  Node OS.
+
 ## [0.7.0] - 2026-12-09
 
 Node OS images bundle signed FortisNet Node `0.0.8`.
