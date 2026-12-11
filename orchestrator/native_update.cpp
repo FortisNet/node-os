@@ -247,9 +247,11 @@ bool OperatorEnvName(std::string_view name) {
   if (!std::all_of(name.begin(), name.end(),
                    [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }))
     return false;
-  // How many connections the node accepts is the operator's to size against
-  // the host's memory. The node checks the range itself.
-  if (name == "FORTIS_HTTPS_MAX_CONNECTIONS" || name == "FORTIS_HTTPS_MAX_CONNECTIONS_PER_ADDRESS") return true;
+  // The operator can size HTTPS connection limits against the host's memory.
+  // The node checks the ranges.
+  if (name == "FORTIS_HTTPS_MAX_CONNECTIONS" || name == "FORTIS_HTTPS_MAX_CONNECTIONS_PER_ADDRESS" ||
+      name == "FORTIS_HTTPS_KEEP_ALIVE_IDLE_SECONDS")
+    return true;
   // The keeper supplies listener, identity and storage settings. Service
   // switches have their own command and its readiness check.
   for (const auto prefix : {"FORTIS_NATIVE_", "FORTIS_HTTPS_", "FORTIS_ACME_", "FORTIS_KEYS_", "FORTIS_SANDBOX_",
