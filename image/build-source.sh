@@ -42,6 +42,7 @@ docker run --rm --init --network none --platform "linux/$arch" "$@" \
   -v "$source_archive:/inputs/source.tar:ro" \
   -v "$here/$component:/recipe:ro" -v "$stage:/output" \
   -e "TOOLCHAIN_ID=$toolchain" -e "BUILD_JOBS=${FORTIS_SOURCE_JOBS:-8}" \
+  -e "FORTIS_BUSYBOX_PROFILE=${FORTIS_BUSYBOX_PROFILE:-default}" \
   "$toolchain" /recipe/compile.sh
 
 mv -- "$stage" "$output"

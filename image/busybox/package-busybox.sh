@@ -58,6 +58,17 @@ upstream=$(sed -n 's/^pkgver=//p' "$src/APKBUILD")
 printf '%s\n' "$upstream" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
   fail "Invalid BusyBox version in the pinned package recipe."
 version=${upstream}_p1-r0
+case "$(sed -n 's/^profile=//p' "$artifacts/busybox.provenance")" in
+  '') ;;
+  vm)
+    manifest=$(dirname -- "$0")/vm-applets
+    manifest_sha256=$(sha256sum "$manifest" | cut -d ' ' -f 1)
+    grep -Fxq "applet_manifest_sha256=$manifest_sha256" "$artifacts/busybox.provenance" ||
+      fail "The BusyBox VM applet manifest differs from the build input."
+    version=${upstream}_p1-r1
+    ;;
+  *) fail 'Unsupported BusyBox profile in build provenance.' ;;
+esac
 libc=so:libc.musl-$arch.so.1
 
 package() {
