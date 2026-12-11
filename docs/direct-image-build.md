@@ -294,3 +294,37 @@ state volume and absence of host APK. The reports are under
 `busybox-final-signed-qa/matrix/`. Before default cutover, repeat the
 cloud test with the exact release candidate and run the production image
 signing and provenance workflow.
+
+
+## DigitalOcean Fortis first-boot and recovery trial
+
+On 11 December 2026 the London qualification Droplet was rebuilt with the
+`5bf2d3a` Fortis provisioning image. Its BIOS boot reached Fortis init
+and grew ext4 to 9.2 GiB. SSH and Node stayed unavailable because the
+original uplink selection rejected the standard two-interface layout.
+The DigitalOcean Recovery Console booted the provider ISO and gave a
+rescue shell. The shell found `eth0` and `eth1` and mounted the installed
+ext4 root with `ro,noload`. The installed image had completed root growth
+and had yet to write the first-boot marker.
+
+The supported `/etc/fortis/uplink` override on the recovered root let
+the Droplet finish bootstrap. The public host-key fingerprint shown on
+the provider console matched the SSH connection. Once the Node was
+healthy, the two scripts from `da94414` were installed in place and
+checked by SHA-256. The override and first-boot marker were preserved in
+a backup directory and moved out of the active boot paths. A normal
+reboot then chose `eth0` automatically, reapplied provider metadata,
+restored SSH and the firewall, and served Node 0.0.10 over public HTTPS.
+The new boot ID differed while the DID, machine ID, and operator key
+stayed the same. This live check used the repaired installed disk.
+A fresh DigitalOcean boot of the rebuilt corrected QCOW2 remains a
+release qualification step.
+
+The provider's initial power-off waited for its forced-shutdown fallback.
+A read-only check of the unmounted EFI partition found the FAT dirty flag.
+The check left the filesystem unchanged. Both EFI boot files were still
+present after remount and the public health endpoint remained healthy.
+
+Local evidence is under `dist/digitalocean-fortis-qualification/`,
+including `automatic-reboot-summary.json`, the guest and HTTPS health
+reports, the two deployed script digests, and `efi-read-only-check.txt`.
