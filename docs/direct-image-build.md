@@ -361,11 +361,32 @@ The candidate for the existing single-disk VM deployment is
 `fortis-state` on first boot and after replacement. Use the state-volume
 replacement and rollback checks for that profile.
 
-Before changing the default, qualify the corrected single-disk image on
-DigitalOcean, including a provider-initiated shutdown, console access,
-SSH, persistent identity and public HTTPS on the subsequent boot. Use
-the exact release inputs for the clean-runner comparison. When publishing
-is authorized, pin the immutable signed snapshot, check its indexes from
-the package endpoint, and complete the image SBOM, signing and build
-provenance jobs. APK repository signing and image signing are separate
-steps.
+### Qualification of the signed snapshot and test5 image
+
+Both container architectures passed smoke tests. The reduced BusyBox VM
+and the single-disk Fortis provisioning VM each passed all six
+BIOS/UEFI and VirtIO block/VirtIO SCSI/NVMe combinations, including a
+reboot and ACPI power off. The reduced VM also preserved identity and
+state across image replacement and rollback. Separate clean AMD64
+rebuilds of both profiles matched the container roots and runtime
+configuration, VM root and EFI contents, package inventories and GPT
+geometry.
+The comparison accounted for generated IDs, timestamps and the port
+of the temporary HTTPS mirror.
+
+DigitalOcean rebuilt the London qualification Droplet with
+`test5-node-os-x86_64-9eca3093ff44-direct-init-provision`, using the
+existing published snapshot. The recovery console displayed the fresh
+ED25519 fingerprint. Fortis provisioned SSH, selected `eth0`, installed
+the default route and DNS resolver, grew the root to 9.2 GiB and started
+the firewall. DigitalOcean showed the Droplet powered off within 12
+seconds of the control panel action. The next boot had a new boot ID
+with the same host key, operator key and Node identity. Public HTTPS
+returned 200 before and after, and the kernel reported no filesystem
+recovery warnings. The qualification record is in
+`dist/digitalocean-fortis-qualification/fresh-test5/summary.json`.
+
+When publishing is authorized, pin the immutable signed snapshot,
+check its indexes from the package endpoint, and complete the image
+SBOM, signing and build provenance jobs. APK repository signing and
+image signing are separate steps.
