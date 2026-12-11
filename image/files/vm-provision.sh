@@ -1,11 +1,19 @@
 #!/bin/sh
-# Configure the single uplink, then apply trusted provider data once.
+# Configure the uplink, then apply trusted provider data once.
 set -eu
 umask 077
+
+provider=nocloud
+if [ "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || true)" = DigitalOcean ]; then
+  provider=digitalocean
+fi
 
 interface=
 if [ -f /etc/fortis/uplink ]; then
   read -r interface </etc/fortis/uplink
+elif [ "$provider" = digitalocean ] && [ -e /sys/class/net/eth0/device ]; then
+  # DigitalOcean exposes its primary interface as eth0 and can add a VPC NIC.
+  interface=eth0
 else
   for nic in /sys/class/net/*; do
     [ -e "$nic/device" ] || continue
@@ -33,8 +41,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-if [ "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || true)" = DigitalOcean ]; then
-  provider=digitalocean
+if [ "$provider" = digitalocean ]; then
   # Literal link-local IPv4, no proxy, redirects or provider-supplied URL.
   # Keep nc's input open during the request. Closing it early makes the
   # metadata service treat the connection as cancelled.
@@ -46,7 +53,6 @@ if [ "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || true)" = DigitalOcean ];
     head -c 73729 > "$work/metadata"
   /usr/libexec/fortis/fortis-provision "$provider" "$work/metadata" - "$work"
 else
-  provider=nocloud
   seed=$(findfs LABEL=cidata 2>/dev/null || findfs LABEL=CIDATA 2>/dev/null) ||
     { echo 'No Fortis NoCloud configuration drive was found.' >&2; exit 1; }
   mkdir "$work/seed"

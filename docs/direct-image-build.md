@@ -167,9 +167,14 @@ chrony and Node start after successful one-shot configuration. Review the
 console plus `/var/log/fortis-orchestrator.log`, `fortis-clock.log` and
 `fortis-sshd.log` in the guest.
 
-Fortis first boot runs `dhcpcd` on the single hardware uplink. A build with
-multiple uplinks must supply the desired interface in `/etc/fortis/uplink`.
-The DigitalOcean provider uses the link-local metadata endpoint. The
+Fortis first boot runs `dhcpcd` on the primary hardware uplink. On
+DigitalOcean the default is `eth0`, since a standard Droplet can also
+have a VPC interface on `eth1`. An explicit `/etc/fortis/uplink`
+takes priority. Other guests with multiple uplinks require that setting.
+DigitalOcean provisioning uses the link-local metadata endpoint.
+If provisioning fails, inspect `/var/log/fortis-provision.log` or the
+provider console. The console also shows the ED25519 host key fingerprint
+after key generation, which can be checked before the first SSH connection. The
 NoCloud provider expects a read-only disk with the filesystem label
 `CIDATA`, a JSON `meta-data` file and an optional `user-data` file.
 Use the following shape, replacing the key placeholder with an OpenSSH

@@ -34,7 +34,19 @@ fi
 
 config=/etc/fortis/orchestrator.conf
 if [ -x /usr/libexec/fortis/vm-provision.sh ]; then
-  /usr/libexec/fortis/vm-provision.sh
+  if /usr/libexec/fortis/vm-provision.sh > /var/log/fortis-provision.log 2>&1; then
+    :
+  else
+    result=$?
+    # Kernel logging reaches the provider VGA console as well as serial.
+    if [ -w /dev/kmsg ]; then
+      printf '<3>Fortis first boot failed (exit %s):\n' "$result" > /dev/kmsg
+      while IFS= read -r line; do
+        printf '<3>fortis-provision: %s\n' "$line" > /dev/kmsg
+      done < /var/log/fortis-provision.log
+    fi
+    exit "$result"
+  fi
 else
   tiny-cloud boot
   ifup -a
@@ -47,4 +59,9 @@ else
   fi
 fi
 ssh-keygen -A
+if [ -r /etc/ssh/ssh_host_ed25519_key.pub ] && [ -w /dev/kmsg ]; then
+  if fingerprint=$(ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub); then
+    printf '<5>Fortis SSH host key: %s\n' "$fingerprint" > /dev/kmsg
+  fi
+fi
 /usr/libexec/fortis/native-controller "$config" first-boot >>/var/log/fortis-orchestrator.log 2>&1
