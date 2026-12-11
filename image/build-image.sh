@@ -33,7 +33,12 @@
 # Limine from the signed packages; FORTIS_KERNEL_ARTIFACTS optionally supplies
 # an independent kernel build for comparison.
 #
-# The build container runs privileged to mount the scratch disk filesystem.
+# Set FORTIS_DIRECT_ROOTFS=1 to build experimental containers directly from
+# the signed packages. This emits both container architectures with a -direct
+# suffix and skips the VM disk. FORTIS_DIRECT_VM=1 builds the same containers
+# plus a fresh x86_64 VM disk. The default release build still uses its seed.
+#
+# The seeded build container runs privileged to mount the scratch filesystem.
 set -eu
 
 image_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -68,6 +73,16 @@ done
 [ "$(field version "$node_release/x86_64/manifest")" = "$(field version "$node_release/aarch64/manifest")" ] ||
   { echo 'The two node releases are different versions.' >&2; exit 1; }
 
+case "${FORTIS_DIRECT_ROOTFS:-0}" in
+  0) direct_rootfs=no ;;
+  1) direct_rootfs=yes ;;
+  *) echo 'FORTIS_DIRECT_ROOTFS must be 0 or 1.' >&2; exit 2 ;;
+esac
+case "${FORTIS_DIRECT_VM:-0}" in
+  0) direct_vm=no ;;
+  1) direct_vm=yes; direct_rootfs=yes ;;
+  *) echo 'FORTIS_DIRECT_VM must be 0 or 1.' >&2; exit 2 ;;
+esac
 output_dir=${FORTIS_IMAGE_DIR:-$image_dir/../dist/image}
 base_url=https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud
 base_sha512_x86_64=82908bad6166949b41be00264c1990952c0df0e746a71d6051e9f8a6dadae56cac505f54fcf61b38db9c32d32face832c7cc9879e44bb935ff804fdc5741d93a
@@ -83,6 +98,7 @@ if [ "$commit" = unknown ] || [ -n "$(git -C "$image_dir" status --porcelain -- 
   modified=yes
   short=$short-modified
 fi
+if [ "$direct_rootfs" = yes ]; then short=$short-direct; fi
 built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 digest() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d ' ' -f 1; else shasum -a 256 "$1" | cut -d ' ' -f 1; fi; }
 
@@ -140,24 +156,33 @@ esac
 output_name=fortis-node-os-$architecture-$short.qcow2
 container_name=fortis-node-os-$architecture-$short.docker.tar.gz
 container_tag=fortis-node-os:$short-$architecture
-base=$output_dir/$base_name
-if [ ! -s "$base" ]; then
-  curl --fail --location --retry 3 --output "$base.download" "$base_url/$base_name"
-  mv "$base.download" "$base"
-fi
-if command -v sha512sum >/dev/null 2>&1; then
-  actual_sha512=$(sha512sum "$base" | cut -d ' ' -f 1)
+if [ "$direct_rootfs" = yes ]; then
+  base_name=signed-apk-root
+  if [ "$2" = no ]; then output_name=${container_name%.docker.tar.gz}.container; fi
 else
-  actual_sha512=$(shasum -a 512 "$base" | cut -d ' ' -f 1)
+  base=$output_dir/$base_name
+  if [ ! -s "$base" ]; then
+    curl --fail --location --retry 3 --output "$base.download" "$base_url/$base_name"
+    mv "$base.download" "$base"
+  fi
+  if command -v sha512sum >/dev/null 2>&1; then
+    actual_sha512=$(sha512sum "$base" | cut -d ' ' -f 1)
+  else
+    actual_sha512=$(shasum -a 512 "$base" | cut -d ' ' -f 1)
+  fi
+  [ "$actual_sha512" = "$expected_sha512" ] || { echo "Pinned Alpine $architecture tiny image SHA-512 mismatch." >&2; exit 1; }
 fi
-[ "$actual_sha512" = "$expected_sha512" ] || { echo "Pinned Alpine $architecture tiny image SHA-512 mismatch." >&2; exit 1; }
 
 index_sha256=$(field "${architecture}_index_sha256" "$snapshot_pin")
-(cd "$root_dir" && PYTHONDONTWRITEBYTECODE=1 python3 -m tools.stage_apk_snapshot \
-  "$snapshot_url" "$architecture" "$image_dir/package-locks/$architecture.tsv" \
-  "$index_sha256" "$work/$architecture")
+if [ ! -d "$work/$architecture" ]; then
+  (cd "$root_dir" && PYTHONDONTWRITEBYTECODE=1 python3 -m tools.stage_apk_snapshot \
+    "$snapshot_url" "$architecture" "$image_dir/package-locks/$architecture.tsv" \
+    "$index_sha256" "$work/$architecture")
+fi
 
-docker run --rm --privileged --network none \
+privileged=
+if [ "$direct_rootfs" = no ]; then privileged=--privileged; fi
+docker run --rm ${privileged:+--privileged} --network none \
   -v "$work/$architecture:/snapshot:ro" \
   -v "$work/boot:/boot-artifacts" \
   -v "$output_dir:/out" \
@@ -166,6 +191,7 @@ docker run --rm --privileged --network none \
   -v "$public_key:/release-public.pem:ro" \
   -v "$orchestrator/$architecture:/orchestrator:ro" \
   -e "BASE_NAME=$base_name" -e "OUTPUT_NAME=$output_name" -e "ARCHITECTURE=$architecture" -e "DISK=$2" \
+  -e "DIRECT_ROOTFS=$direct_rootfs" \
   -e "IMAGE_COMMIT=$commit" -e "IMAGE_MODIFIED=$modified" -e "IMAGE_BUILT=$built" \
   -e "IMAGE_TAG=$container_tag" -e "SNAPSHOT_URL=$snapshot_url" -e "INDEX_SHA256=$index_sha256" \
   -e "ORCHESTRATOR_VERSION=$(field version "$orchestrator/$architecture/controller.manifest")" \
@@ -177,39 +203,53 @@ docker run --rm --privileged --network none \
   -e "KEY_SHA256=$(digest "$public_key")" \
   "$disk_tools" sh -euc '
     cd /tmp
-    qemu-img convert -O raw "/out/$BASE_NAME" disk.raw
-    geometry=$(sfdisk --dump disk.raw | awk -F"[=, ]+" "/type=0FC63DAF-8483-4772-8E79-3D69D8477DE4/ {print \$4, \$6}")
-    start=${geometry% *}
-    sectors=${geometry#* }
-    case "$start$sectors" in ""|*[!0-9]*) echo "Root partition not found" >&2; exit 1;; esac
-    dd if=disk.raw of=root.img bs=512 skip="$start" count="$sectors" status=none
-    [ "$(dumpe2fs -h root.img 2>/dev/null | sed -n "s/^Filesystem volume name: *//p")" = / ] ||
-      { echo "Unexpected root filesystem label" >&2; exit 1; }
-    mkdir /mnt/root
-    mount -o loop root.img /mnt/root
-    trap "umount /mnt/root 2>/dev/null || true" EXIT
-
-    [ "$(cat /mnt/root/etc/apk/arch)" = "$ARCHITECTURE" ] ||
-      { echo "Base image is not $ARCHITECTURE" >&2; exit 1; }
     lock=/image/package-locks/$ARCHITECTURE.tsv
-    mkdir /verified
-    /image/install-signed-root.sh /snapshot /image/apk-repository-public.pem \
-      "$ARCHITECTURE" "$lock" /verified /image/apk-vendor-keys
-    /image/apply-snapshot-root.sh /mnt/root /verified
+    if [ "$DIRECT_ROOTFS" = yes ]; then
+      if [ "$DISK" = no ]; then
+        # The package snapshot includes boot packages for the x86_64 VM.
+        awk -F"\t" "\$1 != \"fortis-linux\" && \$1 != \"fortis-limine\"" "$lock" > container.lock
+        lock=container.lock
+      fi
+      mkdir /mnt/root
+      /image/install-signed-root.sh /snapshot /image/apk-repository-public.pem \
+        "$ARCHITECTURE" "$lock" /mnt/root /image/apk-vendor-keys
+      /image/prepare-image-root.sh /mnt/root "$ARCHITECTURE"
+    else
+      qemu-img convert -O raw "/out/$BASE_NAME" disk.raw
+      geometry=$(sfdisk --dump disk.raw | awk -F"[=, ]+" "/type=0FC63DAF-8483-4772-8E79-3D69D8477DE4/ {print \$4, \$6}")
+      start=${geometry% *}
+      sectors=${geometry#* }
+      case "$start$sectors" in ""|*[!0-9]*) echo "Root partition not found" >&2; exit 1;; esac
+      dd if=disk.raw of=root.img bs=512 skip="$start" count="$sectors" status=none
+      [ "$(dumpe2fs -h root.img 2>/dev/null | sed -n "s/^Filesystem volume name: *//p")" = / ] ||
+        { echo "Unexpected root filesystem label" >&2; exit 1; }
+      mkdir /mnt/root
+      mount -o loop root.img /mnt/root
+      trap "umount /mnt/root 2>/dev/null || true" EXIT
+
+      [ "$(cat /mnt/root/etc/apk/arch)" = "$ARCHITECTURE" ] ||
+        { echo "Base image is not $ARCHITECTURE" >&2; exit 1; }
+      mkdir /verified
+      /image/install-signed-root.sh /snapshot /image/apk-repository-public.pem \
+        "$ARCHITECTURE" "$lock" /verified /image/apk-vendor-keys
+      /image/apply-snapshot-root.sh /mnt/root /verified
+    fi
     install -m 644 /image/apk-repository-public.pem /mnt/root/etc/apk/keys/fortis-apk.pub
     printf "ndx %s%s/Packages.adb\n" "$SNAPSHOT_URL" "$ARCHITECTURE" > /mnt/root/etc/apk/repositories
     if [ "$DISK" = yes ]; then
       # Tiny Cloud expects root device names from the former initramfs.
       # Use sysfs to identify the root device on the direct-boot disk.
-      printf "\nSKIP_INIT_ACTIONS=expand_root\n" >> /mnt/root/etc/tiny-cloud.conf
+      if [ "$DIRECT_ROOTFS" = no ]; then
+        printf "\nSKIP_INIT_ACTIONS=expand_root\n" >> /mnt/root/etc/tiny-cloud.conf
+      fi
       install -m 755 /image/files/fortis-grow-root.openrc /mnt/root/etc/init.d/fortis-grow-root
       ln -s /etc/init.d/fortis-grow-root /mnt/root/etc/runlevels/boot/fortis-grow-root
       for artifact in bzImage kernel.release kernel.provenance SHA256SUMS; do
-        install -m 644 "/verified/usr/lib/fortis/kernel/$artifact" /boot-artifacts/kernel/
+        install -m 644 "/mnt/root/usr/lib/fortis/kernel/$artifact" /boot-artifacts/kernel/
       done
-      install -m 755 /verified/usr/bin/limine /boot-artifacts/limine/
-      install -m 644 /verified/usr/share/limine/BOOTX64.EFI \
-        /verified/usr/share/limine/limine-bios.sys /boot-artifacts/limine/
+      install -m 755 /mnt/root/usr/bin/limine /boot-artifacts/limine/
+      install -m 644 /mnt/root/usr/share/limine/BOOTX64.EFI \
+        /mnt/root/usr/share/limine/limine-bios.sys /boot-artifacts/limine/
     fi
     cat /image/packages.why /image/packages.host.why > why.all
     printf "fortis-linux\tSource-built Linux kernel for the x86_64 disk\nfortis-limine\tSource-built Limine firmware and installation tool\n" >> why.all
@@ -251,6 +291,10 @@ docker run --rm --privileged --network none \
       [ -e "/mnt/root$path" ] || [ -L "/mnt/root$path" ] || { echo "Missing $path in image" >&2; exit 1; }
     done
     df -m /mnt/root | tail -n 1
+    if [ "$DIRECT_ROOTFS" = yes ] && [ "$DISK" = yes ]; then
+      /image/kernel/create-disk.sh /mnt/root /boot-artifacts/kernel /boot-artifacts/limine /boot-artifacts/release.qcow2
+      exit
+    fi
     if [ "$DISK" = yes ]; then
       umount /mnt/root
       e2fsck -fy root.img >/dev/null
@@ -267,21 +311,29 @@ docker run --rm --privileged --network none \
     fi
     tar -C /mnt/root --numeric-owner --exclude=./boot --exclude=./lib/modules --exclude=./usr/lib/modules \
       -cf "/out/$OUTPUT_NAME.rootfs.tar" .
-    umount /mnt/root
-    trap - EXIT
+    if [ "$DIRECT_ROOTFS" = no ]; then
+      umount /mnt/root
+      trap - EXIT
+    fi
   '
 if [ "$2" = yes ]; then
   verify_kernel
-  docker run --rm --privileged --network none \
-    -v "$image_dir/kernel/install-kernel.sh:/install-kernel.sh:ro" \
-    -v "$output_dir/$output_name.tmp:/original.qcow2:ro" \
-    -v "$work/boot:/boot-artifacts:ro" -v "$work:/out" \
-    "$disk_tools" /install-kernel.sh /original.qcow2 /boot-artifacts/kernel /out/release.qcow2 /boot-artifacts/limine
+  if [ "$direct_rootfs" = yes ]; then
+    disk=$work/boot/release.qcow2
+  else
+    docker run --rm --privileged --network none \
+      -v "$image_dir/kernel/install-kernel.sh:/install-kernel.sh:ro" \
+      -v "$output_dir/$output_name.tmp:/original.qcow2:ro" \
+      -v "$work/boot:/boot-artifacts:ro" -v "$work:/out" \
+      "$disk_tools" /install-kernel.sh /original.qcow2 /boot-artifacts/kernel /out/release.qcow2 /boot-artifacts/limine
+    disk=$work/release.qcow2
+  fi
   # Only expose the final release name and checksum after installing the kernel.
-  mv "$work/release.qcow2" "$output_dir/$output_name"
+  mv "$disk" "$output_dir/$output_name"
   rm -f -- "$output_dir/$output_name.tmp"
   (cd "$output_dir" && printf '%s  %s\n' "$(digest "$output_name")" "$output_name" > "$output_name.sha256")
   echo "Disk image: $output_dir/$output_name"
+  if [ "$direct_rootfs" = yes ]; then return; fi
 fi
 rootfs=$output_dir/$output_name.rootfs.tar
 docker import --platform "$platform" \
@@ -299,5 +351,10 @@ mv "$output_dir/$container_name.tmp" "$output_dir/$container_name"
 echo "Container image: $output_dir/$container_name (also loaded here as $container_tag)"
 }
 
-build_one x86_64 yes
+if [ "$direct_rootfs" = yes ]; then
+  if [ "$direct_vm" = yes ]; then build_one x86_64 yes; fi
+  build_one x86_64 no
+else
+  build_one x86_64 yes
+fi
 build_one aarch64 no
