@@ -2,16 +2,15 @@
 
 This handoff covers the experimental build in the `image/direct-node-os-rootfs`
 worktree, based on Node OS v0.8.0 (`8a1040c`). The work is local to that branch.
-The release build still defaults to its Alpine cloud QCOW2.
+Release builds currently use the seeded profile.
 
 ## Objective and scope
 
 Build the Node OS root filesystem from an empty directory, and build the
 x86-64 boot disk from an empty file. FortisNet supplies the image layout,
-account defaults, boot configuration, and release verification. OpenRC,
-Tiny Cloud, and the existing node startup and update behavior still apply.
-This is an image assembly change. The existing package builds and
-distribution format still supply the binaries.
+account defaults, boot configuration, and release verification. The direct
+profile uses OpenRC and Tiny Cloud. The profiles below let us qualify each
+replacement independently using the signed package snapshot.
 
 The package locks and `image/apk-snapshot.conf` continue to pin the current
 FortisNet snapshot. A fresh snapshot is needed when package contents change.
@@ -25,7 +24,11 @@ directory. See [the package snapshot workflow](sources.md#signed-apk-repository)
 | --- | --- |
 | Default `image/build-image.sh` | Existing seeded x86-64 QCOW2 and seeded AMD64 and ARM64 containers |
 | `FORTIS_DIRECT_ROOTFS=1` | AMD64 and ARM64 containers built from fresh roots |
-| `FORTIS_DIRECT_VM=1` | Fresh x86-64 QCOW2 and both direct containers |
+| `FORTIS_DIRECT_VM=1` | Fresh x86-64 QCOW2 with OpenRC and Tiny Cloud, plus both direct containers |
+| `FORTIS_VM_INIT=1` | Direct VM with Fortis process 1 and Tiny Cloud provisioning |
+| `FORTIS_VM_PROVISION=1` | Fortis init, base filesystem and accounts, and Fortis first boot |
+| `FORTIS_VM_STATE_VOLUME=1` | Fortis provision VM with a required separate ext4 state volume |
+| `FORTIS_VM_NO_APK=1` | State-volume VM with the runtime APK executable, library, and keys removed |
 
 Pass the usual three arguments to [the image builder](../image/build-image.sh).
 
@@ -43,8 +46,8 @@ disabled. Docker Desktop must support AMD64 emulation on an ARM64 workstation.
 ## Root filesystem assembly
 
 1. [`tools/stage_apk_snapshot.py`](../tools/stage_apk_snapshot.py) stages each architecture from the pinned URL after checking the repository index digest. [`image/install-signed-root.sh`](../image/install-signed-root.sh) authenticates the index and every requested APK offline, installs with package scripts disabled, and compares the APK database to the exact lock.
-2. The VM uses the complete x86-64 lock. Each direct container starts from a separate root. Its lock excludes `fortis-linux` and `fortis-limine`, since it uses the host kernel. The image builder reuses the staged x86-64 snapshot across its two roots.
-3. [`image/prepare-image-root.sh`](../image/prepare-image-root.sh) supplies the accounts and IDs previously created by the cloud seed and package scripts. The additions are `klogd`, `chrony`, `dhcpcd`, and the existing `alpine` operator account. The Alpine base package already supplies `root`, `sshd`, and group `shadow`. The script checks for name and numeric ID collisions, locks the root password, sets the shadow file and operator home ownership and modes, and restores the wheel membership and doas policy. The `alpine` account has no usable password hash. On a VM, Tiny Cloud provisions the operator's SSH key.
+2. The first direct VM profile uses the full x86-64 lock. Later VM profiles apply the removals listed in `image/packages.*.remove`. Each direct container starts from a separate root with the explicit [container package list](../image/packages.container). The builder stages the union of the VM and container locks for x86-64 and then installs each lock independently.
+3. [`image/prepare-fortis-layout.sh`](../image/prepare-fortis-layout.sh) creates the base files, accounts and directories for the direct containers and the Fortis provisioning VM profiles. Those profiles omit the four Alpine base, layout and release packages. [`image/prepare-image-root.sh`](../image/prepare-image-root.sh) adds the service accounts and the `alpine` operator using the existing numeric IDs. It checks for conflicts, locks passwords, sets shadow and home permissions, and restores wheel membership and the doas policy. VM provisioning supplies the operator's SSH key.
 4. The root preparation restores the setuid BusyBox applet links. [`image/link-busybox-applets.sh`](../image/link-busybox-applets.sh) restores ordinary applet links from the packaged list and preserves paths already supplied by other packages. The seeded build uses the same helper through `apply-snapshot-root.sh`.
 5. The existing image assembly then installs the Fortis controller, key service, Node and public keys, service and firewall configuration, and `/etc/fortis-image` metadata. The container import keeps the current entrypoint, ports, stop signal, and `/var/lib/fortis` volume.
 
@@ -70,7 +73,7 @@ kernel command line, `/etc/fstab`, and `/etc/fortis-image`, and stages
 `vmlinuz-fortis`. The kernel mounts ext4 directly. The EFI partition is
 mounted at `/boot` by its `EFI` label.
 
-The VM uses the OpenRC runlevels in [`vm-runlevels`](../image/files/vm-runlevels)
+The first direct VM profile uses the OpenRC runlevels in [`vm-runlevels`](../image/files/vm-runlevels)
 and the serial `ttyS0` and VGA `tty1` login prompts in
 [`vm-inittab`](../image/files/vm-inittab). These prompts replace the seed's
 provider-aware getty setup for the experimental VM. Qualify console behavior
@@ -119,8 +122,9 @@ networking, and the Fortis root-growth service expanded ext4 to 9.2 GiB.
 The firewall was loaded and Node 0.0.10 served healthy HTTPS before and after
 a reboot. The reboot changed the boot ID and preserved the DID, machine ID,
 image commit, and running Node version. Reports are under
-`dist/direct-qualification/digitalocean/`. Provider console recovery and a
-clean-runner rebuild comparison remain pending before release cutover.
+`dist/direct-qualification/digitalocean/`. The DigitalOcean Recovery Console displayed the boot log and login prompt.
+Authenticated out-of-band recovery and a rebuild on an independent runner
+remain release gates.
 
 To repeat qualification:
 
@@ -149,4 +153,81 @@ To repeat qualification:
 When a check fails, isolate the first failing layer. Package verification or
 root installation is common to all direct artifacts. Console, GPT, Limine or
 mount failures belong to the VM path. Once Linux is booted, inspect the serial
-log and OpenRC dependencies before changing Tiny Cloud or the Fortis runtime.
+log, then inspect the configured init and provisioning profile.
+
+
+## Fortis VM profiles
+
+[`fortis-init`](../image/kernel/fortis-init.cpp) starts as process 1. It
+reaps and restarts services, sets up the serial and VGA login prompts and
+ends services on shutdown. [`vm-start.sh`](../image/files/vm-start.sh)
+prepares mounts, cgroup v2, mdev, root expansion and the firewall. SSH,
+chrony and Node start after successful one-shot configuration. Review the
+console plus `/var/log/fortis-orchestrator.log`, `fortis-clock.log` and
+`fortis-sshd.log` in the guest.
+
+Fortis first boot runs `dhcpcd` on the single hardware uplink. A build with
+multiple uplinks must supply the desired interface in `/etc/fortis/uplink`.
+The DigitalOcean provider uses the link-local metadata endpoint. The
+NoCloud provider expects a read-only disk with the filesystem label
+`CIDATA`, a JSON `meta-data` file and an optional `user-data` file.
+Use the following shape, replacing the key placeholder with an OpenSSH
+public key.
+
+```json
+{
+  "local-hostname": "fortis-node",
+  "public-keys": ["ssh-ed25519 AAAA..."]
+}
+```
+
+Only a user-data file headed by `#fortis-settings` is consumed as Fortis
+configuration. The resulting hostname and SSH keys live on the VM root
+disk, and subsequent boots retain them. Other provider profiles still use
+the seeded or first direct image while their provisioning is qualified.
+The DigitalOcean metadata reader was checked against the live test Droplet.
+Qualify a fresh VM with Fortis init and first boot on DigitalOcean before
+changing the release default.
+
+## State volume, replacement and rollback
+
+Build the source with `FORTIS_VM_STATE_VOLUME=1` and the replacement
+with `FORTIS_VM_NO_APK=1`. Each boot needs exactly one dedicated ext4
+volume labelled `fortis-state`. Node OS mounts it at `/var/lib/fortis`,
+checks its layout marker before starting the Node, and unmounts it on
+shutdown. It accepts an empty newly formatted volume and initializes
+the marker. An image with existing root-backed state needs an offline
+migration that preserves file ownership, modes and links. Back up the
+root disk and the state volume before any migration.
+
+Verify both complete image sets using the [release signing instructions](release-signing.md).
+Keep the previous signed root disk available. Provision new access and
+any site-specific settings on the replacement root. Stop the original
+VM cleanly, move the state volume, and start the replacement. Verify
+the node identity, HTTPS health and representative persisted data. For
+rollback, stop the replacement before moving the volume back to the
+previous VM. A prior release must understand the current state format.
+Keep a state snapshot from before any release that changes that format.
+
+[`image/test-vm-replacement.sh`](../image/test-vm-replacement.sh) exercises
+the sequence using a new disposable ext4 volume. It checks different
+root and boot IDs, the same Node identity and test data, health after
+each boot, absence of APK in the replacement, and final ext4 consistency.
+
+```sh
+./image/test-vm-replacement.sh SOURCE.qcow2 KERNEL_RELEASE REPLACEMENT.qcow2 KERNEL_RELEASE NEW_REPORT_DIR
+```
+
+The full BusyBox package in the current signed snapshot still supplies
+shell and recovery tools. `FORTIS_BUSYBOX_PROFILE=vm` builds the smaller
+x86-64 source candidate using [the VM applet list](../image/busybox/vm-applets).
+The build checks the selected applets and records a digest of the list in
+its provenance. The APK wrapper gives that candidate a separate revision.
+Production adoption needs a newly signed package snapshot, an updated
+VM lock and a complete requalification using those exact signed inputs.
+Keep the existing BusyBox for container images and the fallback VM profiles.
+
+The manual Actions build accepts the corresponding `image_profile` and
+runs the existing SBOM and six-boot jobs. Publish from a clean committed
+tree after hosted rebuild, cloud boot and recovery qualification and the
+normal signing and provenance gates.

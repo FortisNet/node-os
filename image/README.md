@@ -44,6 +44,9 @@ image. The boot check build edits the base without mounting it. The node host
 build adds packages, so it mounts the root filesystem in a privileged build
 container.
 
+For the direct root, Fortis init, Fortis first boot and separate state volume
+builds, see the [direct image build handoff](../docs/direct-image-build.md).
+
 ## What is in the image, and why
 
 ### The base
