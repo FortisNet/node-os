@@ -124,8 +124,8 @@ The firewall was loaded and Node 0.0.10 served healthy HTTPS before and after
 a reboot. The reboot changed the boot ID and preserved the DID, machine ID,
 image commit, and running Node version. Reports are under
 `dist/direct-qualification/digitalocean/`. The DigitalOcean Recovery Console displayed the boot log and login prompt.
-Authenticated out-of-band recovery and a rebuild on an independent runner
-remain release gates.
+Authenticated out-of-band recovery remains a release gate. The later
+independent-runner comparison is recorded below.
 
 To repeat qualification:
 
@@ -226,8 +226,9 @@ The build checks the selected applets and records a digest of the list in
 its provenance. The package lock gives the reduced candidate a separate revision. The offline
 [signing runner](../tools/sign-apk-snapshot.sh) takes the verified reduced
 artifacts as an optional third argument and adds those packages to the x86-64
-index alongside the standard revision. Stage the resulting snapshot through
-FortisNet/packages and commit its new index digests before selecting
+index alongside the standard revision. The extra APKs are `busybox`,
+`busybox-binsh`, `busybox-suid` and `ssl_client` at the reduced revision.
+Stage the resulting snapshot through FortisNet/packages and commit its new index digests before selecting
 `FORTIS_VM_BUSYBOX=1`. Verify the full image using those exact signed inputs.
 The container and fallback VM locks continue to select the standard packages.
 
@@ -238,3 +239,53 @@ QEMU inside a Docker container with networking disabled. They enable
 route and a resolver address. Publish from a clean committed
 tree after hosted rebuild, cloud boot and recovery qualification and the
 normal signing and provenance gates.
+
+
+## Qualification records for the later profiles
+
+The `dist/host-init-qualification/` directory in the qualification worktree
+holds the local build logs, disk checksums, package lists, serial captures and
+health reports. The original cloud report is under
+`dist/direct-qualification/digitalocean/`.
+
+The reduced direct containers have 30 packages per architecture. The VM
+profiles retain the full BusyBox revision until the separately pinned
+reduced option is selected. The reduced x86-64 BusyBox builds reproducibly
+with 113 applets, compared with 304 in the standard build. Both revisions
+were staged together in a complete snapshot signed with a disposable
+qualification key. The loopback HTTPS test used the normal downloader and
+offline root installer to build the VM and both containers. The test VM
+selected the reduced revision and the containers selected the standard one.
+Keep those artifacts for local tests only.
+
+The local replacement and rollback harness verified the same identity and
+state proof across three boots on two root disks, including replacement
+with the reduced BusyBox profile. The replacement served
+without host APK, and the detached state volume passed read-only ext4
+verification. The DigitalOcean reference VM continued to serve Node 0.0.10.
+
+An independent AMD64 QEMU guest with a fresh Docker daemon rebuilt the
+`ac7ca6f` no-APK profile from the same signed inputs used on Docker Desktop.
+The package inventories, GPT geometry, VM root and EFI contents, both
+container roots, and container runtime configuration matched. The comparison
+accounted for generated UUIDs, timestamps, APK staging paths and the Docker
+daemon's representation of empty default config values. AMD64 passed the
+container smoke test in that guest. ARM64 passed on Docker Desktop.
+The reports are `clean-runner/result.json`, `clean-runner-retry/serial.log`
+and `committed-arm64-smoke.log` under the qualification directory.
+
+
+The final local no-APK boot matrix used the controller with the bounded
+process-start check. All six BIOS/UEFI and VirtIO block/VirtIO SCSI/NVMe
+combinations passed, including reboot with the same node identity, SSH,
+firewall, root growth, DHCP route and resolver setup, and Node health.
+The seeded fallback also passed BIOS/VirtIO block. See
+`controller-exec-check/matrix/` and `seeded-control/boot/`.
+
+The reduced BusyBox VM from the disposable-key signed snapshot also
+passed all six boot and reboot combinations. Its boot reports confirmed
+the reduced applet profile, DHCP route and resolver address, mounted
+state volume and absence of host APK. The reports are under
+`busybox-final-signed-qa/matrix/`. Before default cutover, repeat the
+cloud test with the exact release candidate and run the production image
+signing and provenance workflow.
