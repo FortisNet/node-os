@@ -18,7 +18,7 @@ on:
       image_profile:
         description: Image profile to qualify without publishing
         type: choice
-        default: seeded
+        default: fortis-provision
         options: [seeded, direct, fortis-init, fortis-provision, state-volume, no-apk, no-apk-busybox]
 permissions:
   contents: read
@@ -35,6 +35,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       channel: ${{ steps.plan.outputs.channel }}
       images: ${{ steps.plan.outputs.images }}
+      image-profile: ${{ steps.plan.outputs.image-profile }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +47,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
+          IMAGE_PROFILE: ${{ inputs.image_profile || 'fortis-provision' }}
         run: |
           commit=$(git rev-parse HEAD)
           short=$(printf '%.12s' "$commit")
@@ -83,8 +85,9 @@ jobs:
             echo "version=$version"
             echo "channel=$channel"
             echo "images=$images"
+            echo "image-profile=$IMAGE_PROFILE"
           } >> "$GITHUB_OUTPUT"
-          echo "Version \`$version\`, channel \`$channel\`, images: $images" >> "$GITHUB_STEP_SUMMARY"
+          echo "Version \`$version\`, channel \`$channel\`, images: $images, profile: $IMAGE_PROFILE" >> "$GITHUB_STEP_SUMMARY"
 
   orchestrator:
     name: Orchestrator (${{ matrix.architecture }})
@@ -242,11 +245,11 @@ jobs:
         timeout-minutes: 30
         env:
           FORTIS_KERNEL_ARTIFACTS: dist/kernel/verified
-          IMAGE_PROFILE: ${{ inputs.image_profile || 'seeded' }}
+          IMAGE_PROFILE: ${{ needs.plan.outputs.image-profile }}
         run: |
           tag=$(git rev-parse HEAD | cut -c1-12)
           case "$IMAGE_PROFILE" in
-            seeded) ;;
+            seeded) export FORTIS_VM_PROVISION=0 ;;
             direct) export FORTIS_DIRECT_VM=1; tag=$tag-direct ;;
             fortis-init) export FORTIS_VM_INIT=1; tag=$tag-direct-init ;;
             fortis-provision) export FORTIS_VM_PROVISION=1; tag=$tag-direct-init-provision ;;
@@ -411,7 +414,7 @@ jobs:
 
   test-disk:
     name: Boot x86_64 release disk (${{ matrix.firmware }}, ${{ matrix.bus }})
-    needs: [kernel, images]
+    needs: [plan, kernel, images]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -430,10 +433,7 @@ jobs:
           EXPECTED_KERNEL: ${{ needs.kernel.outputs.release }}
           FIRMWARE: ${{ matrix.firmware }}
           BUS: ${{ matrix.bus }}
-          IMAGE_PROFILE: ${{ inputs.image_profile || 'seeded' }}
-          FORTIS_BOOT_JSON_METADATA: ${{ (inputs.image_profile == 'fortis-provision' || inputs.image_profile == 'state-volume' || inputs.image_profile == 'no-apk' || inputs.image_profile == 'no-apk-busybox') && '1' || '0' }}
-          FORTIS_BOOT_ACPI_POWEROFF: ${{ contains(fromJSON('["fortis-init", "fortis-provision", "state-volume", "no-apk", "no-apk-busybox"]'), inputs.image_profile) && '1' || '0' }}
-          FORTIS_BOOT_REBOOT: ${{ (((inputs.image_profile == 'fortis-init' || inputs.image_profile == 'fortis-provision') && matrix.bus == 'virtio-blk') || inputs.image_profile == 'state-volume' || inputs.image_profile == 'no-apk' || inputs.image_profile == 'no-apk-busybox') && '1' || '0' }}
+          IMAGE_PROFILE: ${{ needs.plan.outputs.image-profile }}
         run: |
           set -- dist/image/fortis-node-os-x86_64-*.qcow2
           [ "$#" -eq 1 ]
@@ -441,7 +441,16 @@ jobs:
           (cd dist/image && sha256sum -c "$(basename "$1").sha256")
           boot_tools=$(docker build -q - < image/kernel/Dockerfile.boot)
           mkdir -p build-boot "$RUNNER_TEMP/boot-state"
-          if [ "$FORTIS_BOOT_JSON_METADATA" = 1 ]; then export FORTIS_BOOT_DHCP_ROUTE=1; fi
+          case "$IMAGE_PROFILE" in
+            fortis-init)
+              export FORTIS_BOOT_ACPI_POWEROFF=1
+              if [ "$BUS" = virtio-blk ]; then export FORTIS_BOOT_REBOOT=1; fi
+              ;;
+            fortis-provision|state-volume|no-apk|no-apk-busybox)
+              export FORTIS_BOOT_ACPI_POWEROFF=1 FORTIS_BOOT_REBOOT=1
+              export FORTIS_BOOT_JSON_METADATA=1 FORTIS_BOOT_DHCP_ROUTE=1
+              ;;
+          esac
           case "$IMAGE_PROFILE" in
             state-volume|no-apk|no-apk-busybox)
               truncate -s 512M "$RUNNER_TEMP/boot-state/data.ext4"
@@ -451,7 +460,8 @@ jobs:
           esac
           set -o pipefail
           docker run --rm --init --network none \
-            -e FORTIS_BOOT_JSON_METADATA -e FORTIS_BOOT_DHCP_ROUTE -e FORTIS_BOOT_REBOOT -e FORTIS_BOOT_STATE_DISK \
+            -e FORTIS_BOOT_JSON_METADATA -e FORTIS_BOOT_DHCP_ROUTE -e FORTIS_BOOT_REBOOT \
+            -e FORTIS_BOOT_ACPI_POWEROFF -e FORTIS_BOOT_STATE_DISK \
             -v "$RUNNER_TEMP/boot-state:/state" \
             -v "$PWD:/work:ro" -v "$PWD/build-boot:/reports" -w /work \
             "$boot_tools" ./image/test-boot.sh "$1" "$EXPECTED_KERNEL" "$FIRMWARE" "$BUS" \

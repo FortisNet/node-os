@@ -1,8 +1,8 @@
 # Direct Node OS image build
 
-This handoff covers the experimental build in the `image/direct-node-os-rootfs`
-worktree, based on Node OS v0.8.0 (`8a1040c`). The work is local to that branch.
-Release builds currently use the seeded profile.
+The default Node OS image profile is `fortis-provision`. It builds the
+single-disk VM with Fortis init and first boot, plus direct AMD64 and ARM64
+containers. The seeded profile remains available for qualification or fallback.
 
 ## Objective and scope
 
@@ -22,7 +22,8 @@ directory. See [the package snapshot workflow](sources.md#signed-apk-repository)
 
 | Build mode | Outputs |
 | --- | --- |
-| Default `image/build-image.sh` | Existing seeded x86-64 QCOW2 and seeded AMD64 and ARM64 containers |
+| Default `image/build-image.sh` | Single-disk Fortis provisioning VM and both direct containers |
+| `FORTIS_VM_PROVISION=0` | Seeded VM and containers when used without other profile flags |
 | `FORTIS_DIRECT_ROOTFS=1` | AMD64 and ARM64 containers built from fresh roots |
 | `FORTIS_DIRECT_VM=1` | Fresh x86-64 QCOW2 with OpenRC and Tiny Cloud, plus both direct containers |
 | `FORTIS_VM_INIT=1` | Direct VM with Fortis process 1 and Tiny Cloud provisioning |
@@ -355,7 +356,7 @@ The normal downloader and offline installer can qualify an unpublished
 snapshot through a local HTTPS mirror and a disposable copy of the
 source tree.
 
-The candidate for the existing single-disk VM deployment is
+The default for single-disk VM deployments is
 `fortis-provision`, which keeps persistent state on the VM disk. The
 `no-apk-busybox` profile requires a separate ext4 volume labelled
 `fortis-state` on first boot and after replacement. Use the state-volume

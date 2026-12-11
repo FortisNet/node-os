@@ -41,7 +41,8 @@
 # FORTIS_VM_STATE_VOLUME=1 also requires a dedicated ext4 state volume.
 # FORTIS_VM_NO_APK=1 selects the state-volume VM without on-host APK.
 # FORTIS_VM_BUSYBOX=1 selects the reduced BusyBox from the signed snapshot.
-# The default release build still uses its cloud disk seed.
+# With no profile flags, build the single-disk Fortis provisioning image.
+# Set FORTIS_VM_PROVISION=0 on its own to use the Alpine cloud disk seed.
 #
 # The seeded build container runs privileged to mount the scratch filesystem.
 set -eu
@@ -77,6 +78,11 @@ for architecture in x86_64 aarch64; do
 done
 [ "$(field version "$node_release/x86_64/manifest")" = "$(field version "$node_release/aarch64/manifest")" ] ||
   { echo 'The two node releases are different versions.' >&2; exit 1; }
+
+# Explicit profile flags retain their existing behavior, including older profiles.
+if [ -z "${FORTIS_DIRECT_ROOTFS+x}${FORTIS_DIRECT_VM+x}${FORTIS_VM_INIT+x}${FORTIS_VM_PROVISION+x}${FORTIS_VM_STATE_VOLUME+x}${FORTIS_VM_NO_APK+x}" ]; then
+  FORTIS_VM_PROVISION=1
+fi
 
 case "${FORTIS_DIRECT_ROOTFS:-0}" in
   0) direct_rootfs=no ;;
