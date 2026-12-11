@@ -26,6 +26,8 @@ requests. Set `FORTIS_NATIVE_RELEASE_STORE=https://host/path`:
 ```
 STORE/ARCH/index                         the release list
 STORE/ARCH/index.sig                     signature over the exact list bytes
+STORE/ARCH/index-v3                       versioned release list
+STORE/ARCH/index-v3.sig
 STORE/ARCH/releases/VERSION/manifest     as written by the node's release build
 STORE/ARCH/releases/VERSION/manifest.sig
 STORE/ARCH/releases/VERSION/fortis-node
@@ -38,6 +40,8 @@ release and cannot hold another folder. Set
 ```
 PREFIX/node-channel-CHANNEL/index-ARCH
 PREFIX/node-channel-CHANNEL/index-ARCH.sig
+PREFIX/node-channel-CHANNEL/index-v3-ARCH
+PREFIX/node-channel-CHANNEL/index-v3-ARCH.sig
 PREFIX/VERSION/fortis-node-ARCH
 PREFIX/VERSION/fortis-node-ARCH.manifest
 PREFIX/VERSION/fortis-node-ARCH.manifest.sig
@@ -66,12 +70,12 @@ The program is downloaded in pieces, and each piece is asked for afresh.
 ## The release list
 
 ```
-format=2
-sequence=7
+format=3
+sequence=8
 published_ms=1764000000000
 expires_ms=1766592000000
 channel=stable
-release<TAB>VERSION<TAB>MANIFEST_SHA256<TAB>EXECUTABLE_BYTES<TAB>HOST_INTERFACE
+release<TAB>VERSION<TAB>MANIFEST_SHA256<TAB>EXECUTABLE_BYTES<TAB>HOST_INTERFACE<TAB>MIN_NODE_OS_VERSION<TAB>MAX_NODE_OS_VERSION
 ```
 
 One `release` line for each release, oldest first; the last line is the
@@ -79,15 +83,24 @@ newest. The header lines come in exactly this order.
 
 | Line | Meaning |
 | --- | --- |
-| `sequence` | Grows by one with every publication. A host never accepts a list with a lower number than one it has accepted, nor a different list under the same number |
+| `sequence` | Increases with every publication. A host never accepts a list with a lower number than one it has accepted, nor a different list under the same number |
 | `published_ms` | When the list was signed, in milliseconds since 1970 |
 | `expires_ms` | From this moment on, hosts refuse the list. Whoever controls the store could otherwise serve one old, validly signed list for ever and so hide every later release. Publish again before a list expires, even when there is no new release |
 | `channel` | Which hosts the list is for: `stable` or `edge`. A host follows one channel (`FORTIS_NATIVE_CHANNEL`, `stable` unless set) and refuses a list for another |
-| `HOST_INTERFACE` | What the release needs from the host it runs on; see [Which releases a host can run](#which-releases-a-host-can-run) |
+| `HOST_INTERFACE` | What the release needs from its host |
+| `MIN_NODE_OS_VERSION` | Oldest supported Node OS version, inclusive. A dash means the release uses the host interface alone |
+| `MAX_NODE_OS_VERSION` | Newest supported Node OS version, inclusive. A dash means the upper end is open |
 
 **Having exactly two channels, `stable` and `edge`, is provisional.** Their
 names, their number and what each one promises are not settled and are
 expected to change.
+
+The updater first requests the format 3 asset. A 404 allows it to try the
+legacy name until it has accepted a format 3 list for that channel. Missing
+signatures, invalid indexes and download errors fail the check. The legacy
+format 2 list omits the two version columns and contains only releases with
+no version bounds. Publishers sign and refresh both lists so older hosts can
+continue to update to interface-compatible legacy releases.
 
 Hosts still accept the older **format 1**: the first three header lines and
 `release` lines without the last field. Such a list never expires, names no
@@ -107,11 +120,19 @@ these are the **host interface**, and it has a number.
 - The number goes up only when the node needs something new from its host.
   An orchestrator that learns a new number keeps offering the previous one.
 
-So a newer Node OS always runs the releases the one before it ran, and an
-older Node OS simply does not take a release it cannot serve: it stays on
-the newest one it can run and says which newer ones it skipped, and why.
-The list carries the number of every release, so a host chooses without
-downloading anything.
+A format 3 release manifest adds a minimum Node OS version and can specify
+a maximum. Both are inclusive. Node OS compares these numeric versions
+against the version built into the local controller. A development or
+pre-release controller without a stable numeric version skips bounded
+releases. The host interface check still applies.
+
+Node OS scans the signed list for the newest compatible release. It checks
+the bounds before fetching the candidate, and verifies the signed manifest
+against the list before starting it. A manifest is also checked during manual
+installation and when starting an installed release. Automatic selection
+keeps the running release when the only compatible entries precede it on the
+list. Preflight, readiness and rollback remain in effect for failures the
+declared compatibility checks cannot predict.
 
 ## Automatic updates
 

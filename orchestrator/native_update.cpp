@@ -131,6 +131,7 @@ struct Release {
   unsigned host_interface = 1;  // what the release needs from its host
   std::string manifest_digest;
   bool unsigned_debug = false;
+  NodeOsVersionRange node_os_versions{};
 };
 struct Settings {
   std::map<std::string, std::string> values, environment, operator_environment;
@@ -991,10 +992,10 @@ Release Verify(const Settings& c, const fs::path& directory, ReleaseTrust trust 
     Require(Signed(c, manifest, Read(directory / "manifest.sig", 16384)), "release signature verification failed");
   }
   const auto fields = KeyValues(manifest);
-  // `host_interface` is the one optional field: a manifest without it was
-  // built against interface 1.
   const bool names_interface = fields.contains("host_interface");
-  const size_t fixed_fields = fields.size() - (names_interface ? 1 : 0);
+  const bool has_minimum = fields.contains("min_node_os_version");
+  const bool has_maximum = fields.contains("max_node_os_version");
+  const size_t fixed_fields = fields.size() - names_interface - has_minimum - has_maximum;
   Require(fixed_fields == 7 || fixed_fields == 9, "manifest field count mismatch");
   const auto get = [&](const char* name) -> std::string {
     const auto it = fields.find(name);
@@ -1002,7 +1003,10 @@ Release Verify(const Settings& c, const fs::path& directory, ReleaseTrust trust 
     return it->second;
   };
   const auto format = get("format");
-  Require((format == "1" && fixed_fields == 7) || (format == "2" && fixed_fields == 9), "unsupported release manifest");
+  Require((format == "1" && fixed_fields == 7) || ((format == "2" || format == "3") && fixed_fields == 9),
+          "unsupported release manifest");
+  Require(has_minimum == (format == "3") && (!has_maximum || has_minimum),
+          "release manifest version bounds need format 3 and a minimum");
   Release release{.version = get("version"),
                   .digest = get("sha256"),
                   .source = "",
@@ -1013,17 +1017,23 @@ Release Verify(const Settings& c, const fs::path& directory, ReleaseTrust trust 
     release.host_interface = static_cast<unsigned>(Integer(get("host_interface"), kHostInterfaceLimit));
     Require(release.host_interface >= 1, "invalid host interface in release manifest");
   }
-  // Refused here, so no way of handing a release to this host gets around
-  // it: not the store, not a folder given to `update`.
-  if (!HostInterfaceOffered(release.host_interface))
-    throw std::runtime_error("this release " + InterfaceRefusal(release.host_interface));
+  if (has_minimum) {
+    const auto minimum = get("min_node_os_version");
+    const auto maximum = has_maximum ? get("max_node_os_version") : std::string{};
+    Require(!minimum.empty() && (!has_maximum || !maximum.empty()), "empty Node OS version bound");
+    release.node_os_versions = ParseNodeOsVersionRange(minimum, maximum);
+  }
+  // Applies to downloaded, installed and local releases, before launching any worker.
+  const auto refusal =
+      CompatibilityRefusal(release.host_interface, release.node_os_versions, FORTIS_ORCHESTRATOR_VERSION);
+  if (!refusal.empty()) throw std::runtime_error("this release " + refusal);
   if (get("architecture") != kArchitecture)
     throw std::runtime_error("this release is built for another processor architecture; this host is " +
                              std::string(kArchitecture));
   Require(Token(release.version) && Hex(release.digest) && release.bytes >= 64 &&
               get("runtime") == "linux-musl-static-v1" && get("storage_epoch") == "1",
           "release identity or compatibility refused");
-  if (format == "2") {
+  if (format != "1") {
     release.metadata = true;
     release.source = get("source_commit");
     if (release.source == "unknown") release.source.clear();
@@ -1117,7 +1127,7 @@ struct DashboardCache {
   SteadyClock::time_point refresh_services_at{};
   std::optional<DashboardDetails> details;
   std::string identity;
-  std::array<fs::file_time_type, 7> changed{};
+  std::array<fs::file_time_type, 8> changed{};
   SteadyClock::time_point refresh_at{};
 };
 
@@ -1231,7 +1241,7 @@ class Controller final {
   // the store by itself. Off without a store.
   bool AutomaticUpdates() const { return c_.auto_update && !c_.store.empty(); }
   fs::path PlanFile() const { return c_.root / "update.plan"; }
-  fs::path AcceptedIndex() const;
+  fs::path AcceptedIndex(bool versioned) const;
   fs::path FailureMark(const std::string& manifest_sha256) const;
   void RememberFailure(const std::string& manifest_sha256, const std::string& version);
   void Announce(UpdatePlan& plan, std::string_view state, std::string message);
@@ -1520,10 +1530,11 @@ DashboardDetails Controller::CollectDashboardDetails(std::string_view selected) 
       details.releases_checked = Integer(std::string_view(Read(c_.root / "releases.checked", 32)).substr(0, 13));
     } catch (const std::exception&) { details.releases_checked = 0; }
     try {
-      const auto index = ParseReleaseIndex(Read(AcceptedIndex(), 256 * 1024));
+      const auto versioned = AcceptedIndex(true);
+      const auto index = ParseReleaseIndex(Read(fs::exists(versioned) ? versioned : AcceptedIndex(false), 256 * 1024));
       if (details.releases_checked && !index.releases.empty()) details.newest_release = index.releases.back().version;
       if (AutomaticUpdates()) {
-        auto choice = ChooseRelease(index);
+        auto choice = ChooseRelease(index, FORTIS_ORCHESTRATOR_VERSION);
         details.skipped = std::move(choice.skipped);
         if (choice.newest && "releases/" + choice.newest->version != selected &&
             fs::exists(FailureMark(choice.newest->manifest_sha256)))
@@ -1577,7 +1588,8 @@ void Controller::RefreshDashboard(DashboardCache& cache, const std::string& sele
                            modified(c_.certificates / "current/ip.pem"),
                            modified(c_.certificates / "current/domain.pem"),
                            modified(c_.root / "releases.checked"),
-                           modified(AcceptedIndex()),
+                           modified(AcceptedIndex(false)),
+                           modified(AcceptedIndex(true)),
                            modified(c_.root / "update-failed")};
   if (cache.details && cache.identity == identity && cache.changed == changed && now < cache.refresh_at) return;
   cache.details = CollectDashboardDetails(selected);
@@ -1988,8 +2000,10 @@ int FetchWorker(const Settings& c, const std::string& what) {
  * lists with their own sequence numbers, so each has its own file here: a
  * host moved to another channel starts that channel's count afresh, and
  * moving back cannot be answered with an earlier list of the first. */
-fs::path Controller::AcceptedIndex() const {
-  return c_.root / (c_.channel == "stable" ? "releases.index" : "releases.index-" + c_.channel);
+fs::path Controller::AcceptedIndex(bool versioned) const {
+  std::string name = versioned ? "releases.index-v3" : "releases.index";
+  if (c_.channel != "stable") name += "-" + c_.channel;
+  return c_.root / name;
 }
 /** Download the release index and accept it only when it is signed by a key
  * this host trusts, is for this host's channel, has not expired and is not
@@ -2018,9 +2032,13 @@ ReleaseIndex Controller::CheckReleases(unsigned timeout, bool keep_pages_fresh) 
   Require(index.channel.empty() || index.channel == c_.channel,
           "the release list is for another channel than this host follows");
   Require(index.expires_ms == 0 || NowMs() < index.expires_ms, "the release list has expired");
-  const auto accepted = AcceptedIndex();
-  if (fs::exists(accepted)) {
-    const auto previous_text = Read(accepted, 256 * 1024);
+  const auto extended = AcceptedIndex(true);
+  const auto legacy = AcceptedIndex(false);
+  Require(index.format == 3 || !fs::exists(extended), "the release store no longer offers the accepted index format");
+  const auto accepted = index.format == 3 ? extended : legacy;
+  const auto previous_file = fs::exists(accepted) ? accepted : legacy;
+  if (fs::exists(previous_file)) {
+    const auto previous_text = Read(previous_file, 256 * 1024);
     const auto previous = ParseReleaseIndex(previous_text);
     Require(index.sequence >= previous.sequence, "the release store offers an older index than one already accepted");
     Require(index.sequence > previous.sequence || text == previous_text,
@@ -2037,11 +2055,10 @@ void Controller::ListReleases() {
   std::cout << "Release index " << index.sequence << ", " << index.releases.size() << " release(s)\n";
   for (const auto& entry : index.releases) {
     const bool staged = fs::is_directory(c_.root / "staged" / entry.version);
+    const auto refusal =
+        CompatibilityRefusal(entry.host_interface, entry.node_os_versions, FORTIS_ORCHESTRATOR_VERSION);
     std::cout << "  " << entry.version << (current == "releases/" + entry.version ? "  (running)" : "")
-              << (staged ? "  (staged)" : "")
-              << (HostInterfaceOffered(entry.host_interface) ? ""
-                                                             : "  (" + InterfaceRefusal(entry.host_interface) + ")")
-              << '\n';
+              << (staged ? "  (staged)" : "") << (refusal.empty() ? "" : "  (" + refusal + ")") << '\n';
   }
 }
 /** Have the unprivileged process download one release the accepted list
@@ -2071,7 +2088,7 @@ fs::path Controller::AdmitDownload(const ReleaseIndexEntry& entry, std::string_v
     const auto release = Verify(c_, incoming);
     Require(source.empty() || release.source == source, "signed release does not match the requested source commit");
     Require(release.version == entry.version && release.bytes == entry.bytes &&
-                release.host_interface == entry.host_interface,
+                release.host_interface == entry.host_interface && release.node_os_versions == entry.node_os_versions,
             "the downloaded release does not match its index entry");
     SyncDirectory(incoming);
     fs::remove_all(staged);
@@ -2094,8 +2111,9 @@ fs::path Controller::FetchRelease(const std::string& version, std::string_view s
   const auto* entry = index.Find(version);
   Require(entry != nullptr, "the release index does not list that version");
   // Said before the download rather than after it.
-  if (!HostInterfaceOffered(entry->host_interface))
-    throw std::runtime_error("this release " + InterfaceRefusal(entry->host_interface));
+  const auto refusal =
+      CompatibilityRefusal(entry->host_interface, entry->node_os_versions, FORTIS_ORCHESTRATOR_VERSION);
+  if (!refusal.empty()) throw std::runtime_error("this release " + refusal);
   DownloadCandidate(*entry, 900, false);
   const auto staged = AdmitDownload(*entry, source);
   std::cout << "Staged release " << version << "; install it with: update " << version << '\n';
@@ -2162,10 +2180,16 @@ void Controller::SettleInterruptedStep(UpdatePlan& plan) {
  * its install did not complete here before. Throws when the store cannot
  * be reached or its list is refused. */
 std::optional<ReleaseIndexEntry> Controller::NewestToInstall(unsigned timeout) {
-  const auto choice = ChooseRelease(CheckReleases(timeout, true));
-  if (!choice.newest || Target(c_.root / "app/current") == "releases/" + choice.newest->version ||
-      fs::exists(FailureMark(choice.newest->manifest_sha256)))
-    return std::nullopt;
+  const auto index = CheckReleases(timeout, true);
+  const auto choice = ChooseRelease(index, FORTIS_ORCHESTRATOR_VERSION);
+  if (!choice.newest || fs::exists(FailureMark(choice.newest->manifest_sha256))) return std::nullopt;
+  const std::string selected = Target(c_.root / "app/current");
+  if (selected.starts_with("releases/")) {
+    const auto* running = index.Find(std::string_view(selected).substr(sizeof("releases/") - 1));
+    // A later release on the same list might now be outside a version bound.
+    // Never let automatic selection replace it with an earlier release.
+    if (running && running >= index.Find(choice.newest->version)) return std::nullopt;
+  }
   return choice.newest;
 }
 /** Download, verify and install one release chosen from the accepted list,

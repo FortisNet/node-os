@@ -43,12 +43,23 @@ inline bool KnownChannel(std::string_view channel) {
   return std::find(kReleaseChannels.begin(), kReleaseChannels.end(), channel) != kReleaseChannels.end();
 }
 
+/** Inclusive Node OS version bounds. Empty bounds mean a legacy release. */
+struct NodeOsVersionRange {
+  std::string minimum, maximum;
+  bool operator==(const NodeOsVersionRange&) const = default;
+};
+/** Parse canonical MAJOR.MINOR.PATCH bounds. A maximum requires a minimum. */
+NodeOsVersionRange ParseNodeOsVersionRange(std::string_view minimum, std::string_view maximum);
+/** Empty when the host qualifies. Bounded releases refuse unknown host versions. */
+std::string NodeOsVersionRefusal(const NodeOsVersionRange& range, std::string_view installed);
+
 struct ReleaseIndexEntry {
   std::string version, manifest_sha256;
   uint64_t bytes = 0;           // size of the release's executable
   unsigned host_interface = 1;  // what the release needs from its host; format 1 lists mean 1
+  NodeOsVersionRange node_os_versions{};
 };
-/** A parsed release list. `sequence` grows by one with every publication. */
+/** A parsed release list. `sequence` increases with every publication. */
 struct ReleaseIndex {
   unsigned format = 1;
   uint64_t sequence = 0, published_ms = 0;
@@ -66,6 +77,9 @@ struct ReleaseIndex {
  *   expires_ms=MS                 release<TAB>VERSION<TAB>MANIFEST_SHA256<TAB>BYTES
  *   channel=stable
  *   release<TAB>VERSION<TAB>MANIFEST_SHA256<TAB>BYTES<TAB>HOST_INTERFACE
+ *
+ * Format 3 appends <TAB>MIN_NODE_OS_VERSION<TAB>MAX_NODE_OS_VERSION.
+ * A dash means that a bound is absent.
  *
  * The text is untrusted until its signature has been verified; parsing it is
  * bounded and has no effect. Whether the list has expired, and whether it

@@ -1,5 +1,6 @@
 #include "release_fetch.h"
 #include <iostream>
+#include <optional>
 #include "outbound_https.h"
 
 namespace fortis::host::updates {
@@ -114,10 +115,11 @@ std::string Whole(const StoreSettings& store, const std::string& address, size_t
   return fetched.body;
 }
 /** Where the store keeps the release list. */
-std::string IndexAddress(const StoreSettings& store) {
-  if (store.layout == StoreLayout::kTree) return store.base_url + "/index";
+std::string IndexAddress(const StoreSettings& store, bool versioned) {
+  const std::string name = versioned ? "index-v3" : "index";
+  if (store.layout == StoreLayout::kTree) return store.base_url + "/" + name;
   Require(KnownChannel(store.channel), "unknown release channel");
-  return store.base_url + "/node-channel-" + store.channel + "/index-" + std::string(kArchitecture);
+  return store.base_url + "/node-channel-" + store.channel + "/" + name + "-" + std::string(kArchitecture);
 }
 /** Where the store keeps one file of a release: `name` is "manifest",
  * "manifest.sig" or "fortis-node". */
@@ -127,12 +129,56 @@ std::string ReleaseFileAddress(const StoreSettings& store, const std::string& ve
   if (name != "fortis-node") address += "." + std::string(name);
   return address;
 }
+// Stable build versions are numeric, with an optional "v" on the host's tag.
+using NodeOsVersion = std::array<unsigned, 3>;
+
+std::optional<NodeOsVersion> ParseNodeOsVersion(std::string_view text) {
+  NodeOsVersion version{};
+  for (size_t component = 0; component < version.size(); ++component) {
+    const auto dot = text.find('.');
+    if ((dot == std::string_view::npos) != (component == version.size() - 1)) return std::nullopt;
+    const auto part = text.substr(0, dot);
+    if (part.empty() || part.size() > 9 || (part.size() > 1 && part.front() == '0')) return std::nullopt;
+    for (char digit : part) {
+      if (digit < '0' || digit > '9') return std::nullopt;
+      version[component] = version[component] * 10 + static_cast<unsigned>(digit - '0');
+    }
+    if (dot != std::string_view::npos) text.remove_prefix(dot + 1);
+  }
+  return version;
+}
+
 void Save(const fs::path& path, std::string_view bytes) {
   std::error_code ignored;
   fs::remove(path, ignored);
   AtomicFile(path, bytes, 0600);
 }
 }  // namespace
+
+NodeOsVersionRange ParseNodeOsVersionRange(std::string_view minimum, std::string_view maximum) {
+  if (minimum.empty() && maximum.empty()) return {};
+  const auto low = ParseNodeOsVersion(minimum);
+  Require(low.has_value(), "invalid minimum Node OS version");
+  if (!maximum.empty()) {
+    const auto high = ParseNodeOsVersion(maximum);
+    Require(high.has_value() && *low <= *high, "invalid maximum Node OS version");
+  }
+  return {std::string(minimum), std::string(maximum)};
+}
+
+std::string NodeOsVersionRefusal(const NodeOsVersionRange& range, std::string_view installed) {
+  if (range.minimum.empty()) return {};
+  const auto current = ParseNodeOsVersion(installed.starts_with('v') ? installed.substr(1) : installed);
+  if (!current) return "requires a numbered Node OS version; this host has " + std::string(installed);
+  const auto minimum = ParseNodeOsVersion(range.minimum);
+  const auto maximum = ParseNodeOsVersion(range.maximum);
+  Require(minimum && (range.maximum.empty() || maximum), "invalid Node OS version bounds");
+  if (*current < *minimum)
+    return "needs Node OS " + range.minimum + " or later; this host has " + std::string(installed);
+  if (maximum && *current > *maximum)
+    return "supports Node OS up to " + range.maximum + "; this host has " + std::string(installed);
+  return {};
+}
 
 const ReleaseIndexEntry* ReleaseIndex::Find(std::string_view version) const {
   for (const auto& entry : releases)
@@ -158,9 +204,9 @@ ReleaseIndex ParseReleaseIndex(std::string_view text) {
               "release index header is not as expected");
       const auto value = line.substr(equal + 1);
       if (line_number == 0) {
-        Require(value == "1" || value == "2", "unsupported release index format");
-        index.format = value == "2" ? 2 : 1;
-        header_lines = index.format == 2 ? 5 : 3;
+        Require(value == "1" || value == "2" || value == "3", "unsupported release index format");
+        index.format = static_cast<unsigned>(value.front() - '0');
+        header_lines = index.format >= 2 ? 5 : 3;
       } else if (line_number == 1) index.sequence = Integer(value);
       else if (line_number == 2) index.published_ms = Integer(value);
       else if (line_number == 3) {
@@ -172,20 +218,23 @@ ReleaseIndex ParseReleaseIndex(std::string_view text) {
       }
       continue;
     }
-    // release<TAB>VERSION<TAB>MANIFEST_SHA256<TAB>EXECUTABLE_BYTES, and in
-    // format 2 <TAB>HOST_INTERFACE.
+    const size_t field_count = index.format == 3 ? 7 : index.format == 2 ? 5 : 4;
     std::vector<std::string_view> fields;
     for (size_t at = 0; at <= line.size();) {
       const auto tab = std::min(line.find('\t', at), line.size());
       fields.push_back(line.substr(at, tab - at));
       at = tab + 1;
-      Require(fields.size() <= 5, "release index entry malformed");
+      Require(fields.size() <= field_count, "release index entry malformed");
     }
-    Require(
-        fields.size() == (index.format == 2 ? 5U : 4U) && fields[0] == "release" && Token(fields[1]) && Hex(fields[2]),
-        "release index entry malformed");
+    Require(fields.size() == field_count && fields[0] == "release" && Token(fields[1]) && Hex(fields[2]),
+            "release index entry malformed");
     ReleaseIndexEntry entry{std::string(fields[1]), std::string(fields[2]), Integer(fields[3], kExecutableLimit),
-                            index.format == 2 ? static_cast<unsigned>(Integer(fields[4], kHostInterfaceLimit)) : 1U};
+                            index.format >= 2 ? static_cast<unsigned>(Integer(fields[4], kHostInterfaceLimit)) : 1U};
+    if (index.format == 3) {
+      Require(!fields[5].empty() && !fields[6].empty(), "release index version bounds malformed");
+      entry.node_os_versions =
+          ParseNodeOsVersionRange(fields[5] == "-" ? "" : fields[5], fields[6] == "-" ? "" : fields[6]);
+    }
     Require(
         entry.bytes >= 64 && entry.host_interface >= 1 && !index.Find(entry.version) && index.releases.size() < 1000,
         "release index entry refused");
@@ -198,8 +247,14 @@ ReleaseIndex ParseReleaseIndex(std::string_view text) {
 void DownloadIndex(const StoreSettings& store, const fs::path& staging) {
   // An incomplete publication cannot be installed. The controller still
   // verifies that the fetched signature covers the exact index bytes.
-  const auto address = IndexAddress(store);
-  const auto index = Get(store, address, kIndexLimit);
+  auto address = IndexAddress(store, true);
+  auto index = Get(store, address, kIndexLimit);
+  // Legacy publishers do not expose a v3 index. Any failure other than a
+  // confirmed absence stops this check, including a missing v3 signature.
+  if (index.status == 404) {
+    address = IndexAddress(store, false);
+    index = Get(store, address, kIndexLimit);
+  }
   if (index.status == 404) throw ReleaseIndexUnavailable();
   Require(index.status == 200, "the release store does not have a requested file");
   const auto signature = Whole(store, address + ".sig", kSignatureLimit);

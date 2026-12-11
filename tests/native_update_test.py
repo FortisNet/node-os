@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Host update state-machine contracts; a fake crun never starts real containers."""
 import hashlib
+import html
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -294,7 +296,10 @@ FORTIS_NATIVE_RELEASE_STORE=
         return json.loads((self.path / f'config-{kind}.json').read_text())
 
     def package(self, version, *, epoch=1, architecture=ARCHITECTURE, padding=0, machine=None, host_interface=None,
-                source_commit=None):
+                source_commit=None, min_node_os_version=None, max_node_os_version=None):
+        if min_node_os_version is not None:
+            source_commit = source_commit or 'a' * 40
+        manifest_format = 3 if min_node_os_version is not None else 2 if source_commit else 1
         directory = self.path / ('upload-' + version)
         directory.mkdir()
         binary = bytearray(256)
@@ -309,11 +314,13 @@ FORTIS_NATIVE_RELEASE_STORE=
         binary += os.urandom(padding)
         (directory / 'fortis-node').write_bytes(binary)
         (directory / 'manifest').write_text(
-            f'format={2 if source_commit else 1}\nversion={version}\narchitecture={architecture}\n'
+            f'format={manifest_format}\nversion={version}\narchitecture={architecture}\n'
             f'runtime=linux-musl-static-v1\nstorage_epoch={epoch}\n'
             f'sha256={hashlib.sha256(binary).hexdigest()}\nbytes={len(binary)}\n'
             + ('' if host_interface is None else f'host_interface={host_interface}\n')
-            + (f'source_commit={source_commit}\nbuild_inputs_sha256={"b"*64}\n' if source_commit else ''))
+            + (f'source_commit={source_commit}\nbuild_inputs_sha256={"b"*64}\n' if source_commit else '')
+            + (f'min_node_os_version={min_node_os_version}\n' if min_node_os_version is not None else '')
+            + (f'max_node_os_version={max_node_os_version}\n' if max_node_os_version is not None else ''))
         self.sign(directory)
         return directory
 
@@ -981,8 +988,9 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertEqual(json.loads(self.published('node.json'))['identity'], unknown)
         self.assertIn('Not created yet', self.published('index.html'))
         # The foot of the left column also names the Node OS and since when the node runs.
+        host_version = html.escape(self.node_report()['host']['nodeOsVersion'])
         for page in ('index.html',):
-            self.assertIn('<dt>Node OS</dt><dd>development</dd>', self.published(page))
+            self.assertIn(f'<dt>Node OS</dt><dd>{host_version}</dd>', self.published(page))
             self.assertIn('<dt>Running since</dt><dd>Not running</dd>', self.published(page))
             self.assertIn('<dt>Node release</dt><dd>None installed</dd>', self.published(page))
             self.assertIn('<ul class="tags" aria-label="This machine"><li>', self.published(page))
@@ -1502,6 +1510,83 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.run_action('tick')
         self.assertEqual(self.node_report()['running']['hostInterface'], 1)
 
+    def test_node_os_bounds_gate_selection_download_and_local_install(self):
+        self.release_store(automatic=True)
+        self.run_action('update', self.release)
+        self.run_action('releases')  # Accept a legacy index before migration.
+        host_version = self.node_report()['host']['nodeOsVersion']
+        version = host_version.removeprefix('v')
+        numbered = re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version)
+        self.publish(self.package('legacy-compatible'))
+        if numbered:
+            major, minor, patch = map(int, version.split('.'))
+            future = f'{major}.{minor + 10}.{patch}'
+            self.publish(self.package('exactly-compatible', min_node_os_version=version,
+                                      max_node_os_version=version))
+        else:
+            future = '1.10.0'
+        newest = self.package('needs-newer-os', min_node_os_version=future)
+        self.publish(newest)
+        if numbered and version != '0.0.0':
+            self.publish(self.package('exceeds-maximum', min_node_os_version='0.0.0',
+                                      max_node_os_version='0.0.0'))
+        self.run_action('tick')
+        expected = 'exactly-compatible' if numbered else 'legacy-compatible'
+        self.assertEqual(self.selected(), f'releases/{expected}')
+        self.assertTrue(self.node_running())
+        avoided = 'needs Node OS ' + future if numbered else 'requires a numbered Node OS version'
+        skipped = {item['version']: item['reason'] for item in self.node_report()['skipped']}
+        self.assertIn(avoided, skipped['needs-newer-os'])
+        if numbered and version != '0.0.0':
+            self.assertIn('supports Node OS up to 0.0.0', skipped['exceeds-maximum'])
+            self.assertTrue(all('exceeds-maximum' not in path for path in self.downloads()))
+        self.assertIn(avoided, self.run_action('fetch', 'needs-newer-os', success=False).stderr)
+        self.assertIn(avoided, self.run_action('update', newest, success=False).stderr)
+        self.assertTrue(all('needs-newer-os' not in path for path in self.downloads()))
+        self.assertEqual(self.selected(), f'releases/{expected}')
+        self.assertNotIn('needs-newer-os', (self.store_tree / 'index').read_text())
+        self.assertTrue((self.root / 'releases.index').is_file())
+        self.assertTrue((self.root / 'releases.index-v3').is_file())
+
+        # Losing the upgraded index must never put the updater back on the
+        # legacy list, even if both legacy files are still correctly signed.
+        (self.store_tree / 'index-v3').unlink()
+        refused = self.run_action('releases', success=False)
+        self.assertIn('no longer offers the accepted index format', refused.stderr)
+        self.assertEqual(self.selected(), f'releases/{expected}')
+
+    def test_bad_versioned_signature_cannot_trigger_a_legacy_index_fallback(self):
+        self.release_store(automatic=True)
+        self.run_action('update', self.release)
+        self.publish(self.package('legacy-compatible'))
+        self.publish(self.package('bounded', min_node_os_version='1.2.3'))
+        (self.store_tree / 'index-v3.sig').write_bytes(b'invalid signature')
+        result = self.run_action('releases', success=False)
+        self.assertIn('signature verification failed', result.stderr)
+        self.assertEqual(self.selected(), 'releases/one')
+        self.assertEqual(self.downloads(), [])
+        self.assertFalse(any(path.endswith('/index') for path, _ in self.store.requests))
+
+    def test_minimum_only_and_mismatched_signed_index_bounds(self):
+        self.release_store()
+        self.run_action('update', self.release)
+        version = self.node_report()['host']['nodeOsVersion'].removeprefix('v')
+        if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+            self.skipTest('requires a numbered Node OS controller build')
+        package = self.package('minimum-only', min_node_os_version='0.0.0')
+        self.publish(package)
+        index = self.store_tree / 'index-v3'
+        original = index.read_text()
+        index.write_text(original.replace('\t0.0.0\t-\n', f'\t0.0.0\t{version}\n'))
+        subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(self.key),
+                        '-out', str(index) + '.sig', str(index)], check=True, capture_output=True)
+        refused = self.run_action('fetch', 'minimum-only', success=False)
+        self.assertIn('does not match its index entry', refused.stderr)
+        self.assertEqual(self.selected(), 'releases/one')
+        self.assertTrue(self.node_running())
+        self.run_action('update', package)
+        self.assertEqual(self.selected(), 'releases/minimum-only')
+
     def serve_list(self, text):
         """Put a hand-written, correctly signed list where the store serves it."""
         (self.store_tree / 'index').write_text(text)
@@ -1526,7 +1611,10 @@ FORTIS_NATIVE_RELEASE_STORE=
                 self.assertIn(f'Release index {sequence},', self.run_action('releases').stdout)
         head = f'format=2\nsequence=20\npublished_ms={now}\nexpires_ms={later}\nchannel=stable\n'
         refused = {
-            'an unknown format': head.replace('format=2', 'format=3') + entry + '\t1\n',
+            'an unknown format': head.replace('format=2', 'format=4') + entry + '\t1\n',
+            'a versioned entry with an absent maximum column': head.replace('format=2', 'format=3') + entry + '\t1\t1.2.3\n',
+            'a maximum without a minimum': head.replace('format=2', 'format=3') + entry + '\t1\t-\t1.2.3\n',
+            'an inverted version range': head.replace('format=2', 'format=3') + entry + '\t1\t1.10.0\t1.2.3\n',
             'format 2 without its channel': f'format=2\nsequence=20\npublished_ms={now}\nexpires_ms={later}\n{entry}\t1\n',
             'header lines in another order':
                 f'format=2\nsequence=20\npublished_ms={now}\nchannel=stable\nexpires_ms={later}\n{entry}\t1\n',
@@ -1548,7 +1636,7 @@ FORTIS_NATIVE_RELEASE_STORE=
             with self.subTest(refused=reason):
                 self.serve_list(text)
                 self.assertRegex(self.run_action('releases', success=False).stderr,
-                                 'release index|invalid bounded integer')
+                                 'release index|invalid bounded integer|invalid (minimum|maximum) Node OS version')
         self.assertEqual(self.staged(), [])
 
     def test_expired_release_list_is_refused(self):
