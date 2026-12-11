@@ -5,8 +5,10 @@ set -eu
 
 [ "$#" -eq 3 ] || { echo "Usage: $0 APK_ROOT ARCHITECTURE USE_OPENRC" >&2; exit 2; }
 root=$(CDPATH='' cd -- "$1" && pwd)
-[ "$root" != / ] && [ -f "$root/lib/apk/db/installed" ] ||
-  { echo "Expected an installed APK root: $root" >&2; exit 1; }
+if [ "$root" = / ] || [ ! -f "$root/lib/apk/db/installed" ]; then
+  echo "Expected an installed APK root: $root" >&2
+  exit 1
+fi
 case "$2" in x86_64|aarch64) ;; *) echo "Unsupported architecture: $2" >&2; exit 2 ;; esac
 umask 022
 

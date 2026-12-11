@@ -7,10 +7,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
+#include <glob.h>
+#include <linux/input.h>
+#include <string_view>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -75,6 +80,38 @@ bool HasChildren(const auto &services) {
   return false;
 }
 
+// ACPI power buttons are Linux input devices. The name comes from the
+// built-in ACPI button driver and excludes keyboard power keys.
+std::vector<int> OpenPowerButtons() {
+  std::vector<int> buttons;
+  glob_t devices{};
+  if (glob("/dev/input/event*", 0, nullptr, &devices) == 0) {
+    for (std::size_t i = 0; i < devices.gl_pathc; ++i) {
+      const int fd = open(devices.gl_pathv[i], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+      if (fd < 0) continue;
+      std::array<char, 64> name{};
+      if (ioctl(fd, static_cast<int>(EVIOCGNAME(name.size() - 1)), name.data()) > 0 &&
+          std::string_view{name.data()} == "Power Button") {
+        buttons.push_back(fd);
+      } else {
+        close(fd);
+      }
+    }
+  }
+  globfree(&devices);
+  return buttons;
+}
+
+bool PowerButtonPressed(const std::vector<int> &buttons) {
+  for (const int fd : buttons) {
+    input_event event{};
+    while (read(fd, &event, sizeof(event)) == sizeof(event)) {
+      if (event.type == EV_KEY && event.code == KEY_POWER && event.value == 1) return true;
+    }
+  }
+  return false;
+}
+
 void Shutdown(auto &services, bool &booted, const sigset_t &signals, int action) {
   for (const auto &service : services) {
     if (service.pid > 0) kill(service.pid, SIGTERM);
@@ -128,12 +165,18 @@ int main() {
       {"Node OS", "/var/log/fortis-orchestrator.log",
        {"/usr/libexec/fortis/run-native-service.sh", "/etc/fortis/orchestrator.conf"}},
   }};
+  std::vector<int> power_buttons;
+  bool input_ready = false;
   bool booted = false;
   bool shutting_down = false;
   const timespec interval{1, 0};
   for (;;) {
     Reap(services, booted);
     if (!shutting_down) {
+      if (!input_ready && access("/run/fortis-mounted", F_OK) == 0) {
+        power_buttons = OpenPowerButtons();
+        input_ready = true;
+      }
       for (std::size_t i = 0; i < services.size(); ++i) {
         if ((i == 0 && booted) || (i == 3 && access("/run/fortis-mounted", F_OK) != 0) ||
             (i >= 4 && !booted)) continue;
@@ -148,11 +191,14 @@ int main() {
       }
     }
     const int signal = sigtimedwait(&signals, nullptr, &interval);
-    if (!shutting_down && (signal == SIGINT || signal == SIGTERM || signal == SIGUSR1 || signal == SIGUSR2)) {
+    const bool power_button = !shutting_down && PowerButtonPressed(power_buttons);
+    if (power_button) std::fputs("fortis-init: ACPI power button pressed\n", stderr);
+    if (!shutting_down && (power_button || signal == SIGINT || signal == SIGTERM ||
+                           signal == SIGUSR1 || signal == SIGUSR2)) {
       shutting_down = true;
       int mode = RB_AUTOBOOT;
       if (signal == SIGUSR1) mode = RB_HALT_SYSTEM;
-      if (signal == SIGUSR2) mode = RB_POWER_OFF;
+      if (power_button || signal == SIGUSR2) mode = RB_POWER_OFF;
       Shutdown(services, booted, signals, mode);
     }
   }

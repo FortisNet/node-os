@@ -8,10 +8,10 @@ files=$(CDPATH='' cd -- "$(dirname -- "$0")/files" && pwd)
 
 cd "$root"
 for identity in passwd group shadow; do
-  [ ! -e "etc/$identity" ] && [ ! -L "etc/$identity" ] || {
+  if [ -e "etc/$identity" ] || [ -L "etc/$identity" ]; then
     echo "Package unexpectedly provides etc/$identity" >&2
     exit 1
-  }
+  fi
 done
 install -d -m 755 bin boot dev dev/pts dev/shm etc etc/apk etc/profile.d home \
   lib media mnt opt proc run run/lock sbin srv sys usr/bin usr/sbin usr/local/bin \

@@ -161,7 +161,9 @@ log, then inspect the configured init and provisioning profile.
 
 [`fortis-init`](../image/kernel/fortis-init.cpp) starts as process 1. It
 reaps and restarts services, sets up the serial and VGA login prompts and
-ends services on shutdown. [`vm-start.sh`](../image/files/vm-start.sh)
+ends services on shutdown. It also listens for the hypervisor’s ACPI power
+button so a provider-initiated shutdown can stop services and unmount the
+boot and state volumes. [`vm-start.sh`](../image/files/vm-start.sh)
 prepares mounts, cgroup v2, mdev, root expansion and the firewall. SSH,
 chrony and Node start after successful one-shot configuration. Review the
 console plus `/var/log/fortis-orchestrator.log`, `fortis-clock.log` and
@@ -238,7 +240,11 @@ Stage the resulting snapshot through FortisNet/packages and commit its new index
 The container and fallback VM locks continue to select the standard packages.
 
 The manual Actions build accepts the corresponding `image_profile` and
-runs the existing SBOM and six-boot jobs. The Fortis provisioning checks run
+runs the existing SBOM and six-boot jobs. Select `no-apk-busybox` once
+the signed snapshot containing the reduced revision is pinned. Manual
+runs use a qualification build even when dispatched on a tag. The VM
+checks exercise the ACPI power button on profiles using Fortis init.
+The Fortis provisioning checks run
 QEMU inside a Docker container with networking disabled. They enable
 `FORTIS_BOOT_DHCP_ROUTE=1` to verify that DHCP supplies a default IPv4
 route and a resolver address. Publish from a clean committed
@@ -336,3 +342,30 @@ present after remount and the public health endpoint remained healthy.
 Local evidence is under `dist/digitalocean-fortis-qualification/`,
 including `automatic-reboot-summary.json`, the guest and HTTPS health
 reports, the two deployed script digests, and `efi-read-only-check.txt`.
+
+
+## Signed snapshot and default-image gates
+
+The reduced x86-64 package revision is `1.37.0_p1-r1`. The repository
+snapshot includes the standard BusyBox revision used by the containers
+and single-disk VM. The production APK key signed both architecture
+indexes locally. The SHA-256 manifest and package trees are in
+`dist/busybox-release-qualification/production-signed-snapshot/`.
+The normal downloader and offline installer can qualify an unpublished
+snapshot through a local HTTPS mirror and a disposable copy of the
+source tree.
+
+The candidate for the existing single-disk VM deployment is
+`fortis-provision`, which keeps persistent state on the VM disk. The
+`no-apk-busybox` profile requires a separate ext4 volume labelled
+`fortis-state` on first boot and after replacement. Use the state-volume
+replacement and rollback checks for that profile.
+
+Before changing the default, qualify the corrected single-disk image on
+DigitalOcean, including a provider-initiated shutdown, console access,
+SSH, persistent identity and public HTTPS on the subsequent boot. Use
+the exact release inputs for the clean-runner comparison. When publishing
+is authorized, pin the immutable signed snapshot, check its indexes from
+the package endpoint, and complete the image SBOM, signing and build
+provenance jobs. APK repository signing and image signing are separate
+steps.

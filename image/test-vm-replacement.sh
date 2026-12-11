@@ -42,13 +42,18 @@ boot "$replacement" "$4" replacement verify
 [ "$(image_value apk replacement)" = absent ] ||
   { echo 'The replacement image still has on-host APK.' >&2; exit 1; }
 boot "$source" "$2" rollback verify
-[ -n "$(identity source)" ] && [ "$(identity source)" = "$(identity replacement)" ] &&
-  [ "$(identity source)" = "$(identity rollback)" ] ||
-  { echo 'Node identity changed during replacement or rollback.' >&2; exit 1; }
-[ "$(image_value boot_id source)" != "$(image_value boot_id replacement)" ] &&
-  [ "$(image_value boot_id replacement)" != "$(image_value boot_id rollback)" ] &&
-  [ "$(image_value kernel_root_partuuid source)" != "$(image_value kernel_root_partuuid replacement)" ] ||
-  { echo 'The test did not observe distinct guest boots and root disks.' >&2; exit 1; }
+original_identity=$(identity source)
+if [ -z "$original_identity" ] || [ "$original_identity" != "$(identity replacement)" ] ||
+  [ "$original_identity" != "$(identity rollback)" ]; then
+  echo 'Node identity changed during replacement or rollback.' >&2
+  exit 1
+fi
+if [ "$(image_value boot_id source)" = "$(image_value boot_id replacement)" ] ||
+  [ "$(image_value boot_id replacement)" = "$(image_value boot_id rollback)" ] ||
+  [ "$(image_value kernel_root_partuuid source)" = "$(image_value kernel_root_partuuid replacement)" ]; then
+  echo 'The test did not observe distinct guest boots and root disks.' >&2
+  exit 1
+fi
 
 docker run --rm --platform linux/amd64 --network none -v "$scratch:/state:ro" \
   "$disk_tools" e2fsck -fn /state/data.ext4 > "$report/state-fsck.txt"

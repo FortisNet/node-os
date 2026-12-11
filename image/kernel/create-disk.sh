@@ -7,7 +7,10 @@ root=$1
 kernel=$2
 limine=$3
 output=$4
-[ ! -e "$output" ] && [ ! -L "$output" ] || { echo "Disk already exists: $output" >&2; exit 1; }
+if [ -e "$output" ] || [ -L "$output" ]; then
+  echo "Disk already exists: $output" >&2
+  exit 1
+fi
 work=$(mktemp -d)
 stage=$(mktemp "$(dirname -- "$output")/.fortis-disk.XXXXXXXX")
 trap 'rm -rf -- "$work"; rm -f -- "$stage"' EXIT

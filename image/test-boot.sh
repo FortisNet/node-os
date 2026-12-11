@@ -13,6 +13,7 @@ kernel=$2 firmware=$3 bus=$4 report=$5
 port=${FORTIS_BOOT_SSH_PORT:-22220}
 limit=${FORTIS_BOOT_TIMEOUT:-240}
 check_reboot=${FORTIS_BOOT_REBOOT:-0}
+check_acpi=${FORTIS_BOOT_ACPI_POWEROFF:-0}
 check_dhcp_route=${FORTIS_BOOT_DHCP_ROUTE:-0}
 restrict_network=on
 case "$check_dhcp_route" in
@@ -24,6 +25,7 @@ state_disk=${FORTIS_BOOT_STATE_DISK:-}
 state_proof=${FORTIS_BOOT_STATE_PROOF:-}
 case "$port:$limit" in *[!0-9:]*) echo "Expected numeric port and timeout" >&2; exit 2 ;; esac
 case "$check_reboot" in 0|1) ;; *) echo "FORTIS_BOOT_REBOOT must be 0 or 1." >&2; exit 2 ;; esac
+case "$check_acpi" in 0|1) ;; *) echo "FORTIS_BOOT_ACPI_POWEROFF must be 0 or 1." >&2; exit 2 ;; esac
 case "$state_proof" in
   '') ;;
   write|verify) [ -n "$state_disk" ] || { echo "The proof needs a state disk." >&2; exit 2; } ;;
@@ -71,10 +73,18 @@ qemu-img create -q -f qcow2 -F qcow2 -b "$disk" "$tmp/boot.qcow2"
 # Give first boot room to grow the root partition and pass its disk check.
 qemu-img resize -q "$tmp/boot.qcow2" +1G
 set -- -machine q35 -accel "${FORTIS_QEMU_ACCEL:-tcg}" -cpu "${FORTIS_QEMU_CPU:-max}" \
-  -smp "${FORTIS_QEMU_SMP:-2}" -m 2048 -display none -monitor none \
+  -smp "${FORTIS_QEMU_SMP:-2}" -m 2048 -display none \
   -serial "file:$report/serial.log" \
   -netdev "user,id=net,restrict=$restrict_network,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-pci,netdev=net \
   -drive "if=none,id=root,format=qcow2,file=$tmp/boot.qcow2"
+if [ "$check_acpi" -eq 1 ]; then
+  mkfifo "$tmp/monitor.in" "$tmp/monitor.out"
+  # Hold both ends open so neither QEMU nor the test blocks opening a FIFO.
+  exec 3<>"$tmp/monitor.in" 4<>"$tmp/monitor.out"
+  set -- "$@" -monitor "pipe:$tmp/monitor"
+else
+  set -- "$@" -monitor none
+fi
 if [ "$check_reboot" -eq 0 ]; then set -- "$@" -no-reboot; fi
 case "$firmware" in
   uefi)
@@ -190,7 +200,7 @@ identity() {
 reboot_probe() {
   original_boot=$(sed -n 's/^boot_id=//p' "$report/health.txt")
   original_identity=$(identity "$report/health.txt")
-  [ -n "$original_boot" ] && [ -n "$original_identity" ] || fail "missing pre-reboot state"
+  if [ -z "$original_boot" ] || [ -z "$original_identity" ]; then fail "missing pre-reboot state"; fi
   guest_ssh 'doas reboot' >>"$report/ssh.log" 2>&1 || true
   reboot_deadline=$(($(date +%s) + limit))
   while [ "$(date +%s)" -lt "$reboot_deadline" ]; do
@@ -221,13 +231,28 @@ finish_state_check() {
         fail "replacement did not preserve the state-volume proof"
       ;;
   esac
-  guest_ssh 'doas poweroff' >>"$report/ssh.log" 2>&1 || true
+}
+
+poweroff_guest() {
+  if [ "$check_acpi" -eq 1 ]; then
+    printf 'system_powerdown\n' >&3
+  else
+    guest_ssh 'doas poweroff' >>"$report/ssh.log" 2>&1 || true
+  fi
   shutdown_deadline=$(($(date +%s) + limit))
   while kill -0 "$pid" 2>/dev/null && [ "$(date +%s)" -lt "$shutdown_deadline" ]; do sleep 1; done
-  if kill -0 "$pid" 2>/dev/null; then fail "guest did not release the state volume"; fi
+  if kill -0 "$pid" 2>/dev/null; then fail "guest did not power off"; fi
   wait "$pid" || fail "guest failed during shutdown"
   pid=
   grep -q 'Power down' "$report/serial.log" || fail "guest did not power down cleanly"
+  if [ "$check_acpi" -eq 1 ]; then
+    grep -Fq 'fortis-init: ACPI power button pressed' "$report/serial.log" ||
+      fail "Fortis init did not observe the power button"
+    if grep -Eq 'fortis-init: (unmount |remount root)' "$report/serial.log"; then
+      fail "Fortis init could not finish filesystem shutdown"
+    fi
+    printf '%s/%s: powered off through the ACPI power button\n' "$firmware" "$bus"
+  fi
 }
 
 deadline=$(($(date +%s) + limit))
@@ -258,6 +283,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
       printf '%s/%s: healthy Node OS (%s)\n' "$firmware" "$bus" "$kernel"
       if [ "$check_reboot" -eq 1 ]; then reboot_probe; fi
       if [ -n "$state_disk" ]; then finish_state_check; fi
+      if [ -n "$state_disk" ] || [ "$check_acpi" -eq 1 ]; then poweroff_guest; fi
       exit 0
     fi
   fi

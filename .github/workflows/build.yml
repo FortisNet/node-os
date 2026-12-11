@@ -19,7 +19,7 @@ on:
         description: Image profile to qualify without publishing
         type: choice
         default: seeded
-        options: [seeded, direct, fortis-init, fortis-provision, state-volume, no-apk]
+        options: [seeded, direct, fortis-init, fortis-provision, state-volume, no-apk, no-apk-busybox]
 permissions:
   contents: read
 concurrency:
@@ -54,6 +54,7 @@ jobs:
             refs/heads/main) version=$short; if [ "$EVENT" = push ]; then channel=edge; else channel=none; fi ;;
             *) version=$short channel=none ;;
           esac
+          if [ "$EVENT" = workflow_dispatch ]; then version=$short; channel=none; fi
           if [ "$channel" = edge ]; then
             # Compile the pending release version into the artifacts so the
             # tag can publish those exact bytes once the main build passes.
@@ -251,6 +252,7 @@ jobs:
             fortis-provision) export FORTIS_VM_PROVISION=1; tag=$tag-direct-init-provision ;;
             state-volume) export FORTIS_VM_STATE_VOLUME=1; tag=$tag-direct-init-provision-state ;;
             no-apk) export FORTIS_VM_NO_APK=1; tag=$tag-direct-init-provision-state-no-apk ;;
+            no-apk-busybox) export FORTIS_VM_NO_APK=1 FORTIS_VM_BUSYBOX=1; tag=$tag-direct-init-provision-state-no-apk-busybox-vm ;;
             *) exit 2 ;;
           esac
           ./image/build-image.sh dist/node-release image/release-public.pem "dist/$VERSION"
@@ -429,8 +431,9 @@ jobs:
           FIRMWARE: ${{ matrix.firmware }}
           BUS: ${{ matrix.bus }}
           IMAGE_PROFILE: ${{ inputs.image_profile || 'seeded' }}
-          FORTIS_BOOT_JSON_METADATA: ${{ (inputs.image_profile == 'fortis-provision' || inputs.image_profile == 'state-volume' || inputs.image_profile == 'no-apk') && '1' || '0' }}
-          FORTIS_BOOT_REBOOT: ${{ (((inputs.image_profile == 'fortis-init' || inputs.image_profile == 'fortis-provision') && matrix.bus == 'virtio-blk') || inputs.image_profile == 'state-volume' || inputs.image_profile == 'no-apk') && '1' || '0' }}
+          FORTIS_BOOT_JSON_METADATA: ${{ (inputs.image_profile == 'fortis-provision' || inputs.image_profile == 'state-volume' || inputs.image_profile == 'no-apk' || inputs.image_profile == 'no-apk-busybox') && '1' || '0' }}
+          FORTIS_BOOT_ACPI_POWEROFF: ${{ contains(fromJSON('["fortis-init", "fortis-provision", "state-volume", "no-apk", "no-apk-busybox"]'), inputs.image_profile) && '1' || '0' }}
+          FORTIS_BOOT_REBOOT: ${{ (((inputs.image_profile == 'fortis-init' || inputs.image_profile == 'fortis-provision') && matrix.bus == 'virtio-blk') || inputs.image_profile == 'state-volume' || inputs.image_profile == 'no-apk' || inputs.image_profile == 'no-apk-busybox') && '1' || '0' }}
         run: |
           set -- dist/image/fortis-node-os-x86_64-*.qcow2
           [ "$#" -eq 1 ]
@@ -440,7 +443,7 @@ jobs:
           mkdir -p build-boot "$RUNNER_TEMP/boot-state"
           if [ "$FORTIS_BOOT_JSON_METADATA" = 1 ]; then export FORTIS_BOOT_DHCP_ROUTE=1; fi
           case "$IMAGE_PROFILE" in
-            state-volume|no-apk)
+            state-volume|no-apk|no-apk-busybox)
               truncate -s 512M "$RUNNER_TEMP/boot-state/data.ext4"
               mkfs.ext4 -q -F -L fortis-state "$RUNNER_TEMP/boot-state/data.ext4"
               export FORTIS_BOOT_STATE_DISK=/state/data.ext4
