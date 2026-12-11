@@ -37,6 +37,9 @@ void SaveUpdatePlan(const fs::path& file, const UpdatePlan& plan);
 
 /** "needs host interface 2; this Node OS offers 1 to 1". */
 std::string InterfaceRefusal(unsigned needed);
+/** Empty when both the release's interface and Node OS version bounds are met. */
+std::string CompatibilityRefusal(unsigned host_interface, const NodeOsVersionRange& versions,
+                                 std::string_view installed);
 
 struct ReleaseChoice {
   // The newest release this host can run: the last entry of the list whose
@@ -47,8 +50,8 @@ struct ReleaseChoice {
   std::vector<SkippedRelease> skipped;
 };
 /** Choose from a list that has already been verified. The list is ordered
- * oldest first; nothing is compared but the host interface. */
-ReleaseChoice ChooseRelease(const ReleaseIndex& index);
+ * oldest first. The installed host version is from the orchestrator build. */
+ReleaseChoice ChooseRelease(const ReleaseIndex& index, std::string_view installed);
 
 /** A number from 0 to `bound - 1`, each equally likely, from the kernel's
  * random source: not from the clock, so that hosts started in the same

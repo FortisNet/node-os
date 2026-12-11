@@ -32,15 +32,18 @@ architecture the release was built for, taken from its manifest: `x86_64` or
 `aarch64`. Each has its own list, and a host reads only its own, so publish
 a version once per architecture.
 
-The list is written in format 2: besides the releases it names its channel
+The legacy list is written in format 2: besides the releases it names its channel
 (`--channel`, default `stable`), the day it stops being valid
 (`--expires-days`, default 30) and, for every release, the host interface
 the release needs, read from its manifest (`host_interface`, 1 when the
 manifest has none). Publish again before a list expires, even when there is
 no new release: hosts refuse an expired list. `--format 1` writes the older
-list, which has none of the three.
+list, which has none of the three. A bounded release creates a separate
+format 3 index with Node OS version bounds (index-v3 for a tree store,
+index-v3-ARCH for a flat store). The legacy list only contains releases
+without bounds. Both lists are refreshed when a versioned index exists.
 
-The list's sequence grows by one with every publication. Hosts refuse a
+The sequence grows with every publication. Hosts refuse a
 list with a lower sequence than one they have accepted, so never restore an
 old copy of this folder and publish from it: the sequence would repeat.
 """
@@ -58,17 +61,47 @@ CHANNELS = ('stable', 'edge')
 DAY_MS = 24 * 3600 * 1000
 
 
-def read_index(path: Path):
-    """The sequence and the entries of an existing list, of either format."""
+def read_index(path: Path, *, versioned=False):
+    """Return the sequence and normalized entries of an existing list."""
     if not path.is_file():
         return 0, []
     lines = path.read_text().splitlines()
-    header = {'format=1': 3, 'format=2': 5}.get(lines[0] if lines else '')
-    if header is None or len(lines) < header or not lines[1].startswith('sequence='):
+    header = {'format=1': 3, 'format=2': 5, 'format=3': 5}.get(lines[0] if lines else '')
+    if (header is None or len(lines) < header or not lines[1].startswith('sequence=')
+            or versioned != (lines[0] == 'format=3')):
         raise SystemExit(f'{path} is not a release list this tool understands')
+    columns = {'format=1': 4, 'format=2': 5, 'format=3': 7}[lines[0]]
     entries = [line.split('\t') for line in lines[header:]]
-    # A format 1 list says nothing about host interfaces, which means 1.
-    return int(lines[1].split('=', 1)[1]), [entry + ['1'] if len(entry) == 4 else entry for entry in entries]
+    if any(len(entry) != columns for entry in entries):
+        raise SystemExit(f'{path} has a malformed entry')
+    if columns == 4:
+        entries = [entry + ['1'] for entry in entries]
+    if columns <= 5:
+        entries = [entry + ['-', '-'] for entry in entries]
+    return int(lines[1].split('=', 1)[1]), entries
+
+
+def version_bound(value):
+    if not re.fullmatch(r'(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}', value):
+        raise SystemExit('the manifest has an invalid Node OS version bound')
+    return tuple(map(int, value.split('.')))
+
+
+def write_index(index, entries, sequence, stamp, channel, expires_days, key, index_format):
+    text = f'format={index_format}\nsequence={sequence}\npublished_ms={stamp}\n'
+    if index_format != 1:
+        text += f'expires_ms={stamp + expires_days * DAY_MS}\nchannel={channel}\n'
+    columns = {1: 4, 2: 5, 3: 7}[index_format]
+    text += ''.join('\t'.join(entry[:columns]) + '\n' for entry in entries)
+    if len(entries) > 1000 or len(text.encode()) > 256 * 1024:
+        raise SystemExit('the list exceeds the host index limits')
+    # Replacing the signature first can briefly produce a mismatch. A host
+    # retries it and never sees an incorrect pair that verifies.
+    pending = index.with_name(index.name + '.pending')
+    pending.write_text(text)
+    subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key), '-out', str(index) + '.sig', str(pending)],
+                   check=True)
+    pending.replace(index)
 
 
 def publish(store: Path, release: Path, key: Path, now_ms=None, *, channel='stable', expires_days=30,
@@ -94,18 +127,48 @@ def publish(store: Path, release: Path, key: Path, now_ms=None, *, channel='stab
         raise SystemExit('the manifest names an invalid host interface')
     if index_format == 1 and host_interface != '1':
         raise SystemExit('a format 1 list cannot hold a release that needs a host interface other than 1')
+    minimum = fields.get('min_node_os_version')
+    maximum = fields.get('max_node_os_version')
+    if (fields.get('format') == '3') != (minimum is not None) or (maximum is not None and minimum is None):
+        raise SystemExit('Node OS version bounds require a format 3 manifest with a minimum')
+    if minimum is not None:
+        low = version_bound(minimum)
+        if maximum is not None and version_bound(maximum) < low:
+            raise SystemExit('the maximum Node OS version is below the minimum')
     binary = (release / 'fortis-node').read_bytes()
     if hashlib.sha256(binary).hexdigest() != fields['sha256'] or len(binary) != int(fields['bytes']):
         raise SystemExit('the executable does not match its manifest')
     if layout == 'tree':
         folder = store / architecture
         target, index = folder / 'releases' / version, folder / 'index'
+        versioned_index = folder / 'index-v3'
         names = {name: name for name in FILES}
     else:
         folder = store / f'node-channel-{channel}'
         target, index = store / version, folder / f'index-{architecture}'
+        versioned_index = folder / f'index-v3-{architecture}'
         names = {'fortis-node': f'fortis-node-{architecture}', 'manifest': f'fortis-node-{architecture}.manifest',
                  'manifest.sig': f'fortis-node-{architecture}.manifest.sig'}
+    sequence, legacy = read_index(index)
+    versioned_sequence, entries = read_index(versioned_index, versioned=True)
+    use_versioned = versioned_sequence != 0 or minimum is not None
+    if use_versioned and index_format == 1:
+        raise SystemExit('a versioned channel cannot be published as a format 1 list')
+    if versioned_sequence:
+        projection = [entry for entry in entries if entry[5] == '-']
+        if legacy != projection[:len(legacy)]:
+            raise SystemExit('legacy and versioned indexes disagree on release history')
+    else:
+        entries = legacy
+    entry = ['release', version, hashlib.sha256(manifest).hexdigest(), str(len(binary)), host_interface,
+             minimum or '-', maximum or '-']
+    existing = next((item for item in entries if item[1] == version), None)
+    if existing is None:
+        entries.append(entry)
+    elif existing != entry:
+        raise SystemExit('a listed version cannot be replaced with different content')
+    if index_format == 1 and any(item[4] != '1' for item in entries):
+        raise SystemExit('a format 1 list cannot hold a release that needs a host interface other than 1')
     folder.mkdir(parents=True, exist_ok=True)
     target.mkdir(parents=True, exist_ok=True)
     if all((target / names[name]).exists() for name in FILES):
@@ -114,28 +177,13 @@ def publish(store: Path, release: Path, key: Path, now_ms=None, *, channel='stab
     else:
         for name in FILES:
             shutil.copyfile(release / name, target / names[name])
-    sequence, entries = read_index(index)
-    if not any(entry[1] == version for entry in entries):
-        entries.append(['release', version, hashlib.sha256(manifest).hexdigest(), str(len(binary)), host_interface])
-    sequence += 1
+    sequence = max(sequence, versioned_sequence) + 1
     stamp = int(time.time() * 1000) if now_ms is None else now_ms
-    if index_format == 1:
-        if any(entry[4] != '1' for entry in entries):
-            raise SystemExit('a format 1 list cannot hold a release that needs a host interface other than 1')
-        text = f'format=1\nsequence={sequence}\npublished_ms={stamp}\n' + ''.join(
-            '\t'.join(entry[:4]) + '\n' for entry in entries)
-    else:
-        text = (f'format=2\nsequence={sequence}\npublished_ms={stamp}\nexpires_ms={stamp + expires_days * DAY_MS}\n'
-                f'channel={channel}\n' + ''.join('\t'.join(entry) + '\n' for entry in entries))
-    # The signature is replaced first and the list last: a host that reads
-    # between the two sees a mismatch and tries again, never a wrong pairing
-    # that verifies.
-    pending = index.with_name(index.name + '.pending')
-    pending.write_text(text)
-    subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key), '-out', str(index) + '.sig', str(pending)],
-                   check=True)
-    pending.replace(index)
-    return sequence
+    if use_versioned:
+        write_index(versioned_index, entries, sequence + 1, stamp, channel, expires_days, key, 3)
+    write_index(index, [item for item in entries if item[5] == '-'], sequence,
+                stamp, channel, expires_days, key, index_format)
+    return sequence + int(use_versioned)
 
 
 def main():

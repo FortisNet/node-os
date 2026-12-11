@@ -155,7 +155,7 @@ tag such as `0.0.2` and holds `fortis-node-x86_64` and
 `fortis-node-aarch64`, plus the
 `.manifest` and `.manifest.sig` files for each. The `node-channel-stable`
 and `node-channel-edge` releases in that repository hold `index-x86_64`,
-`index-aarch64`, and their `.sig` files.
+`index-aarch64`, their `index-v3-ARCH` counterparts and signatures.
 [Node release guide](https://github.com/FortisNet/node/blob/main/docs/releasing-node.md#where-releases-belong)
 
 `image/node-release.conf` is an image build input. Its `source` for an
@@ -177,7 +177,7 @@ gh api --paginate 'repos/FortisNet/node-os/releases?per_page=100' \
     .[] |
     select((.tag_name | test("^node-|^commit-[0-9a-f]{40}$|^[0-9]+[.][0-9]+[.][0-9]+$"))
       or any(.assets[]; .name | test(
-        "^fortis-node-(x86_64|aarch64)([.]manifest([.]sig)?)?$|^index-(x86_64|aarch64)([.]sig)?$"
+        "^fortis-node-(x86_64|aarch64)([.]manifest([.]sig)?)?$|^index-(v3-)?(x86_64|aarch64)([.]sig)?$"
       ))) |
     {tag: .tag_name, draft: .draft, assets: [.assets[].name]}'
 ```
