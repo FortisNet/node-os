@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <cstring>
 #include <netinet/in.h>
+#include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 
@@ -49,6 +50,20 @@ std::string List(const std::vector<std::string>& values) {
   std::string out = "[";
   for (const auto& value : values) out += (out.size() > 1 ? "," : "") + Quote(value);
   return out + "]";
+}
+
+void ShareSandboxControl() {
+  // Give the broker's per-job mounts their own propagation source.
+  if (mount(nullptr, kSandboxControl, nullptr, MS_SHARED, nullptr) == 0) return;
+  if (errno != EINVAL) Check(-1, "share sandbox control mount");
+  Check(mount(kSandboxControl, kSandboxControl, nullptr, MS_BIND | MS_REC, nullptr), "bind sandbox control directory");
+  try {
+    Check(mount(nullptr, kSandboxControl, nullptr, MS_PRIVATE, nullptr), "isolate sandbox control mount");
+    Check(mount(nullptr, kSandboxControl, nullptr, MS_SHARED, nullptr), "share sandbox control mount");
+  } catch (...) {
+    (void)umount2(kSandboxControl, MNT_DETACH);
+    throw;
+  }
 }
 
 // Calls a process with no capabilities cannot use legitimately. They fail
@@ -381,6 +396,7 @@ void Keeper::Launch(Child& child, const NodeContainer& container,
                     const std::vector<std::pair<unsigned, int>>& listeners) {
   Require(child.crun <= 0 && !child.running, "container already running");
   Require(listeners.size() <= 8, "too many inherited listeners");
+  if (container.sandbox_endpoints) ShareSandboxControl();
   Forget(child.id);
   const auto bundle = plan_.root / "run" / child.id;
   Directory(bundle, 0700);
@@ -831,9 +847,13 @@ std::string NodeOciConfig(const NodeContainer& container, const fs::path& rootfs
   auto env = container.env;
   if (!listen_fds.empty()) env.push_back("FORTIS_LISTEN_FDS=" + std::string(listen_fds));
   std::string mounts;
-  for (const auto& mount : container.mounts)
+  for (const auto& mount : container.mounts) {
+    auto options = mount.options;
+    if (container.sandbox_endpoints && mount.type == "bind" && mount.destination != kSandboxControl)
+      options.push_back("rprivate");
     mounts += std::string(mounts.empty() ? "" : ",") + R"({"destination":)" + Quote(mount.destination) + R"(,"type":)" +
-              Quote(mount.type) + R"(,"source":)" + Quote(mount.source) + R"(,"options":)" + List(mount.options) + "}";
+              Quote(mount.type) + R"(,"source":)" + Quote(mount.source) + R"(,"options":)" + List(options) + "}";
+  }
   std::string out = R"({"ociVersion":"1.0.2","process":{"terminal":false,"user":{"uid":)" +
                     std::to_string(container.user) + R"(,"gid":)" + std::to_string(container.user) + R"(},"args":)";
   out += List(container.args) + R"(,"env":)" + List(env);
@@ -841,7 +861,10 @@ std::string NodeOciConfig(const NodeContainer& container, const fs::path& rootfs
          R"(,"noNewPrivileges":true,"rlimits":[{"type":"RLIMIT_CORE","hard":0,"soft":0},)"
          R"({"type":"RLIMIT_NOFILE","hard":65536,"soft":65536}]},"root":{"path":)";
   out += Quote(rootfs.string()) + R"(,"readonly":true},"hostname":)" + Quote(hostname) + R"(,"mounts":[)" + mounts;
-  out += R"(],"linux":{"namespaces":[{"type":"pid"},{"type":"mount"},{"type":"ipc"},{"type":"uts"},{"type":"cgroup"})";
+  out += R"(],"linux":{)";
+  // Preserve incoming propagation on crun's inherited mounts while it sets up the bind.
+  if (container.sandbox_endpoints) out += R"("rootfsPropagation":"rslave",)";
+  out += R"("namespaces":[{"type":"pid"},{"type":"mount"},{"type":"ipc"},{"type":"uts"},{"type":"cgroup"})";
   if (!container.host_network) out += R"(,{"type":"network"})";
   out += R"(],"cgroupsPath":)" + Quote(cgroup) + R"(,"resources":{"memory":{"limit":)" +
          std::to_string(container.memory_bytes) + R"(},"pids":{"limit":)" + std::to_string(container.tasks) + "}}";
