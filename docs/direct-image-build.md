@@ -415,7 +415,10 @@ returned 200 before and after, and the kernel reported no filesystem
 recovery warnings. The qualification record is in
 `dist/digitalocean-fortis-qualification/fresh-test5/summary.json`.
 
-When publishing is authorized, pin the immutable signed snapshot,
-check its indexes from the package endpoint, and complete the image
-SBOM, signing and build provenance jobs. APK repository signing and
-image signing are separate steps.
+The signed snapshot was published as `2026-12-11.1` and
+[`image/apk-snapshot.conf`](../image/apk-snapshot.conf) pins its two
+verified HTTPS indexes. The default profile selects the standard packages.
+The `no-apk-busybox` profile selects the reduced x86-64 revision.
+Complete hosted and cloud qualification on the resulting images before
+changing the default. The OS release pipeline produces its own signed
+checksums, SBOMs and build provenance.
