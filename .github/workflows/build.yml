@@ -18,7 +18,7 @@ on:
       image_profile:
         description: Image profile to qualify without publishing
         type: choice
-        default: fortis-provision
+        default: no-apk-busybox
         options: [direct, fortis-init, fortis-provision, state-volume, no-apk, no-apk-busybox]
 permissions:
   contents: read
@@ -47,7 +47,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
-          IMAGE_PROFILE: ${{ inputs.image_profile || 'fortis-provision' }}
+          IMAGE_PROFILE: ${{ inputs.image_profile || 'no-apk-busybox' }}
         run: |
           commit=$(git rev-parse HEAD)
           short=$(printf '%.12s' "$commit")
@@ -258,7 +258,11 @@ jobs:
             *) exit 2 ;;
           esac
           ./image/build-image.sh dist/node-release image/release-public.pem "dist/$VERSION"
-          sed -n 's/^url=/APK snapshot: /p' image/apk-snapshot.conf >> "$GITHUB_STEP_SUMMARY"
+          snapshot_pin=image/apk-snapshot.conf
+          case "$IMAGE_PROFILE" in
+            no-apk|no-apk-busybox) snapshot_pin=image/apk-runtime-snapshot.conf ;;
+          esac
+          sed -n 's/^url=/APK snapshot: /p' "$snapshot_pin" >> "$GITHUB_STEP_SUMMARY"
           echo "commit=$tag" >> "$GITHUB_OUTPUT"
       # The next four steps each download their tool (syft or grype) from a
       # GitHub release. That server now and then answers with an error for a

@@ -25,7 +25,7 @@
 # adds the Linux kernel, Limine and its own GPT and EFI partitions.
 #
 # System packages come from the published snapshot pinned in
-# image/apk-snapshot.conf. Assembly verifies the signatures and installs the
+# image/apk-runtime-snapshot.conf for the default profile. Assembly verifies the signatures and installs the
 # locked inventory with networking disabled. Fortis owns partitioning and
 # first-boot configuration. The x86 disk gets its kernel and
 # Limine from the signed packages; FORTIS_KERNEL_ARTIFACTS optionally supplies
@@ -37,7 +37,7 @@
 # FORTIS_VM_STATE_VOLUME=1 also requires a dedicated ext4 state volume.
 # FORTIS_VM_NO_APK=1 selects the state-volume VM and containers without on-host APK.
 # FORTIS_VM_BUSYBOX=1 selects the reduced BusyBox from the signed snapshot.
-# With no profile flags, build the single-disk Fortis provisioning image.
+# With no profile flags, build the APK-free state-volume image with reduced BusyBox.
 # FORTIS_RUNTIME_SNAPSHOT points to a local signed candidate for APK-free
 # qualification. Builds from it are marked as modified. In this mode only,
 # FORTIS_RUNTIME_ARCH can narrow a build to aarch64 or x86_64.
@@ -78,7 +78,8 @@ done
 
 # The default VM keeps the established provisioning and recovery behavior.
 if [ -z "${FORTIS_DIRECT_ROOTFS+x}${FORTIS_DIRECT_VM+x}${FORTIS_VM_INIT+x}${FORTIS_VM_PROVISION+x}${FORTIS_VM_STATE_VOLUME+x}${FORTIS_VM_NO_APK+x}" ]; then
-  FORTIS_VM_PROVISION=1
+  FORTIS_VM_NO_APK=1
+  FORTIS_VM_BUSYBOX=1
 fi
 
 case "${FORTIS_DIRECT_ROOTFS:-0}" in
@@ -126,9 +127,14 @@ case "${FORTIS_VM_BUSYBOX:-0}" in
 esac
 output_dir=${FORTIS_IMAGE_DIR:-$image_dir/../dist/image}
 snapshot_pin=$image_dir/apk-snapshot.conf
-snapshot_url=$(field url "$snapshot_pin")
+package_locks=$image_dir/package-locks
 apk_public_key=$image_dir/apk-repository-public.pem
 apk_legacy_keys=$image_dir/apk-vendor-keys
+if [ "$vm_no_apk" = yes ]; then
+  snapshot_pin=$image_dir/apk-runtime-snapshot.conf
+  package_locks=$package_locks/runtime
+fi
+snapshot_url=$(field url "$snapshot_pin")
 runtime_snapshot=${FORTIS_RUNTIME_SNAPSHOT:-}
 build_architectures="x86_64 aarch64"
 if [ -n "${FORTIS_RUNTIME_ARCH:-}" ]; then
@@ -251,7 +257,7 @@ container_tag=fortis-node-os:$short-$architecture
 if [ "$2" = no ]; then output_name=${container_name%.docker.tar.gz}.container; fi
 
 index_sha256=$(field "${architecture}_index_sha256" "$snapshot_pin")
-lock=$image_dir/package-locks/$architecture.tsv
+lock=$package_locks/$architecture.tsv
 if [ -n "$runtime_snapshot" ]; then
   lock=$runtime_snapshot/$architecture.tsv
   index_sha256=$(digest "$runtime_snapshot/$architecture/Packages.adb")
@@ -297,7 +303,7 @@ fi
 snapshot=$work/$architecture
 if [ "$use_vm_busybox" = yes ]; then
   vm_lock=$work/$architecture.busybox-vm.tsv
-  vm_versions=$image_dir/package-locks/busybox-vm.tsv
+  vm_versions=$package_locks/busybox-vm.tsv
   if [ -n "$runtime_snapshot" ]; then
     vm_versions=$runtime_snapshot/busybox-vm.tsv
     [ -s "$vm_versions" ] || { echo 'The candidate is missing the reduced BusyBox lock.' >&2; exit 2; }
@@ -312,8 +318,8 @@ if [ "$use_vm_busybox" = yes ]; then
   # The container still uses the standard BusyBox package revision.
   snapshot=$snapshot-vm
 fi
-if [ -n "$runtime_snapshot" ]; then
-  # The candidate profile is intended to exercise the source-built closure.
+if [ "$vm_no_apk" = yes ]; then
+  # Whole-image maintenance uses only Fortis-built packages.
   awk -F '\t' '
     FILENAME == ARGV[1] { inherited[$1,$2]=1; next }
     ($1,$2) in inherited {
@@ -322,6 +328,8 @@ if [ -n "$runtime_snapshot" ]; then
     }
     END { exit failed }
   ' "$image_dir/package-locks/$architecture.vendor.tsv" "$lock"
+fi
+if [ -n "$runtime_snapshot" ]; then
   snapshot=$runtime_snapshot
 elif [ ! -d "$snapshot" ]; then
   stage_lock=$lock
@@ -337,6 +345,10 @@ elif [ ! -d "$snapshot" ]; then
     "$snapshot_url" "$architecture" "$stage_lock" "$index_sha256" "$snapshot")
 fi
 
+if [ "$vm_no_apk" = yes ] && [ -z "$runtime_snapshot" ]; then
+  apk_legacy_keys=$work/fortis-only-keys
+  mkdir -p "$apk_legacy_keys"
+fi
 docker run --rm --platform "$tool_platform" --network none \
   -v "$snapshot:/snapshot:ro" \
   -v "$lock:/image.lock:ro" \
