@@ -32,6 +32,22 @@ def pack_busybox(inputs, output, sign_key):
     return rows(output / "packages.tsv")
 
 
+def verify_profile(snapshot, architecture, versions, selected, work, label):
+    lock = work / f"{label}.tsv"
+    lock.write_text("".join(f"{name}\t{versions[name]}\n" for name in sorted(selected)), encoding="ascii")
+    package_filenames(lock)
+    with TemporaryDirectory(prefix=f"fortis-runtime-{label}-") as temporary:
+        root = Path(temporary)
+        command = [IMAGE / "install-signed-root.sh", snapshot, snapshot / "project.pub",
+                   architecture, lock, root]
+        keys = snapshot / "legacy-keys"
+        if any(keys.glob("*.pub")):
+            command.append(keys)
+        subprocess.run(command, check=True)
+        if (root / "sbin/apk").exists() or (root / "etc/apk/keys").exists():
+            raise ValueError(f"{label}: the new root includes host package tools or keys")
+
+
 def stage(base, inputs, architecture, key, public_key, output):
     staged_arch = base / architecture
     index = staged_arch / "Packages.adb"
@@ -44,9 +60,10 @@ def stage(base, inputs, architecture, key, public_key, output):
     if architecture == "x86_64":
         omitted = names(IMAGE / file for file in ("packages.vm-init.remove", "packages.vm-provision.remove",
                         "packages.fortis-layout.remove", "packages.no-apk.remove"))
-        selected = container_names | (versions.keys() - omitted)
+        vm_names = versions.keys() - omitted
     else:
-        selected = container_names
+        vm_names = set()
+    selected = container_names | vm_names
 
     with TemporaryDirectory(prefix=".fortis-runtime-stage-", dir=output.parent) as temporary:
         work = Path(temporary)
@@ -112,7 +129,11 @@ def stage(base, inputs, architecture, key, public_key, output):
         keys_for_index.mkdir()
         shutil.copyfile(public_key, keys_for_index / "candidate.pub")
         apk("--keys-dir", keys_for_index, "verify", repo / "Packages.adb")
-        package_filenames(outgoing_lock)
+        packaged_versions = rows(outgoing_lock)
+        verify_profile(candidate, architecture, packaged_versions, container_names, work, "container")
+        if vm_names:
+            verify_profile(candidate, architecture, packaged_versions, vm_names, work, "vm")
+            verify_profile(candidate, architecture, packaged_versions | reduced_rows, vm_names, work, "vm-reduced")
         candidate.rename(output)
 
 

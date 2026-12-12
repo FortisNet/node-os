@@ -19,7 +19,7 @@ on:
         description: Image profile to qualify without publishing
         type: choice
         default: fortis-provision
-        options: [seeded, direct, fortis-init, fortis-provision, state-volume, no-apk, no-apk-busybox]
+        options: [direct, fortis-init, fortis-provision, state-volume, no-apk, no-apk-busybox]
 permissions:
   contents: read
 concurrency:
@@ -249,7 +249,6 @@ jobs:
         run: |
           tag=$(git rev-parse HEAD | cut -c1-12)
           case "$IMAGE_PROFILE" in
-            seeded) export FORTIS_VM_PROVISION=0 ;;
             direct) export FORTIS_DIRECT_VM=1; tag=$tag-direct ;;
             fortis-init) export FORTIS_VM_INIT=1; tag=$tag-direct-init ;;
             fortis-provision) export FORTIS_VM_PROVISION=1; tag=$tag-direct-init-provision ;;

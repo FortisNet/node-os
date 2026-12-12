@@ -2,7 +2,7 @@ name: Source build candidates
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main]
+    branches: [develop, main]
     paths:
       - '.github/workflows/source-builds.yml'
       - 'image/build-source.sh'
@@ -17,6 +17,9 @@ on:
       - 'tests/stage_apk_snapshot_test.py'
       - 'tools/stage_apk_snapshot.py'
       - 'tools/build_apk_snapshot.py'
+      - 'tools/stage_runtime_snapshot.py'
+      - 'tools/sign-runtime-snapshot.sh'
+      - 'tools/build-runtime-candidates.sh'
       - 'tools/package_userspace.py'
       - 'tools/fetch_apk_inputs.py'
       - 'tools/sign-apk-snapshot.sh'
@@ -47,7 +50,7 @@ jobs:
   rebuild:
     name: ${{ matrix.component }} (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

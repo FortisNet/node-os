@@ -304,5 +304,29 @@ local candidate profile uses its signed index and rejects package rows
 matching inherited vendor versions. The image metadata marks these builds
 as modified. Verify the resulting inventory and use each architecture's
 candidate for HTTPS, VM boot, and state-volume rollback tests. Production
-promotion requires the project APK signing key and a new published snapshot
-pin. The signed Node release stays independent of the OS snapshot.
+promotion requires the project APK signing key and new snapshot pins. On the
+offline signing host, run `tools/sign-runtime-snapshot.sh BASE SOURCE_ARTIFACTS
+APK_KEY OUTPUT`. The source artifact directory has `x86_64/` and
+`aarch64/` inputs. The signer verifies both locks with fresh offline roots
+and writes `INDEX_SHA256SUMS` for the cutover. The signed Node release stays
+independent of the OS snapshot.
+
+
+### Cut over to a signed source-only snapshot
+
+1. Compare the generated architecture locks and inventories to the QA artifacts.
+   Verify the same signed snapshot on native ARM64 and AMD64 runners and on the
+   exact x86-64 VM image. The six firmware and storage combinations, rollback
+   after writes, and the target provider's recovery checks must all pass.
+2. Use the signed output's architecture repositories and index hashes when
+   staging the OS snapshot under the package service. The repositories contain
+   built APKs and their indexes. The source and compatibility recipes stay in
+   Node OS.
+3. Pin the published snapshot's URL and index hashes in
+   `image/apk-snapshot.conf`. Copy its architecture locks and reduced BusyBox
+   lock into `image/package-locks/`. Remove legacy vendor entries from the new
+   image build and select `no-apk-busybox` in the local and hosted defaults.
+4. Run the hosted image gate without publishing and verify its SBOM, package
+   origin report, and signed checksum and provenance outputs. Keep the
+   previously qualified VM image for whole-image rollback with the same state
+   volume.
