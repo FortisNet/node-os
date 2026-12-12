@@ -25,3 +25,9 @@ __pycache__/
 *.swp
 *~
 .DS_Store
+
+# Local infrastructure state and inputs.
+/deploy/digitalocean/.terraform/
+/deploy/digitalocean/*.tfstate*
+/deploy/digitalocean/*.tfvars*
+/deploy/digitalocean/*.tfplan

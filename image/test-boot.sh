@@ -28,9 +28,9 @@ case "$check_reboot" in 0|1) ;; *) echo "FORTIS_BOOT_REBOOT must be 0 or 1." >&2
 case "$check_acpi" in 0|1) ;; *) echo "FORTIS_BOOT_ACPI_POWEROFF must be 0 or 1." >&2; exit 2 ;; esac
 case "$state_proof" in
   '') ;;
-  write|verify) [ -n "$state_disk" ] || { echo "The proof needs a state disk." >&2; exit 2; } ;;
+  write|verify|replace|rollback) [ -n "$state_disk" ] || { echo "The proof needs a state disk." >&2; exit 2; } ;;
   write-root) [ -z "$state_disk" ] || { echo "The root proof needs a single-disk VM." >&2; exit 2; } ;;
-  *) echo "FORTIS_BOOT_STATE_PROOF must be write, verify or write-root." >&2; exit 2 ;;
+  *) echo "FORTIS_BOOT_STATE_PROOF must be write, verify, replace, rollback or write-root." >&2; exit 2 ;;
 esac
 [ -f "$disk" ] || { echo "Missing disk: $disk" >&2; exit 2; }
 case "$firmware" in bios|uefi) ;; *) exit 2 ;; esac
@@ -231,11 +231,18 @@ finish_state_check() {
       guest_ssh 'doas sh -ec "umask 077; printf %s fortis-replacement-test >/var/lib/fortis/.replacement-probe"' ||
         fail "could not write state-volume proof"
       ;;
-    verify)
+    verify|replace|rollback)
       guest_ssh 'doas grep -xq fortis-replacement-test /var/lib/fortis/.replacement-probe' ||
         fail "replacement did not preserve the state-volume proof"
       ;;
   esac
+  if [ "$state_proof" = replace ]; then
+    guest_ssh 'doas sh -ec "umask 077; printf %s fortis-rollback-test >/var/lib/fortis/.rollback-probe; sync"' ||
+      fail "could not write the rollback proof on the replacement"
+  elif [ "$state_proof" = rollback ]; then
+    guest_ssh 'doas grep -xq fortis-rollback-test /var/lib/fortis/.rollback-probe' ||
+      fail "rollback did not preserve the write made by the replacement"
+  fi
 }
 
 poweroff_guest() {

@@ -200,6 +200,9 @@ changing the release default.
 
 ## State volume, replacement and rollback
 
+See the [rollout runbook](state-volume-rollout.md) for DigitalOcean
+provisioning, verified recovery exports and rollback after writes.
+
 Build the source with `FORTIS_VM_STATE_VOLUME=1` and the replacement
 with `FORTIS_VM_NO_APK=1`. Each boot needs exactly one dedicated ext4
 volume labelled `fortis-state`. Node OS mounts it at `/var/lib/fortis`,

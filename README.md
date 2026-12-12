@@ -84,6 +84,11 @@ can also [build them yourself](#building). To read what happens on first start r
 
 ### Install on a DigitalOcean Droplet
 
+For a state-volume or APK-free image, use the [DigitalOcean provisioning
+configuration](deploy/digitalocean) for a new Droplet or the
+[state-volume rollout runbook](docs/state-volume-rollout.md) for an
+existing single-disk node.
+
 Open the [latest numbered Node OS release](https://github.com/FortisNet/node-os/releases/latest)
 on GitHub. Under **Assets**, find the x86-64 disk image named
 `fortis-node-os-x86_64-COMMIT.qcow2` and copy its direct download link.
