@@ -283,16 +283,19 @@ repository keys.
 | Source-built packages | GCC, binutils, musl and the runtime libraries build from pinned upstream archives. The BusyBox, OpenSSH, networking and filesystem recipes keep the audited compatibility patches checked into this repository. Each root emits a `*.sources.tsv` inventory. |
 | Container | The signed ARM64 runtime candidate installed 27 source-built packages into an empty root. HTTPS, seccomp, restart, replacement and rollback passed with the existing signed Node pin and an independent persistent volume. The same checks apply on a native AMD64 runner. |
 | VM | The reduced BusyBox profile keeps shell, device setup, access and diagnostics. WireGuard uses `/sbin/ip`. The VM adds the Fortis Linux kernel, Limine, SSH, DHCP, time, disk tools and firewall. Local qualification covers both firmware modes and three storage buses. |
-| Provider | Fortis provisioning handles NoCloud and DigitalOcean. The previous reduced image at `3c64465eb4bd` passed a DigitalOcean rebuild, reboot and rollback after writes on a separate ext4 state volume. The source-built VM needs its own qualification. |
+| Provider | Fortis provisioning handles NoCloud and DigitalOcean. The project-signed source-built VM at `a0aad8b55f46` passed fresh boot, reboot and rollback after writes on DigitalOcean LON1 with a separate ext4 state volume. |
 | Production | The published lock still pins the existing packages. The local candidate uses a separate signed inventory. Promote only after both architectures and the VM recovery tests pass, the project signs the new snapshot, and the build pins its index digests. |
 
 New DigitalOcean deployments can attach an initialized `fortis-state`
 volume in the Droplet create request. Existing single-disk installations
 can use an offline backup to migrate their state. The [rollout guide](docs/state-volume-rollout.md)
-covers the initial boot, migration and rollback commands. The earlier
-DigitalOcean recovery export passed the offline migration checks, and a VM
-rollback drill preserved the Node identity and a write made on the APK-free
-image.
+covers the initial boot, migration and rollback commands. The DigitalOcean
+qualification verified provider SSH key injection, networking, the firewall,
+root filesystem growth and public HTTPS health. Rolling back to
+`44018c735bde` preserved the Node identity, the running binary digest,
+and the checksums of a test write and a database checkpoint on the state
+volume. The provider recovery console showed both SSH host fingerprints
+after the boot disks were rebuilt.
 
 The Node bundled by this branch is the existing signed `0.0.9`. Node OS
 can be built and qualified with that pin. Promoting a new Node executable
