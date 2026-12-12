@@ -1,211 +1,308 @@
-# What runs in FortisNet Node OS
+# How FortisNet Node OS works
 
-Node OS gives a FortisNet node a place to run, a network endpoint, durable
-storage, and a way for an operator to recover it. Alpine supplies the operating
-system used by the host. FortisNet supplies the controller, identity service,
-firewall policy, and one signed release of the node.
+Node OS is the Linux host for a FortisNet Node. It boots the machine, prepares
+its network and storage, verifies releases, and runs the Node in an isolated
+worker. The Node serves the application APIs. The host owns the boot process,
+machine configuration, process supervision, and recovery.
 
-The x86_64 disk boots Linux from the source manifest. Its built-in drivers
-let it mount the GPT root partition directly. Exact installed package names
-and sizes are in each build's package inventory.
-[Base package reasons](image/packages.why) ·
-[Host package reasons](image/packages.host.why) ·
-[x86_64 differences](image/packages.x86_64.why) ·
-[aarch64 differences](image/packages.aarch64.why)
+This guide describes the Fortis-owned path used by the `fortis-provision`
+VM and its related image profiles. It starts from an empty root filesystem
+assembled from signed inputs. Fortis supplies the base layout, PID 1, and
+first-boot provisioning. Neither OpenRC nor Tiny Cloud is installed on this
+path. Some runtime packages and build environments still come from Alpine.
+The [remaining dependency work](#remaining-alpine-dependencies) identifies
+that boundary and the tests needed to move it.
 
-- [Image formats and startup](#image-formats-and-startup)
-- [Boot and the kernel](#boot-and-the-kernel)
-- [Base userspace and trust](#base-userspace-and-trust)
-- [Cloud provisioning, networking and storage](#cloud-provisioning-networking-and-storage)
-- [The component boundary with cloud providers](#the-component-boundary-with-cloud-providers)
-- [Firewall and operator access](#firewall-and-operator-access)
-- [The FortisNet programs](#the-fortisnet-programs)
-- [What the build takes from upstream](#what-the-build-takes-from-upstream)
+## Artifacts and profiles
 
-## Image formats and startup
-
-| Artifact | Entry point | Services and hardware |
+| Artifact or profile | What boots | How state is kept |
 | --- | --- | --- |
-| x86_64 QCOW2 disk | The VM firmware loads Limine. Linux mounts the root filesystem and starts the Alpine userspace. | The guest has its own kernel, virtual hardware, clock service, system firewall, SSH server and cloud bootstrap. |
-| x86_64 or aarch64 container image | The outer runtime executes `container-start.sh`. It prepares the cgroup setup and runs the controller's first-boot action and supervise loop. | The outer host provides the kernel, network setup, clock, port exposure, and persistent volume. The container entry point skips the OpenRC VM startup sequence. |
-| Boot-check disk | The base boots with a diagnostic OpenRC service. | Used to investigate an Alpine base on a new provider. Its console report covers first boot, devices, networking, SSH, and a test container. The release disk is qualified separately. |
-| Development image | The local development builder starts from the published Node OS container and overlays the locally compiled controller and key service. | Exercises the current checkout with the published image's bundled node. An independent sandbox test image exercises optional sandbox components. |
+| Default x86-64 `fortis-provision` QCOW2 | Limine, the Fortis Linux build, and `fortis-init` | State is on the root disk under `/var/lib/fortis`. This profile carries APK tooling. |
+| x86-64 `state-volume` QCOW2 | The same boot and first-boot stack | A separate ext4 block device labelled `fortis-state` holds `/var/lib/fortis`. |
+| x86-64 `no-apk` and `no-apk-busybox` QCOW2 | The state-volume VM with whole-image maintenance. The reduced profile selects a distinct signed BusyBox revision. | The same state device moves between compatible root images. |
+| x86-64 and ARM64 OCI containers | The host runtime launches `container-start.sh`. The enclosing Linux host supplies the kernel, clock and network. | Attach a persistent volume at `/var/lib/fortis`. Container artifacts from the no-APK profiles use whole-image maintenance and standard BusyBox. |
 
-The two release packaging formats share the same userspace layout for each
-architecture. The container tar excludes `/boot` and `/lib/modules`.
-Package database records can still refer to boot packages inherited during
-assembly. The programs that run in a container use the surrounding Linux
-kernel. An ARM container on a cloud does not imply an ARM VM disk release.
-[Image formats](docs/images.md) · [Container entry point](image/files/container-start.sh) ·
-[Image assembler](image/build-image.sh) · [Boot-check builder](image/build-bootcheck-image.sh) ·
-[Development image builder](image/build-dev-image.sh) ·
-[Sandbox test image](sandbox/tests/Dockerfile.sandbox)
+Seeded and intermediate VM profiles remain available for compatibility,
+diagnostics, and provider qualification. The standalone boot-check disk
+still uses Alpine. See [image build entry points](docs/direct-image-build.md#entry-points-and-inputs)
+and [release formats](docs/images.md).
 
-On a VM, the handoff looks like this.
+## From source inputs to an installed root
 
-```text
-VM firmware
-  -> Limine -> Linux -> ext4 root by PARTUUID -> Alpine / OpenRC
-     -> device discovery, local mounts and cgroup setup
-     -> firewall, cloud provisioning, network and time
-     -> fortis-native -> native-controller
-        -> identity service
-        -> crun -> keeper-managed node or status page
+1. **Pin and build the inputs.** [`image/sources.json`](image/sources.json)
+   records upstream inputs and checksums. The build uses upstream Linux,
+   musl, Limine, OpenSSH, `crun`, BusyBox, e2fsprogs, nftables, and WireGuard
+   tooling. Fortis build recipes configure and package these programs.
+   Other libraries and tools are pulled into the snapshot as exact
+   vendor APKs. The architecture locks record installed versions and the
+   vendor locks record original package URLs and digests.
+2. **Sign and stage an immutable package snapshot.** The offline packaging
+   workflow verifies vendor packages with the scoped vendor keys, verifies
+   Fortis-built packages with the Fortis APK key, and signs the indexes.
+   FortisNet/packages serves the immutable architecture directories.
+   [`image/apk-snapshot.conf`](image/apk-snapshot.conf) pins the URL and
+   index hash for each architecture. The build stages only the packages
+   needed by its lock. [Snapshot design](docs/sources.md#signed-apk-repository)
+3. **Install into an empty filesystem.** [`install-signed-root.sh`](image/install-signed-root.sh)
+   verifies the signed repository index and the actual package bytes and
+   runs the installer with networking and package scripts disabled. It
+   compares the installed names and versions to the lock. APK is the
+   build-time input format for every profile, including the ones that omit
+   the executable, libraries and keys from the finished host.
+4. **Lay out and configure the host.** [`prepare-fortis-layout.sh`](image/prepare-fortis-layout.sh)
+   supplies the accounts, directories, standard links, host defaults and
+   Fortis `os-release`. [`prepare-image-root.sh`](image/prepare-image-root.sh)
+   creates the service users and the operator account, locks passwords,
+   and repairs ownership and permissions. BusyBox applet links are
+   generated after installation so package-owned paths take precedence.
+   The operator username is still `alpine`, a compatibility name carried
+   by Fortis account and provisioning files.
+5. **Install Fortis programs and policy.** The builder installs the static
+   controller, key service, service entry scripts and `fortis` command
+   under `/usr/libexec/fortis` and `/usr/sbin`. It adds the SSH policy and
+   the nftables rules. It installs the bundled Node plus its manifest and
+   signature under `/usr/share/fortis/node-release`, and adds the public
+   key that the controller will use to verify Node releases.
+6. **Export the artifacts.** A direct container root is imported with an
+   entry point, volume declaration and port metadata. The VM root is
+   packaged as a GPT disk with Limine and the Fortis kernel. Each direct
+   build emits package and source inventories, and CI produces SBOMs.
+   `/etc/fortis-image` records the commit, image profile metadata, package
+   index digest and bundled program hashes. [Assembler](image/build-image.sh)
+
+Run the assembler from the Node OS checkout with Docker available and with
+verified inputs for both architectures.
+
+```sh
+./image/fetch-node-release.sh dist/node-release
+./image/build-image.sh dist/node-release image/release-public.pem dist/orchestrator
 ```
 
-OpenRC orders services by their dependencies. The controller requires
-networking, local mounts and cgroups, and is ordered after the firewall,
-clock and final cloud provisioning services when present. Its start hook
-passes provider user data beginning with `#fortis-settings` to the controller's
-own first-boot setup. [Controller service](image/files/fortis-native.openrc) ·
-[First boot](docs/first-boot.md)
+`dist/orchestrator` stands for the directory containing the hardened
+controller and key-service release files and manifests, in `x86_64/` and
+`aarch64/` subdirectories. Use the separate build and verification
+instructions to obtain that input. The default artifacts land under
+`dist/image/`. [Local build instructions](docs/development.md#building-the-images)
 
-## Boot and the kernel
+### Trust boundaries
 
-| Component | Why it is here and what uses it |
+| Item | How it is authenticated | What it authorizes |
+| --- | --- | --- |
+| APK snapshot | Pinned index digest, Fortis APK public key, package signatures, and exact inventory | Which userspace bytes go into the root. The scoped vendor keys authenticate the inherited APKs specified by the signed inventory. |
+| Node executable | Pinned manifest hash at build time, release-key signature, executable SHA-256 and architecture check | Which bundled or later Node binary the controller may run. |
+| Node OS image | Signed checksum list and build provenance in the OS release pipeline | Which complete QCOW2, container, or other artifact an operator installs. |
+| Network and machine identity | Public CA trust for Internet TLS, the VM's SSH host keys, and the private Fortis keys held by `fortis-keyd` | Distinct identities for public endpoints, operator login and the Fortis Node. |
+
+The source snapshot can be checked locally through a private mirror without
+the signing key. Keep the package signing key offline. CI promotion and
+Node application publishing have distinct workflows. See [release verification](docs/releasing.md#checking-a-download)
+and [key ownership](docs/release-signing.md).
+
+## VM boot and provisioning
+
+```mermaid
+flowchart TD
+    firmware["BIOS or UEFI"] --> limine["Limine"]
+    limine --> kernel["Fortis Linux mounts ext4 by PARTUUID"]
+    kernel --> init["fortis-init, PID 1"]
+    init --> setup["vm-start prepares devices, filesystems, firewall and provisioning"]
+    setup --> first["native-controller first-boot"]
+    first --> services["SSH, chrony and the Node OS controller"]
+    services --> runtime["Keeper and crun"]
+    services --> keys["fortis-keyd"]
+    setup --> sandbox["Optional sandbox supervisor and broker"]
+    runtime --> node["Node worker"]
+    node --> keys
+    node --> sandbox
+```
+
+### Firmware, kernel and filesystems
+
+[`create-disk.sh`](image/kernel/create-disk.sh) makes a GPT disk with a
+small BIOS boot partition, a FAT EFI System Partition, and an ext4 root
+partition at the end of the disk. It verifies the geometry, stages BIOS
+and UEFI files from Limine, and writes the root image before converting
+the disk to QCOW2. [`prepare-vm-root.sh`](image/kernel/prepare-vm-root.sh)
+uses the same root `PARTUUID` in Limine's kernel command line and
+`/etc/fstab`. The EFI filesystem is mounted at `/boot`.
+
+The pinned kernel has the boot storage drivers, GPT parser and ext4 built
+in. It can mount the root directly on VirtIO block, VirtIO SCSI or NVMe in
+the test matrix. The boot path uses neither a loadable module for the root
+device nor a separate initramfs. The kernel then executes
+`/usr/libexec/fortis/fortis-init` as PID 1. See [kernel build and drivers](docs/kernel.md).
+
+### PID 1 and the one-shot host setup
+
+[`fortis-init`](image/kernel/fortis-init.cpp) reaps processes, keeps
+serial and VGA login prompts available, and starts the one-shot
+[`vm-start.sh`](image/files/vm-start.sh). That script mounts proc, sysfs,
+devpts, tmpfs and cgroup v2, makes the root writable, and runs BusyBox
+`mdev` to populate device entries. It loads nftables before bringing up
+the external interface. [`grow-root.sh`](image/files/grow-root.sh)
+uses sysfs to identify the real root device, expands its GPT partition
+when the virtual disk has room, and grows ext4. The script mounts
+`/boot` and attaches the state volume when the profile requires it.
+
+PID 1 starts the foreground log daemon when mounts are ready.
+SSH, the clock service and the controller start after the one-shot setup
+succeeds. PID 1 reaps and restarts those services. On reboot or ACPI
+power-off, it signals the services, gives them time to exit, syncs data,
+unmounts the state volume and `/boot`, and remounts root read-only before
+asking Linux to shut down.
+
+### Provider setup and the first controller start
+
+[`vm-provision.sh`](image/files/vm-provision.sh) selects the uplink and
+runs `dhcpcd` before reading first-boot metadata. DigitalOcean uses its
+link-local metadata endpoint and defaults to `eth0` when it is present.
+The NoCloud profile reads the `CIDATA` seed through a read-only mount.
+An operator can specify the uplink in `/etc/fortis/uplink`. An ambiguous
+multi-NIC NoCloud machine needs that setting.
+
+[`fortis-provision`](image/kernel/fortis-provision.cpp) decodes bounded
+metadata into a private staging directory. It validates hostname and
+authorized public keys. The setup script installs them and accepts
+user data as Fortis settings only when it begins with
+`#fortis-settings`. First-boot writes have a completion marker under
+`/var/lib/cloud` on the VM root. Reboots still bring up the network and
+retain the hostname and keys. OpenSSH generates per-machine host keys.
+The console logs the ED25519 fingerprint for initial access.
+
+The VM then runs `native-controller /etc/fortis/orchestrator.conf first-boot`.
+It prepares the state directories and writes `/etc/fortis/node.env` and
+`/etc/fortis/orchestrator.conf`. It writes the latter last so an interrupted
+setup can be retried. Hostname, SSH, firewall, persistent storage and
+controller setup therefore have distinct places to diagnose.
+[First-boot implementation](orchestrator/first_boot.cpp) · [Provider qualification](CLOUD_PROVIDERS_REQUIREMENTS.md)
+
+### Container startup
+
+[`container-start.sh`](image/files/container-start.sh) uses the enclosing
+runtime's Linux kernel. It tries to move the container's processes into a
+child cgroup and delegate cgroup v2 controllers to the worker groups.
+It records eligible `FORTIS_*` environment settings for a fresh container,
+runs the same controller first-boot action, then execs the supervisor.
+The container has no guest disk bootloader, DHCP bootstrap service or SSH
+daemon. Use the enclosing runtime for port mappings, host time, logs and
+the data volume. The [container deployment guide](docs/images.md) lists the
+privileges needed by the nested OCI runtime.
+
+## The running host
+
+| Component | Connection to the rest of the system |
 | --- | --- |
-| **GPT and the EFI System Partition** | The disk has an ext4 root, a FAT EFI System Partition and a BIOS boot partition. The EFI partition contains Limine's configuration and Linux. In the running guest, it is mounted at `/boot`. The assembler reads the root partition's GPT UUID and puts it in both the kernel command line and `/etc/fstab`. That identity survives a change in the disk's Linux device name across virtual controllers. |
-| **Limine** | The two x86 packages, `limine-bios` and `limine-efi-x86_64`, supply the boot paths for BIOS and UEFI. Limine reads its configuration, loads the kernel and passes the command line. The aarch64 base contains the ARM EFI package during assembly. |
-| **Source-built Linux** | Linux 6.18.66 schedules processes, manages memory and filesystems, and drives virtual disks, NICs and consoles. Built-in GPT, storage and ext4 support lets it mount root before starting Alpine and OpenRC. The same kernel provides namespaces, cgroups and seccomp for crun, and netfilter and WireGuard for the host network. |
-| **Alpine boot support for diagnostic builds** | The independent boot-check disk uses the Alpine `linux-virt` package and its initramfs. That path uses `mkinitfs` to prepare early userspace, `kmod` to load drivers, and the Alpine Limine updater tools to maintain the bootloader. The x86_64 release filesystem uses direct boot with these packages removed. |
-| **Disk tools** | `dosfstools` maintains FAT. The NVMe user tools use `json-c` and expose disk information for applicable provider profiles. The x86 first-boot service resolves the mounted root in sysfs, uses sfdisk and partx to extend the partition, then uses resize2fs to expand ext4. Cloud provisioning continues through Tiny Cloud. |
+| `native-controller` | The long-lived host supervisor. It lays out configuration, installs signed Node releases, renews certificates, publishes health and recovery reports, and runs the keeper and key service. The start scripts use `exec` so the runtime or PID 1 can supervise the real controller. |
+| Keeper and `crun` | The keeper owns the listening sockets and launches OCI bundles using `crun`. The Node worker runs as UID/GID 10001 with a read-only container root, explicit mounts, no capabilities, `noNewPrivileges`, a system-call filter and cgroup limits. It gets selected inherited listeners and a writable database mount. |
+| Node application | The application executable handles normal public HTTPS. Its database is mounted at `/data` in the worker. It consumes the configured health, certificate, identity and optional tunnel or sandbox interfaces, and it cannot update the host image by installing packages. |
+| `fortis-keyd` | Runs as UID/GID 10005 and keeps the machine's Fortis identity under `/var/lib/fortis/keys`. The worker sends signing requests through a Unix socket under `/run/fortis-keys`. The private key store stays outside the worker. |
+| ACME and release-download workers | Use separate unprivileged identities and outbound HTTPS. The controller verifies release manifests and downloaded bytes. ACME uses HTTP-01 on port 80 when configured. The controller manages certificate generations across starts and renewal. |
+| TLS and identity libraries | The controller uses Mbed TLS for outbound HTTPS and OpenSSL for the maintenance HTTPS listener. The identity service uses pinned ML-DSA and SQIsign code. Host packages can also depend on shared OpenSSL libraries delivered in the root. |
+| Status page and HTTPS maintenance responder | The keeper can hand listeners to these helpers while the Node starts, updates or recovers. The HTTPS responder may serve a narrowly eligible cached public response within its original three-second lifetime. The page and health reports show what is currently serving. |
+| OpenSSH, doas and console | SSH provides VM operator access using the first-boot key and generated host key. `doas` allows the operator to invoke `fortis` and recovery commands. Serial and VGA consoles remain available for diagnostics even before the Node starts. |
+| nftables and WireGuard | nftables applies the guest's policy with Linux netfilter. WireGuard is optional. The controller uses the kernel WireGuard interface, `wg`, the host's `/sbin/ip` helper and firewall rules when tunnel support is enabled. The cloud firewall or outer container remains a separate network boundary. |
+| musl, BusyBox and support libraries | musl is the runtime ABI for dynamic host programs. BusyBox supplies the shell, device setup, logging and recovery applets. OpenSSL, CA certificates, compression libraries, seccomp, Netlink and filesystem utilities supply specific host functions. The package inventory states the origin of each installed package. |
 
-A provider can expose the root disk as VirtIO block, SCSI, NVMe, Hyper-V
-storage or another device. The corresponding kernel driver must be usable
-when the root filesystem is mounted. The same applies to the management
-console and the first network interface. Linux can boot and still leave an
-operator locked out if the Ethernet driver or metadata path is unavailable.
-The [cloud requirements matrix](CLOUD_PROVIDERS_REQUIREMENTS.md) records
-the supported device candidates and the evidence required before any drivers
-are removed.
+[Controller and keeper code](orchestrator) · [Identity protocol](docs/fortis-did.md) ·
+[HTTPS policy](docs/https-policy.md) · [Maintenance responder](docs/maintenance-cache.md) ·
+[Firewall](docs/firewall.md) · [WireGuard](docs/wireguard.md)
 
-## Base userspace and trust
+### Optional agent sandbox
 
-| Component | Why it is here and what uses it |
+The sandbox is an opt-in host add-on. Install the verified `fortis-sandbox`
+binary, the packaged gVisor runtime, approved workload roots, reserved
+subordinate UIDs/GIDs, and a private sandbox policy. The standard image
+does not include the gVisor payload or workload roots.
+
+On a Fortis-init VM, `/etc/fortis/sandbox.enabled` selects the two sandbox
+services. At boot, [`vm-sandbox.sh`](image/files/vm-sandbox.sh) prepares
+the broker directory, application endpoint directory and upload spool.
+Fortis init runs the supervisor and broker as separate foreground
+services. The supervisor performs runtime and cgroup checks and starts
+its watchdog heartbeat. The broker waits for that heartbeat before
+serving `/run/fortis-sandbox/node.sock`. The Node configuration must
+point the worker to the same control directory and spool.
+[Installation and policy](docs/sandbox.md#installing)
+
+The Node determines which application or agent may request a job. The
+broker checks the local policy and limits, and a job manager starts
+gVisor on the approved image with bounded CPU, memory, disk, output and
+time. The job can create an HTTP socket in a small per-job tmpfs when
+policy allows it. The Node worker's read-only broker mount receives these
+new mounts from the host. The worker uses the socket to proxy requests
+after its application-level authorization. The spool is writable by the
+Node so it can submit a program to the broker. The broker copies, verifies
+and consumes that input. [Job lifecycle and endpoint isolation](docs/sandbox.md#how-a-job-runs)
+
+## State, upgrades and recovery
+
+| Location | Contents and lifetime |
 | --- | --- |
-| **Alpine base and configuration** | `alpine-base` depends on the minimal Alpine userspace. `alpine-baselayout` and its data package define standard paths and defaults. `alpine-conf` supplies Alpine setup scripts used in provisioning. `alpine-release` identifies the Alpine release. |
-| **musl** | Provides the C runtime and interfaces used by Alpine binaries, including memory, threads, sockets and the dynamic loader. `musl-utils` adds supporting utilities. The FortisNet release toolchain separately links its own static executables. Replacing userspace musl later affects the Alpine programs that load it. |
-| **BusyBox** | Supplies `/bin/sh` and small system commands used by service scripts, boot, and diagnostics. `busybox-binsh` selects the shell. `busybox-suid` supplies the few applets packaged with elevated entry points. `busybox-openrc` provides integration for system services such as logging and the console. |
-| **Device management** | BusyBox `mdev`, its OpenRC service and `mdev-conf` handle device-node setup and rules. Linux detects the virtual hardware. Device management gives userspace the device paths it needs for storage, console and system setup. |
-| **OpenRC** | Starts, orders and supervises services on the disk. It brings up cgroups before the controller and sets up local mounts and network services. `openrc-user` is the companion package from Alpine. |
-| **Support libraries** | `libcap2` handles Linux capabilities for services including OpenRC and the clock. `libeconf` supports util-linux configuration. `libncursesw` is used by the packaged disk tools and `ncurses-terminfo-base` supplies terminal definitions used by consoles and SSH. `libseccomp` is used by the clock service and gives `crun` the machinery to install the node's system call filter. |
-| **Alpine package management** | `apk-tools`, `libapk` and `alpine-keys` install packages and authenticate Alpine repositories. Image assembly uses them on the mounted filesystem with package scripts disabled. Node application updates use the controller's signed release flow. |
-| **Certificates, TLS and compression** | `ca-certificates-bundle` supplies public CA roots for outbound HTTPS. `ssl_client` supports HTTPS in Alpine's download tools. `libcrypto3` and `libssl3` supply OpenSSL functionality to Alpine programs. `zlib` supports clients including apk and OpenSSH. The controller's own TLS and crypto use Mbed TLS. The FortisNet release public key has a separate job. It authenticates node release manifests. |
+| `/etc/fortis` | Host settings, worker environment, first-boot settings and optional sandbox enablement. On a replacement VM root, provision operator access and restore any site-specific configuration separately. |
+| `/var/lib/fortis/state` | Verified Node releases, selection and rollback records, quarantine and health reports. |
+| `/var/lib/fortis/data/kv`, `/var/lib/fortis/data/backups` | Live Node database and its explicit backup directory under the default layout. |
+| `/var/lib/fortis/keys`, `/var/lib/fortis/acme`, `/var/lib/fortis/certificates` | Fortis identity state, certificate account state and published certificate generations in the default layout. |
+| `/run` | Ephemeral sockets, OCI runtime state and boot markers. Recreated on boot. |
+| `/var/lib/fortis-sandboxes` | Default persistent sandbox job state. Manage this separately when moving the main `fortis-state` volume, or set an explicit sandbox storage policy. |
+| `/var/log` or outer runtime logs | Service diagnostics. On Fortis-init VMs, use the serial console plus the controller, provision, SSH, clock and optional sandbox logs. |
 
-The base image prunes Alpine's outbound OpenSSH client, the separate SFTP
-server package, and unused timezone and GPT tools with their former
-dependencies. The SSH server uses its internal SFTP implementation where
-configured. System time uses UTC. The image uses `sfdisk` and `partx` for
-partition handling. [Package removal list](image/packages.remove) ·
-[Alpine package inventory](image/packages.why)
+- **Node application update.** The controller reads the signed channel and
+  enforces architecture, host interface and Node OS version bounds. A
+  candidate passes preflight and readiness before observation. Recovery
+  starts the previous verified executable on the same database. After an
+  accepted release, a crash loop can trigger automatic rollback,
+  quarantine and an index skip for the failed artifact. Compatibility
+  still requires that the previous binary can handle the candidate's
+  database writes. [Node release lifecycle](docs/releases.md) ·
+  [Automatic rollback](docs/automatic-rollback.md)
+- **Node OS image replacement.** Validate the new image and keep a known
+  good replacement root available. For a VM, move the unmounted
+  `fortis-state` device between compatible stopped guests. Existing
+  single-disk installations can use
+  [`migrate-vm-state.sh`](image/migrate-vm-state.sh) on a clean offline
+  QCOW2 to create the first state disk. For a container, stop it and
+  start the replacement over the same persistent `/var/lib/fortis` volume.
+  The recovery drills exercise going back to the old image with that
+  volume. [Migration and replacement](docs/direct-image-build.md#state-volume-replacement-and-rollback)
+- **Database and identity recovery.** Back up the database separately
+  from the host image. A database restore verifies the backup manifest
+  and changes the data. Keep independent backups of identity material and
+  operator configuration. Protect the state volume throughout recovery.
+  [Backup and restore](docs/backup.md) · [Identity recovery](docs/wallet-recovery-plan.md)
 
-## Cloud provisioning, networking and storage
+## Remaining Alpine dependencies
 
-| Component | Why it is here and what uses it |
+The Fortis-owned VM boots without an Alpine cloud image, Alpine's base
+layout, OpenRC or Tiny Cloud. The no-APK variants also remove Alpine
+package tools and keys from the shipped root. They still use signed APKs
+as an assembly input and retain inherited package builds. The fallback
+profiles and several pinned build containers still use Alpine directly.
+
+| Area | Present implementation | Work to finish the transition |
+| --- | --- | --- |
+| Signed reduced image | Reduced BusyBox exists in a locally qualified signed snapshot. The default published snapshot still selects the standard package set. | Publish and pin the immutable new index, then rerun the hosted and provider checks for the exact artifact. |
+| Runtime package origins | Each direct root emits `*.sources.tsv` with package version and source. The no-APK qualification run identified 32 Alpine-built packages in the VM and 17 in each container, including the CA bundle, OpenSSL shared libraries, util-linux utilities and libraries, and VM DHCP, time and SSH support files. | Build the retained components from verified upstream sources or remove the unused ones. Verify the signed inventory and normal recovery tools on every affected profile. |
+| BusyBox and small tools | The reduced VM retains a shell and applets for startup, device setup, access and diagnostics. WireGuard currently calls `/sbin/ip`. | Migrate and test each remaining call before removing its applet. Keep working operator access and a recovery path throughout the change. |
+| Provider coverage | The Fortis bootstrap path handles NoCloud and DigitalOcean. QEMU checks six firmware and storage combinations and validates the NoCloud path. Earlier DigitalOcean tests qualified an earlier single-disk build. | Verify a fresh boot and recovery of the exact no-APK release on each supported provider before retiring its fallback profile. Emulator tests do not exercise the provider's actual disk importer, metadata or recovery console. |
+| Build environments and image updates | Some build tools still use pinned Alpine containers. The APK-free maintenance path uses image replacement. | Replace build inputs where needed for full Alpine independence. A signed in-place A/B OS update system would be a separate maintenance path. |
+
+The Node bundled by this branch is the existing signed `0.0.9`. Node OS
+can be built and qualified with that pin. Promoting a new Node executable
+is a separate release decision.
+
+## Verification and diagnostics
+
+| Check | Entry point |
 | --- | --- |
-| **tiny-cloud** | Detects the environment and reads the selected metadata service or seed. On a new machine its OpenRC stages set up hostname, networking, the operator's authorized SSH key and disk growth. User data intended for Node OS can supply settings consumed by the controller. `yx` and its YAML library support reading provisioning data. |
-| **dhcpcd, ifupdown-ng and bridge utilities** | DHCP supplies addresses and routes where the provider offers them. The interface configuration and service scripts apply the guest's network settings. Bridge tooling serves the Alpine networking stack. The provider determines which virtual NIC the kernel first has to drive. |
-| **chrony** | Synchronizes the guest's clock, which is needed for certificate validity and time-sensitive checks. The package set includes its common files and OpenRC service. The virtual clock is supplied by the hypervisor, while the source of synchronization depends on the guest's configuration. Container runs use the host clock. |
-| **e2fsprogs and e2fsprogs-extra** | Check and maintain ext filesystems and let provisioning grow ext4 to fill a larger root partition. `e2fsprogs-libs` and `libcom_err` are supporting libraries. The optional sandbox also needs ext4 tooling for a bounded job work disk. |
-| **sfdisk and partx** | Extend the root partition when the provider supplies a larger virtual disk and tell Linux about the resulting partition geometry. `libfdisk`, `libsmartcols`, `libblkid` and `libuuid` are the related partition, display and identification libraries. |
-| **nvme-cli** | Provides NVMe device tools for cloud storage exposed as NVMe. The kernel's NVMe driver is what makes that disk usable. `libnvme` and `libnvmemi` support the userspace tooling. |
-| **mount and libmount** | Mount the partitions and filesystems the system prepares. Kernel support determines which filesystems and devices can be mounted. OpenRC uses local mounts as a dependency for the controller. |
+| Verify source, signed packages and installed package inventory | [Source and snapshot workflow](docs/sources.md) and `image/install-signed-root.sh` |
+| Check root growth, provisioning, SSH, health, reboot and ACPI shutdown | [VM boot matrix](docs/direct-image-build.md#verification-handoff) and `image/test-boot.sh` |
+| Move a single-disk install onto a state volume and prove rollback | `FORTIS_MIGRATION_SOURCE` with `image/test-vm-replacement.sh` |
+| Test HTTPS, container replacement and durable data | `FORTIS_TEST_REPLACEMENT_IMAGE` with `image/test-container.sh` on each architecture |
+| Exercise the sandbox runtime and Node protocol | [Sandbox tests](docs/sandbox.md#tests) and the broker/supervisor logs on the configured host |
+| Verify provider import and recovery on the exact release disk | [Cloud acceptance checklist](CLOUD_PROVIDERS_REQUIREMENTS.md#acceptance-before-trimming) |
+| Verify published OS files and key ownership | [Release and signing guide](docs/releasing.md#checking-a-download) |
 
-Provisioning has two stages. First, the guest obtains provider settings and
-configures the machine. Then `native-controller first-boot` establishes the
-FortisNet state and writes `/etc/fortis/orchestrator.conf` and
-`/etc/fortis/node.env`. It determines the advertised address from the
-configuration or network and starts the normal service. If networking fails
-before the metadata service is reachable, key installation and FortisNet
-startup can both be affected. [First-boot guide](docs/first-boot.md)
-
-## The component boundary with cloud providers
-
-The provider selects the virtual hardware, offers a way to import or install
-the disk, and supplies first-boot data. Linux drives the virtual hardware.
-Limine loads Linux in the chosen firmware mode. Tiny Cloud handles the
-provider's bootstrap data. Once the guest is configured, the controller,
-firewall, identity service and node use ordinary Linux interfaces.
-
-| Environment | Where the choice affects the operating system |
-| --- | --- |
-| AWS | Nitro needs ENA and NVMe. Older eligible Xen profiles use other drivers. The bootstrap path must obtain keys from EC2 metadata under the selected IMDS settings. |
-| Azure | The VHD and declared VM generation determine the firmware path. Hyper-V storage and networking provide the initial devices. Remote NVMe and accelerated networking are separate configurations. Azure provisioning and time synchronization need profile-level checks. |
-| DigitalOcean | The documented custom-image path uses BIOS. Guest networking and DigitalOcean's key and metadata delivery need an end-to-end test with Tiny Cloud. |
-| Google Cloud | The raw-disk archive and guest image flags govern import and launch. gVNIC and NVMe matter for newer families. Metadata SSH keys and OS Login depend on different guest integration. |
-| Hetzner Cloud | The Rescue or custom ISO path determines installation. The guest needs VirtIO storage and networking and must configure the correct gateway. |
-| Oracle Cloud | Import mode determines virtual devices. Paravirtualized and emulated profiles need separate qualification. OCI metadata carries the SSH key and optional user data. |
-| OpenStack | The deployment operator selects the hypervisor, firmware, disk and NIC models. The guest needs the correct metadata service or config drive support. |
-| Scaleway | Snapshot import and local boot are separate from guest startup. The guest needs the controller used by the selected root volume, the network device and the Scaleway metadata path. |
-| Incus | VM image packaging and UEFI settings determine startup. An agentless VM needs a verified seed or config disk path. The Incus metadata socket is another path when available. |
-| NoCloud | A separate labeled seed supplies first-boot data. In QEMU, vary the firmware and storage bus to exercise the common boot paths independently of a cloud account. |
-
-These are integration points to verify, with machine profiles and provider
-sources in the [cloud requirements matrix](CLOUD_PROVIDERS_REQUIREMENTS.md).
-For a running candidate, the [cloud boot check](tools/check-cloud-boot.py)
-compares the identity seen through SSH with the HTTPS response and verifies
-identity and version across a reboot.
-
-## Firewall and operator access
-
-| Component | Why it is here and what uses it |
-| --- | --- |
-| **OpenSSH server** | Gives the operator an encrypted management session on a VM. The server uses its common configuration and OpenRC service package. `openssh-keygen` generates host keys. Tiny Cloud installs the operator's authorization key. Node OS policy requires public-key login and disables root login. |
-| **doas and fortis** | `doas` grants the operator the configured administrative commands. `fortis` invokes the controller in one-off modes for status, update, recovery, backup and related operations. Container operators use the outer runtime to execute it and read logs. |
-| **nftables** | Loads the built-in firewall policy early on the VM. The base policy admits SSH on TCP 22, bootstrap HTTP on TCP 80 and the node on TCP 443. The kernel's netfilter subsystem enforces these rules. Cloud network firewalls still govern which packets reach the machine. |
-| **Firewall user-space libraries** | `libnftnl` encodes nftables requests. `libmnl` handles Netlink transport to the kernel. `jansson`, `gmp` and `readline` support the packaged nftables program. The `nftables-openrc` service loads policy at boot. |
-| **WireGuard** | The optional HTTPS tunnel uses the kernel's WireGuard interface and the `wg` tool from `wireguard-tools-wg`. The controller manages the tunnel and its policy when configured. The provider sees the configured UDP ingress, while nftables governs what the guest accepts through the tunnel. |
-
-A provider ingress rule, the guest firewall and the process listening on a
-socket are three separate checks. The node's internal health port is kept
-off public ingress. In the Docker packaging the outer host and published
-ports supply the usual ingress policy. [Firewall policy](docs/firewall.md) ·
-[WireGuard](docs/wireguard.md) · [SSH policy](image/files/sshd-fortis.conf) ·
-[Access and logs](docs/operating.md)
-
-## The FortisNet programs
-
-| Component | Why it is here and what uses it |
-| --- | --- |
-| **`native-controller`** | Lays out a new host, verifies and stages releases, supervises services, manages TLS and publishes health. OpenRC starts it on the VM and the container entry point starts it in Docker. The controller's workers and keeper are modes of the same program. |
-| **`crun`** | Starts the node and the controller's containerized helpers from OCI runtime settings. Uses the kernel's namespaces, mount controls and cgroup controllers. The node runs as an unprivileged user with capability, process, memory and system-call limits. This path runs the node directly through an OCI runtime. |
-| **Keeper and page server** | The keeper owns the listening sockets and starts the node under `crun`. The page server answers while the node is preparing or unavailable. The controller uses the download and certificate workers to obtain releases and certificates. |
-| **Bundled `fortis-node`** | The application clients contact. The image carries it with a signed manifest under `/usr/share/fortis/node-release/`. The controller checks the signature and binary hash and starts a compatible release. With a release store configured, it can stage a later version and roll back a failed update. |
-| **`fortis-keyd`** | Runs under a dedicated service identity, UID/GID 10005. Keeps Fortis identity keys and signing records in its private persistent store. A compatible node requests signatures over a Unix socket. This keeps private key handling in the key service. |
-| **Mbed TLS and bundled cryptography** | Mbed TLS provides TLS and cryptographic operations in the FortisNet static build. ML-DSA and SQIsign reference code support the identity service. These source inputs are tracked separately from Alpine packages and the runtime CA root bundle. |
-| **`fortis-sandbox` and gVisor** | Optional host installation and development support for running untrusted agent jobs. The broker admits jobs under operator limits, managers prepare and run them, and the supervisor reaps overdue jobs. gVisor `runsc` uses `systrap`, so the guest needs Linux process and isolation features without a guest KVM device. Job storage can use loop-backed ext4 and tmpfs, and jobs have no external network. The three standard release images do not install this runtime. |
-
-Keep `/var/lib/fortis` across restarts and upgrades. It holds machine state,
-node data and identity material, with separate ownership for the services
-that need them. On a VM it is on the guest's filesystem. In Docker it is a
-persistent volume at the same path. Per-image identity and provenance are
-recorded in `/etc/fortis-image`. Per-machine identity is generated after
-installation. [Controller architecture](docs/development.md#how-the-orchestrator-runs) ·
-[Identity service](docs/fortis-did.md) · [Sandbox architecture](docs/sandbox.md) ·
-[Automatic rollback](docs/automatic-rollback.md) · [Backup and restore](docs/backup.md)
-
-## What the build takes from upstream
-
-The assembler verifies and opens a pinned Alpine base disk. It updates the
-userspace package set from Alpine, verifies the signed node release, installs
-the FortisNet files, and writes the VM and container artifacts. The x86_64
-disk keeps the Limine binaries from the pinned base and replaces the
-Alpine boot files with the source-built kernel. It records the kernel
-release, its source and config hashes, and the GPT root UUID in
-`/etc/fortis-image`. Assembly runs without guest package scripts.
-
-The Phase 3 build recipes stage candidates for musl, BusyBox, crun,
-nftables and its libraries, WireGuard tools, e2fsprogs, OpenSSH and
-Limine. The BusyBox candidate includes a fix for CVE-2025-60876.
-The recipes build from pinned inputs in offline containers. The
-release image still uses Alpine APKs for these components while
-signed package installation is pending. See the
-[source builds and provenance](docs/sources.md#phase-3-userspace-candidates).
-
-The source manifest records the authenticated Linux 6.18.66 archive
-and the userspace inputs. The gVisor runtime and Mbed TLS pins
-stay with their existing build inputs. Source preparation and the offline
-verification gate are separate from image deployment. The roadmap describes
-when source builds will substitute for Alpine packages and what is still
-needed to reproduce the full image. [Sources and pinning](docs/sources.md) ·
-[Image build](image/build-image.sh) · [Roadmap](docs/next-steps.md)
+For operations, start with `fortis status`, `/etc/fortis-image` and the
+boot or container log. Compare kernel and APK index digests to the intended
+build before attributing a failure to provisioning, runtime isolation or an
+application release. See [operator commands](docs/commands.md).
