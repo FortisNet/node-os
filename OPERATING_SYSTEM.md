@@ -10,8 +10,8 @@ VM and its related image profiles. It starts from an empty root filesystem
 assembled from signed inputs. Fortis supplies the base layout, PID 1, and
 first-boot provisioning. Neither OpenRC nor Tiny Cloud is installed on this
 path. The current published snapshot still includes Alpine-built runtime packages.
-The [remaining dependency work](#remaining-alpine-dependencies) identifies
-that boundary and the tests needed to move it.
+The [source-built runtime transition](#transition-to-a-source-built-runtime)
+tracks each qualification and the production cutover.
 
 ## Artifacts and profiles
 
@@ -22,10 +22,10 @@ that boundary and the tests needed to move it.
 | x86-64 `no-apk` and `no-apk-busybox` QCOW2 | The state-volume VM with whole-image maintenance. The reduced profile selects a distinct signed BusyBox revision. | The same state device moves between compatible root images. |
 | x86-64 and ARM64 OCI containers | The host runtime launches `container-start.sh`. The enclosing Linux host supplies the kernel, clock and network. | Attach a persistent volume at `/var/lib/fortis`. Container artifacts from the no-APK profiles use whole-image maintenance and standard BusyBox. |
 
-Seeded and intermediate VM profiles remain available for compatibility,
-diagnostics, and provider qualification. The standalone boot-check disk
-still installs some Alpine-built packages. See [image build entry points](docs/direct-image-build.md#entry-points-and-inputs)
-and [release formats](docs/images.md).
+The builder supports the intermediate direct VM profiles for diagnostics.
+Use a previously tested release image for rollback. See the [image build
+entry points](docs/direct-image-build.md#entry-points-and-inputs) and
+[release formats](docs/images.md).
 
 ## From source inputs to an installed root
 
