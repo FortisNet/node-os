@@ -1,9 +1,10 @@
 # Pinned upstream sources
 
-[image/sources.json](../image/sources.json) records the external components in
-the first round of Node OS source builds. The x86_64 release disk uses the
-source-built kernel from the signed APK snapshot. The separate boot-check
-image uses Alpine packages for its kernel and userspace.
+[image/sources.json](../image/sources.json) records the external components used
+by Node OS. The x86-64 disk uses a source-built kernel from the signed package
+snapshot. The image builder installs a fresh root for all profiles. See
+[qualify the source-built runtime](#qualify-the-source-built-runtime) for
+the VM and container candidates that replace the inherited packages.
 
 | Field | Purpose |
 | --- | --- |
@@ -104,9 +105,9 @@ architectures and the x86-64 VM before signing a production snapshot.
 ### musl 1.2.6
 
 The upstream detached signature verified over the release archive with
-fingerprint `836489290BB6B70F99FFDA0556BCDB593020450F`. The pinned Alpine
-recipe supplies the patch series used by Alpine's musl 1.2.6-r3, including
-security and compatibility fixes. The candidate uses `--prefix=/usr`
+fingerprint `836489290BB6B70F99FFDA0556BCDB593020450F`. The checked-in
+patch series carries forward the security and compatibility fixes from the
+Alpine musl 1.2.6-r3 recipe. The candidate uses `--prefix=/usr`
 for the existing development layout and `--syslibdir=/lib` for the
 existing ELF interpreter path. It retains the architecture-specific
 Alpine library name so the currently installed programs can load it.
@@ -118,10 +119,10 @@ and checks the shared library name.
 ### BusyBox 1.37.0
 
 The upstream detached signature verified with Denis Vlasenko's fingerprint
-`C9E9416F76E610DBD09D040F47B70C55ACC9965B`. The appliance uses the Alpine
-1.37.0-r32 recipe pin as the baseline for features and applies the fix for
-CVE-2025-60876 carried by Buildroot. The build retains the Alpine applet
-configuration and links the helper executables against the Alpine ABI.
+`C9E9416F76E610DBD09D040F47B70C55ACC9965B`. Fortis keeps the audited
+compatibility patches and baseline applet configuration in the repository.
+The build applies the CVE-2025-60876 backport from Buildroot and links the
+helpers against the source-built musl and OpenSSL libraries.
 It stages the main binary, `bbsuid` and `ssl_client` for later packaging.
 Shell execution and expected boot and provisioning applets are checked in
 the offline build.
@@ -170,8 +171,8 @@ smoke test creates and checks a disposable ext4 filesystem.
 ### OpenSSH and Limine
 
 The OpenSSH 10.3p1 archive verified with the OpenSSH release key
-`7168B983815A5EEF59A4ADFD2A3F414E736060BA`. The pinned Alpine recipe
-preserves its downstream security and compatibility patches. The build
+`7168B983815A5EEF59A4ADFD2A3F414E736060BA`. Fortis keeps the previous
+security and compatibility patches in the repository. The build
 uses the image's existing configuration and helper paths, with PAM and
 Kerberos omitted for the VM's public-key login path. Host key creation
 remains a first-boot operation.
