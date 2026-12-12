@@ -383,6 +383,7 @@ docker run --rm ${privileged:+--privileged} --network none \
       install -m 755 /image/files/grow-root.sh /mnt/root/usr/libexec/fortis/grow-root.sh
       if [ "$USE_VM_INIT" = yes ]; then
         install -m 755 /boot-artifacts/fortis-init /image/files/vm-start.sh /mnt/root/usr/libexec/fortis/
+        install -m 755 /image/files/vm-sandbox.sh /mnt/root/usr/libexec/fortis/
         install -m 644 /image/files/vm-mdev.conf /mnt/root/etc/mdev.conf
         if [ "$USE_VM_PROVISION" = yes ]; then
           install -m 755 /boot-artifacts/fortis-provision /image/files/vm-provision.sh /mnt/root/usr/libexec/fortis/
