@@ -120,6 +120,286 @@
       "releasesUrl": "https://github.com/alpinelinux/aports/tree/3.24-stable/main/busybox",
       "securityUrl": "https://security.alpinelinux.org/vuln/CVE-2025-60876",
       "owner": "unassigned"
+    },
+    {
+      "name": "musl-cross-make",
+      "version": "33ed1915d66485ac9a5efd5995410bca6cd8ff26",
+      "url": "https://codeload.github.com/richfelker/musl-cross-make/tar.gz/33ed1915d66485ac9a5efd5995410bca6cd8ff26",
+      "sha256": "6d2a0927fb46f63bea2ca3eba237e0a6572b798c323933f74c5b02ae4e7b6544",
+      "license": "MIT",
+      "releasesUrl": "https://github.com/richfelker/musl-cross-make",
+      "securityUrl": "https://github.com/richfelker/musl-cross-make/security",
+      "owner": "unassigned"
+    },
+    {
+      "name": "gcc",
+      "version": "15.1.0",
+      "url": "https://ftp.gnu.org/gnu/gcc/gcc-15.1.0/gcc-15.1.0.tar.xz",
+      "sha256": "e2b09ec21660f01fecffb715e0120265216943f038d0e48a9868713e54f06cea",
+      "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "releasesUrl": "https://gcc.gnu.org/releases.html",
+      "securityUrl": "https://gcc.gnu.org/bugzilla/",
+      "owner": "unassigned"
+    },
+    {
+      "name": "binutils",
+      "version": "2.44",
+      "url": "https://ftp.gnu.org/gnu/binutils/binutils-2.44.tar.gz",
+      "sha256": "0cdd76777a0dfd3dd3a63f215f030208ddb91c2361d2bcc02acec0f1c16b6a2e",
+      "license": "GPL-3.0-or-later",
+      "releasesUrl": "https://www.gnu.org/software/binutils/",
+      "securityUrl": "https://sourceware.org/bugzilla/",
+      "owner": "unassigned"
+    },
+    {
+      "name": "zlib",
+      "version": "1.4",
+      "url": "https://zlib.net/zlib-1.4.tar.xz",
+      "sha256": "4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c",
+      "license": "Zlib",
+      "releasesUrl": "https://github.com/madler/zlib/releases",
+      "securityUrl": "https://github.com/madler/zlib/security/advisories",
+      "owner": "unassigned"
+    },
+    {
+      "name": "openssl",
+      "version": "3.5.10",
+      "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+      "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+      "license": "Apache-2.0",
+      "releasesUrl": "https://github.com/openssl/openssl/releases",
+      "securityUrl": "https://www.openssl.org/news/vulnerabilities.html",
+      "owner": "unassigned"
+    },
+    {
+      "name": "ca-certificates-bundle",
+      "version": "20261203",
+      "url": "https://curl.se/ca/cacert-2026-12-03.pem",
+      "sha256": "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
+      "license": "MPL-2.0",
+      "releasesUrl": "https://curl.se/docs/caextract.html",
+      "securityUrl": "https://www.mozilla.org/en-US/security/",
+      "owner": "unassigned"
+    },
+    {
+      "name": "util-linux",
+      "version": "2.42.3",
+      "url": "https://cdn.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.3.tar.xz",
+      "sha256": "66ac7c0e725278eb2b039e3104f2c91119341d941b41bac7a285c695f940bd57",
+      "license": "GPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-3-Clause",
+      "releasesUrl": "https://github.com/util-linux/util-linux/releases",
+      "securityUrl": "https://github.com/util-linux/util-linux/security",
+      "owner": "unassigned"
+    },
+    {
+      "name": "gmp",
+      "version": "6.3.0",
+      "url": "https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz",
+      "sha256": "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898",
+      "license": "LGPL-3.0-or-later OR GPL-2.0-or-later",
+      "releasesUrl": "https://gmplib.org/",
+      "securityUrl": "https://gmplib.org/list-archives/gmp-bugs/",
+      "owner": "unassigned"
+    },
+    {
+      "name": "jansson",
+      "version": "2.15.0",
+      "url": "https://github.com/akheron/jansson/releases/download/v2.15.0/jansson-2.15.0.tar.gz",
+      "sha256": "070a629590723228dc3b744ae90e965a569efb9c535b3309b52e80e75d8eb3be",
+      "license": "MIT",
+      "releasesUrl": "https://github.com/akheron/jansson/releases",
+      "securityUrl": "https://github.com/akheron/jansson/security",
+      "owner": "unassigned"
+    },
+    {
+      "name": "json-c",
+      "version": "0.18",
+      "url": "https://s3.amazonaws.com/json-c_releases/releases/json-c-0.18.tar.gz",
+      "sha256": "876ab046479166b869afc6896d288183bbc0e5843f141200c677b3e8dfb11724",
+      "license": "MIT",
+      "releasesUrl": "https://github.com/json-c/json-c",
+      "securityUrl": "https://github.com/json-c/json-c/security",
+      "owner": "unassigned"
+    },
+    {
+      "name": "libcap",
+      "version": "2.78",
+      "url": "https://cdn.kernel.org/pub/linux/libs/security/linux-privs/libcap2/libcap-2.78.tar.xz",
+      "sha256": "0d621e562fd932ccf67b9660fb018e468a683d7b827541df27813228c996bb11",
+      "license": "BSD-3-Clause OR GPL-2.0-only",
+      "releasesUrl": "https://git.kernel.org/pub/scm/libs/libcap/libcap.git",
+      "securityUrl": "https://sites.google.com/site/fullycapable/",
+      "owner": "unassigned"
+    },
+    {
+      "name": "libseccomp",
+      "version": "2.6.1",
+      "url": "https://github.com/seccomp/libseccomp/releases/download/v2.6.1/libseccomp-2.6.1.tar.gz",
+      "sha256": "501f66c667225d53791b97e1d7cf85ab764c297d04881f60f38f451c4b0ee1be",
+      "license": "LGPL-2.1-or-later",
+      "releasesUrl": "https://github.com/seccomp/libseccomp/releases",
+      "securityUrl": "https://github.com/seccomp/libseccomp/security",
+      "owner": "unassigned"
+    },
+    {
+      "name": "libeconf",
+      "version": "0.8.3",
+      "url": "https://github.com/openSUSE/libeconf/archive/refs/tags/v0.8.3.tar.gz",
+      "sha256": "c8855f08d64c06b57a5028a14eec6ddde5e35124f9718031d592b44d8e091f83",
+      "license": "MIT",
+      "releasesUrl": "https://github.com/openSUSE/libeconf/releases",
+      "securityUrl": "https://github.com/openSUSE/libeconf/security",
+      "owner": "unassigned"
+    },
+    {
+      "name": "doas",
+      "version": "6.8.2",
+      "url": "https://codeload.github.com/Duncaen/OpenDoas/tar.gz/refs/tags/v6.8.2",
+      "sha256": "6da058a0e70b7543bc60624389b0b00b686189ec933828c522bf8b2600495a67",
+      "license": "ISC",
+      "releasesUrl": "https://github.com/Duncaen/OpenDoas/releases",
+      "securityUrl": "https://github.com/Duncaen/OpenDoas/security",
+      "owner": "unassigned"
+    },
+    {
+      "name": "ncurses",
+      "version": "6.6_p20260516",
+      "url": "https://codeload.github.com/ThomasDickey/ncurses-snapshots/tar.gz/21be30e63c0c633dfded6a748ec5e7e491fe7e06",
+      "sha256": "2ecc980264e6d832f82dc5139a0cda76d54eaccde9eafe4ba0f6d8704b20fb34",
+      "license": "MIT",
+      "releasesUrl": "https://invisible-island.net/ncurses/",
+      "securityUrl": "https://invisible-island.net/ncurses/announce.html",
+      "owner": "unassigned"
+    },
+    {
+      "name": "readline",
+      "version": "8.3.3",
+      "url": "https://ftp.gnu.org/gnu/readline/readline-8.3.tar.gz",
+      "sha256": "fe5383204467828cd495ee8d1d3c037a7eba1389c22bc6a041f627976f9061cc",
+      "license": "GPL-3.0-or-later",
+      "releasesUrl": "https://tiswww.cwru.edu/php/chet/readline/rltop.html",
+      "securityUrl": "https://lists.gnu.org/mailman/listinfo/bug-readline",
+      "owner": "unassigned"
+    },
+    {
+      "name": "readline-patch-001",
+      "version": "001",
+      "url": "https://ftp.gnu.org/gnu/readline/readline-8.3-patches/readline83-001",
+      "sha256": "21f0a03106dbe697337cd25c70eb0edbaa2bdb6d595b45f83285cdd35bac84de",
+      "license": "GPL-3.0-or-later",
+      "releasesUrl": "https://tiswww.cwru.edu/php/chet/readline/rltop.html",
+      "securityUrl": "https://lists.gnu.org/mailman/listinfo/bug-readline",
+      "owner": "unassigned"
+    },
+    {
+      "name": "readline-patch-002",
+      "version": "002",
+      "url": "https://ftp.gnu.org/gnu/readline/readline-8.3-patches/readline83-002",
+      "sha256": "e27364396ba9f6debf7cbaaf1a669e2b2854241ae07f7eca74ca8a8ba0c97472",
+      "license": "GPL-3.0-or-later",
+      "releasesUrl": "https://tiswww.cwru.edu/php/chet/readline/rltop.html",
+      "securityUrl": "https://lists.gnu.org/mailman/listinfo/bug-readline",
+      "owner": "unassigned"
+    },
+    {
+      "name": "readline-patch-003",
+      "version": "003",
+      "url": "https://ftp.gnu.org/gnu/readline/readline-8.3-patches/readline83-003",
+      "sha256": "72dee13601ce38f6746eb15239999a7c56f8e1ff5eb1ec8153a1f213e4acdb29",
+      "license": "GPL-3.0-or-later",
+      "releasesUrl": "https://tiswww.cwru.edu/php/chet/readline/rltop.html",
+      "securityUrl": "https://lists.gnu.org/mailman/listinfo/bug-readline",
+      "owner": "unassigned"
+    },
+    {
+      "name": "chrony",
+      "version": "4.8",
+      "url": "https://chrony-project.org/releases/chrony-4.8.tar.gz",
+      "sha256": "33ea8eb2a4daeaa506e8fcafd5d6d89027ed6f2f0609645c6f149b560d301706",
+      "license": "GPL-2.0-only",
+      "releasesUrl": "https://chrony-project.org/download.html",
+      "securityUrl": "https://chrony-project.org/news.html",
+      "owner": "unassigned"
+    },
+    {
+      "name": "dhcpcd",
+      "version": "10.5.2",
+      "url": "https://github.com/NetworkConfiguration/dhcpcd/releases/download/v10.5.2/dhcpcd-10.5.2.tar.xz",
+      "sha256": "3e476657fdb6eeb38b277da3a48d0ac0113ecce5858ebdcddff2b629faed52b4",
+      "license": "BSD-2-Clause",
+      "releasesUrl": "https://github.com/NetworkConfiguration/dhcpcd/releases",
+      "securityUrl": "https://github.com/NetworkConfiguration/dhcpcd/security",
+      "owner": "unassigned"
+    },
+    {
+      "name": "dosfstools",
+      "version": "4.2",
+      "url": "https://github.com/dosfstools/dosfstools/releases/download/v4.2/dosfstools-4.2.tar.gz",
+      "sha256": "64926eebf90092dca21b14259a5301b7b98e7b1943e8a201c7d726084809b527",
+      "license": "GPL-3.0-or-later",
+      "releasesUrl": "https://github.com/dosfstools/dosfstools/releases",
+      "securityUrl": "https://github.com/dosfstools/dosfstools/security",
+      "owner": "unassigned"
+    },
+    {
+      "name": "libnvme",
+      "version": "1.16.2",
+      "url": "https://codeload.github.com/linux-nvme/libnvme/tar.gz/refs/tags/v1.16.2",
+      "sha256": "1d850d5a871559abf641d6e6b63bb86047e4cb26f3ad144597c2c64b3cff7231",
+      "license": "LGPL-2.1-or-later",
+      "releasesUrl": "https://github.com/linux-nvme/libnvme/releases",
+      "securityUrl": "https://github.com/linux-nvme/libnvme/security",
+      "owner": "unassigned"
+    },
+    {
+      "name": "nvme-cli",
+      "version": "2.16",
+      "url": "https://codeload.github.com/linux-nvme/nvme-cli/tar.gz/refs/tags/v2.16",
+      "sha256": "989682ed7b250a2c7a8127e362ffc5d29f5c370127abe405be09c73216da2b97",
+      "license": "GPL-2.0-or-later",
+      "releasesUrl": "https://github.com/linux-nvme/nvme-cli/releases",
+      "securityUrl": "https://github.com/linux-nvme/nvme-cli/security",
+      "owner": "unassigned"
+    },
+    {
+      "name": "gcc-release",
+      "version": "15.2.0",
+      "url": "https://ftp.gnu.org/gnu/gcc/gcc-15.2.0/gcc-15.2.0.tar.xz",
+      "sha256": "438fd996826b0c82485a29da03a72d71d6e3541a83ec702df4271f6fe025d24e",
+      "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "releasesUrl": "https://gcc.gnu.org/releases.html",
+      "securityUrl": "https://gcc.gnu.org/releases.html",
+      "owner": "unassigned"
+    },
+    {
+      "name": "argp-standalone",
+      "version": "1.5.0",
+      "url": "https://codeload.github.com/argp-standalone/argp-standalone/tar.gz/refs/tags/1.5.0",
+      "sha256": "c29eae929dfebd575c38174f2c8c315766092cec99a8f987569d0cad3c6d64f6",
+      "license": "LGPL-2.1-or-later",
+      "releasesUrl": "https://github.com/argp-standalone/argp-standalone",
+      "securityUrl": "https://github.com/argp-standalone/argp-standalone",
+      "owner": "unassigned"
+    },
+    {
+      "name": "skalibs",
+      "version": "2.15.0.0",
+      "url": "https://skarnet.org/software/skalibs/skalibs-2.15.0.0.tar.gz",
+      "sha256": "7fde96e8afb4191593a15328883e9c7726c96891cf071222146821e8c87f8007",
+      "license": "ISC",
+      "releasesUrl": "https://skarnet.org/software/skalibs/",
+      "securityUrl": "https://skarnet.org/software/skalibs/",
+      "owner": "unassigned"
+    },
+    {
+      "name": "utmps",
+      "version": "0.1.3.3",
+      "url": "https://skarnet.org/software/utmps/utmps-0.1.3.3.tar.gz",
+      "sha256": "e2212bd02fe17730424f7f5e30a4dde71d0862a52b23d8b729eed74420a349a2",
+      "license": "ISC",
+      "releasesUrl": "https://skarnet.org/software/utmps/",
+      "securityUrl": "https://skarnet.org/software/utmps/",
+      "owner": "unassigned"
     }
   ],
   "references": {

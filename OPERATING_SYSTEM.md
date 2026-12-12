@@ -9,7 +9,7 @@ This guide describes the Fortis-owned path used by the `fortis-provision`
 VM and its related image profiles. It starts from an empty root filesystem
 assembled from signed inputs. Fortis supplies the base layout, PID 1, and
 first-boot provisioning. Neither OpenRC nor Tiny Cloud is installed on this
-path. Some runtime packages and build environments still come from Alpine.
+path. The current published snapshot still includes Alpine-built runtime packages.
 The [remaining dependency work](#remaining-alpine-dependencies) identifies
 that boundary and the tests needed to move it.
 
@@ -24,7 +24,7 @@ that boundary and the tests needed to move it.
 
 Seeded and intermediate VM profiles remain available for compatibility,
 diagnostics, and provider qualification. The standalone boot-check disk
-still uses Alpine. See [image build entry points](docs/direct-image-build.md#entry-points-and-inputs)
+still installs some Alpine-built packages. See [image build entry points](docs/direct-image-build.md#entry-points-and-inputs)
 and [release formats](docs/images.md).
 
 ## From source inputs to an installed root
@@ -270,21 +270,29 @@ and consumes that input. [Job lifecycle and endpoint isolation](docs/sandbox.md#
   operator configuration. Protect the state volume throughout recovery.
   [Backup and restore](docs/backup.md) · [Identity recovery](docs/wallet-recovery-plan.md)
 
-## Remaining Alpine dependencies
+## Transition to a source-built runtime
 
-The Fortis-owned VM boots without an Alpine cloud image, Alpine's base
-layout, OpenRC or Tiny Cloud. The no-APK variants also remove Alpine
-package tools and keys from the shipped root. They still use signed APKs
-as an assembly input and retain inherited package builds. The fallback
-profiles and several pinned build containers still use Alpine directly.
+The image builder starts from an empty root and assembles its own VM disk.
+The APK-free VM uses Fortis init and provisioning. Debian and Ubuntu host
+the build tools. On the build host, APK v3 authenticates and assembles the
+offline package inventory. The APK-free runtime carries no package tool or
+repository keys.
 
-| Area | Present implementation | Work to finish the transition |
-| --- | --- | --- |
-| Signed reduced image | The pinned signed snapshot contains the standard and reduced BusyBox revisions. The default profile still selects the standard packages. | Qualify the selected reduced image in the hosted and provider checks before changing the default. |
-| Runtime package origins | Each direct root emits `*.sources.tsv` with package version and source. The no-APK qualification run identified 32 Alpine-built packages in the VM and 17 in each container, including the CA bundle, OpenSSL shared libraries, util-linux utilities and libraries, and VM DHCP, time and SSH support files. | Build the retained components from verified upstream sources or remove the unused ones. Verify the signed inventory and normal recovery tools on every affected profile. |
-| BusyBox and small tools | The reduced VM retains a shell and applets for startup, device setup, access and diagnostics. WireGuard currently calls `/sbin/ip`. | Migrate and test each remaining call before removing its applet. Keep working operator access and a recovery path throughout the change. |
-| Provider coverage | The Fortis bootstrap path handles NoCloud and DigitalOcean. QEMU checks six firmware and storage combinations and validates the NoCloud path. Earlier DigitalOcean tests qualified an earlier single-disk build. | Verify a fresh boot and recovery of the exact no-APK release on each supported provider before retiring its fallback profile. Emulator tests do not exercise the provider's actual disk importer, metadata or recovery console. |
-| Build environments and image updates | Some build tools still use pinned Alpine containers. The APK-free maintenance path uses image replacement. | Replace build inputs where needed for full Alpine independence. A signed in-place A/B OS update system would be a separate maintenance path. |
+| Area | Runtime design and qualification |
+| --- | --- |
+| Source-built packages | GCC, binutils, musl and the runtime libraries build from pinned upstream archives. The BusyBox, OpenSSH, networking and filesystem recipes keep the audited compatibility patches checked into this repository. Each root emits a `*.sources.tsv` inventory. |
+| Container | The signed ARM64 runtime candidate installed 27 source-built packages into an empty root. HTTPS, seccomp, restart, replacement and rollback passed with the existing signed Node pin and an independent persistent volume. The same checks apply on a native AMD64 runner. |
+| VM | The reduced BusyBox profile keeps shell, device setup, access and diagnostics. WireGuard uses `/sbin/ip`. The VM adds the Fortis Linux kernel, Limine, SSH, DHCP, time, disk tools and firewall. Local qualification covers both firmware modes and three storage buses. |
+| Provider | Fortis provisioning handles NoCloud and DigitalOcean. The previous reduced image at `3c64465eb4bd` passed a DigitalOcean rebuild, reboot and rollback after writes on a separate ext4 state volume. The source-built VM needs its own qualification. |
+| Production | The published lock still pins the existing packages. The local candidate uses a separate signed inventory. Promote only after both architectures and the VM recovery tests pass, the project signs the new snapshot, and the build pins its index digests. |
+
+New DigitalOcean deployments can attach an initialized `fortis-state`
+volume in the Droplet create request. Existing single-disk installations
+can use an offline backup to migrate their state. The [rollout guide](docs/state-volume-rollout.md)
+covers the initial boot, migration and rollback commands. The earlier
+DigitalOcean recovery export passed the offline migration checks, and a VM
+rollback drill preserved the Node identity and a write made on the APK-free
+image.
 
 The Node bundled by this branch is the existing signed `0.0.9`. Node OS
 can be built and qualified with that pin. Promoting a new Node executable

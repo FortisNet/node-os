@@ -2,7 +2,7 @@
 
 The default Node OS image profile is `fortis-provision`. It builds the
 single-disk VM with Fortis init and first boot, plus direct AMD64 and ARM64
-containers. The seeded profile remains available for qualification or fallback.
+containers. All current builds start from an empty root. Use a previously tested image for recovery.
 
 ## Objective and scope
 
@@ -23,7 +23,6 @@ directory. See [the package snapshot workflow](sources.md#signed-apk-repository)
 | Build mode | Outputs |
 | --- | --- |
 | Default `image/build-image.sh` | Single-disk Fortis provisioning VM and both direct containers |
-| `FORTIS_VM_PROVISION=0` | Seeded VM and containers when used without other profile flags |
 | `FORTIS_DIRECT_ROOTFS=1` | AMD64 and ARM64 containers built from fresh roots |
 | `FORTIS_DIRECT_VM=1` | Fresh x86-64 QCOW2 with OpenRC and Tiny Cloud, plus both direct containers |
 | `FORTIS_VM_INIT=1` | Direct VM with Fortis process 1 and Tiny Cloud provisioning |
@@ -50,7 +49,7 @@ disabled. Docker Desktop must support AMD64 emulation on an ARM64 workstation.
 1. [`tools/stage_apk_snapshot.py`](../tools/stage_apk_snapshot.py) stages each architecture from the pinned URL after checking the repository index digest. [`image/install-signed-root.sh`](../image/install-signed-root.sh) authenticates the index and every requested APK offline, installs with package scripts disabled, and compares the APK database to the exact lock.
 2. The first direct VM profile uses the full x86-64 lock. Later VM profiles apply the removals listed in `image/packages.*.remove`. Each direct container starts from a separate root with the explicit [container package list](../image/packages.container). The builder stages the union of the VM and container locks for x86-64 and then installs each lock independently.
 3. [`image/prepare-fortis-layout.sh`](../image/prepare-fortis-layout.sh) creates the base files, accounts and directories for the direct containers and the Fortis provisioning VM profiles. Those profiles omit the four Alpine base, layout and release packages. [`image/prepare-image-root.sh`](../image/prepare-image-root.sh) adds the service accounts and the `alpine` operator using the existing numeric IDs. It checks for conflicts, locks passwords, sets shadow and home permissions, and restores wheel membership and the doas policy. VM provisioning supplies the operator's SSH key.
-4. The root preparation restores the setuid BusyBox applet links. [`image/link-busybox-applets.sh`](../image/link-busybox-applets.sh) restores ordinary applet links from the packaged list and preserves paths already supplied by other packages. The seeded build uses the same helper through `apply-snapshot-root.sh`.
+4. The root preparation restores the setuid BusyBox applet links. [`image/link-busybox-applets.sh`](../image/link-busybox-applets.sh) restores ordinary applet links from the packaged list and preserves paths already supplied by other packages.
 5. The existing image assembly then installs the Fortis controller, key service, Node and public keys, service and firewall configuration, and `/etc/fortis-image` metadata. The container import keeps the current entrypoint, ports, stop signal, and `/var/lib/fortis` volume.
 
 Keep account IDs compatible with installed package ownership and the existing
@@ -193,7 +192,7 @@ public key.
 Only a user-data file headed by `#fortis-settings` is consumed as Fortis
 configuration. The resulting hostname and SSH keys live on the VM root
 disk, and subsequent boots retain them. Other provider profiles still use
-the seeded or first direct image while their provisioning is qualified.
+their existing qualified image while their provisioning is evaluated.
 The DigitalOcean metadata reader was checked against the live test Droplet.
 Qualify a fresh VM with Fortis init and first boot on DigitalOcean before
 changing the release default.

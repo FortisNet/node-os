@@ -20,11 +20,15 @@ on:
       - 'tools/package_userspace.py'
       - 'tools/fetch_apk_inputs.py'
       - 'tools/sign-apk-snapshot.sh'
-      - 'image/Dockerfile.source'
       - 'image/sources.json'
       - 'image/*/compile.sh'
       - 'image/*/Dockerfile'
-      - 'image/busybox/*.patch'
+      - 'image/busybox/**'
+      - 'image/crun/*.patch'
+      - 'image/musl/patches/**'
+      - 'image/util-linux/*.patch'
+      - 'tools/Dockerfile.musl'
+      - 'tools/build-musl-toolchain.sh'
       - 'image/busybox/package-busybox.sh'
       - 'tools/fetch_sources.py'
 permissions:
@@ -69,15 +73,13 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
-          aports=$(python3 tools/fetch_sources.py alpine-aports)
           disk_tools=$(docker build --platform "$PLATFORM" -q - < image/kernel/Dockerfile.disk)
           docker run --rm --network none --platform "$PLATFORM" \
-            -v "$aports:/aports.tar.gz:ro" \
-            -v "$PWD/image/busybox/package-busybox.sh:/packager:ro" \
+            -v "$PWD/image:/image:ro" \
             -v "$PWD/dist/source-check:/builds:ro" \
             "$disk_tools" sh -euc '
-              /packager /builds/first /aports.tar.gz /tmp/first
-              /packager /builds/second /aports.tar.gz /tmp/second
+              /image/busybox/package-busybox.sh /builds/first /dev/null /tmp/first
+              /image/busybox/package-busybox.sh /builds/second /dev/null /tmp/second
               diff -r /tmp/first /tmp/second
               cat /tmp/first/packages.tsv
             '

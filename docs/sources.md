@@ -84,8 +84,8 @@ kernel.org Web Key Directory. [Kernel release list](https://www.kernel.org/) ·
 
 Build a candidate twice for one architecture. The check compares each
 artifact's SHA-256 across fresh source trees using the same toolchain image
-ID. Toolchain preparation uses Alpine 3.24 packages. Each build verifies
-the source archives and runs without networking.
+ID. The Debian-based builder bootstraps GCC, binutils and musl from pinned
+upstream sources. Each component build verifies its inputs and runs offline.
 
 ```sh
 ./image/check-source.sh musl linux/amd64 dist/source-check/musl-x86_64
@@ -97,9 +97,9 @@ every recipe for both architectures and checks the resulting manifests.
 Limine builds the x86 BIOS and UEFI payloads on either host architecture.
 [Source builds workflow](../.github/workflows/source-builds.yml)
 
-The candidates are build artifacts. The release installer still uses
-Alpine APKs. Package metadata, signatures and the release-image boot
-tests against these candidates are required before switching over.
+The release installer uses the signed snapshot pinned in the repository.
+The source-built closure can be staged separately to qualify both container
+architectures and the x86-64 VM before signing a production snapshot.
 
 ### musl 1.2.6
 
@@ -241,9 +241,10 @@ argument. The recipe prints the package name and version as one lock row.
 [The BusyBox package recipe](../image/busybox/package-busybox.sh) produces
 `busybox`, `busybox-binsh`, `busybox-suid`, `busybox-openrc`,
 `busybox-mdev-openrc`, and `ssl_client` from the verified BusyBox build and
-its pinned aports inputs. Run it with APK tools v3 in a container for the
-target architecture with networking disabled. The APK version
-`1.37.0_p1-r0` identifies Node OS's patched package family. The output
+the checked-in Fortis recipe. Run it with APK tools v3 in a container with
+networking disabled. The new standard and reduced recipes emit revisions
+`1.37.0_p1-r100` and `1.37.0_p1-r101`. The packager can still read archived
+artifacts from the older pinned aports recipe. The output
 includes the package lock rows and a list of BusyBox applet paths for root
 assembly. Root assembly must create those applet links after installing the
 full package set and preserve paths already owned by another package.
@@ -276,3 +277,32 @@ signatures and inventory with network access disabled. The two vendor public
 keys are scoped to verifying the inherited APKs listed by the Fortis-signed
 index. CI compares the packaged kernel with an independent build from the
 same pin before installing it on the disk.
+
+
+## Qualify the source-built runtime
+
+Run `tools/build-runtime-candidates.sh ARCH NEW_OUTPUT_DIRECTORY` on a Linux
+runner of the matching architecture. For a Docker Desktop build the AMD64
+compiler bootstrap runs under emulation. The runner needs enough space for
+the GCC sources and temporary compiler objects.
+
+Use `tools.stage_runtime_snapshot` inside the APK v3 disk tools image with
+networking disabled. Pass the previously staged pinned snapshot, the new
+source output, `aarch64` or `x86_64`, a signing key and its public key, and a
+new output directory. Use a local fixture key for QA. The signed repository
+contains the selected packages only. The x86-64 snapshot also contains the
+verified Fortis Linux package and the separate reduced BusyBox lock.
+
+```sh
+python3 -m tools.stage_runtime_snapshot BASE BUILD_ARCHIVES aarch64 KEY PUBLIC_KEY OUTPUT
+FORTIS_VM_NO_APK=1 FORTIS_RUNTIME_ARCH=aarch64 FORTIS_RUNTIME_SNAPSHOT=OUTPUT \
+  ./image/build-image.sh NODE_RELEASE NODE_PUBLIC_KEY ORCHESTRATOR_RELEASE
+```
+
+On x86-64, set `FORTIS_VM_BUSYBOX=1` to exercise the reduced profile. The
+local candidate profile uses its signed index and rejects package rows
+matching inherited vendor versions. The image metadata marks these builds
+as modified. Verify the resulting inventory and use each architecture's
+candidate for HTTPS, VM boot, and state-volume rollback tests. Production
+promotion requires the project APK signing key and a new published snapshot
+pin. The signed Node release stays independent of the OS snapshot.

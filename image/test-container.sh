@@ -220,7 +220,12 @@ if [ -n "$replacement" ]; then
   docker stop "$node" >/dev/null
   docker rm "$node" >/dev/null
   start_node "$replacement" "$@"
-  if ! wait_for_identity || [ "$identity" != "$first_identity" ]; then
+  if ! wait_for_identity; then
+    echo 'FAILED: the replacement image did not serve Node health over HTTPS.' >&2
+    docker logs "$node" 2>&1 | tail -n 30 >&2
+    exit 1
+  fi
+  if [ "$identity" != "$first_identity" ]; then
     echo 'FAILED: image replacement changed the Node identity.' >&2
     exit 1
   fi
@@ -233,7 +238,12 @@ if [ -n "$replacement" ]; then
   docker stop "$node" >/dev/null
   docker rm "$node" >/dev/null
   start_node "$image" "$@"
-  if ! wait_for_identity || [ "$identity" != "$first_identity" ]; then
+  if ! wait_for_identity; then
+    echo 'FAILED: the rollback image did not serve Node health over HTTPS.' >&2
+    docker logs "$node" 2>&1 | tail -n 30 >&2
+    exit 1
+  fi
+  if [ "$identity" != "$first_identity" ]; then
     echo 'FAILED: image rollback changed the Node identity.' >&2
     exit 1
   fi

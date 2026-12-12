@@ -2,7 +2,7 @@
 # Stage Limine's BIOS and x86_64 UEFI files and its native disk installer.
 # Never write to a disk image.
 set -eu
-export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1796039728
+export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1796039728 CC=gcc
 mkdir /tmp/limine
 cd /tmp/limine
 tar -xf /inputs/source.tar --strip-components=1

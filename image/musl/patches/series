@@ -1,0 +1,6 @@
+handle-aux-at_base.patch
+0001-add-stub-for-pthread_mutexattr_setprioceiling.patch
+fix-loongarch64-zero-len-extcontext.patch
+CVE-2026-6042.patch
+CVE-2026-40200.patch
+CVE-2026-107891.patch

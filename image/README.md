@@ -1,90 +1,33 @@
 # The images
 
-This folder builds the images a FortisNet node host is made from. There are
-two kinds:
-
-- The **node host image** is the real one. A machine created from it sets
-  itself up with nobody logging in: it obtains a certificate for its address,
-  installs the node release it carries and shows the first page. See
-  [The node host image](#the-node-host-image).
-- The **boot check image** is the same base plus a report service, used to
-  prove the base on a new cloud before a node is put on it.
+This folder builds the x86-64 FortisNet Node OS VM and the AMD64 and ARM64
+containers. The default VM starts with Fortis init and first boot, obtains a
+certificate for its address, installs the signed Node release it carries and
+serves its status page.
 
 ```sh
 ./image/build-image.sh NODE_RELEASE RELEASE_PUBLIC_KEY ORCHESTRATOR_RELEASE
-# Output, always all three, in dist/image/, each with its checksum:
-#   fortis-node-os-x86_64-COMMIT.qcow2            a disk a cloud boots
-#   fortis-node-os-x86_64-COMMIT.docker.tar.gz    the same files as a container image
-#   fortis-node-os-aarch64-COMMIT.docker.tar.gz   the container image for ARM servers
-./image/build-bootcheck-image.sh
-# Output: dist/image/fortis-bootcheck-x86_64-COMMIT.qcow2 and its checksum
+# Output under dist/image/ with checksums and package inventories:
+#   fortis-node-os-x86_64-COMMIT-PROFILE.qcow2
+#   fortis-node-os-x86_64-COMMIT-PROFILE.docker.tar.gz
+#   fortis-node-os-aarch64-COMMIT-PROFILE.docker.tar.gz
 ```
 
-**Every image is named after its commit and carries it inside.** `COMMIT` is
-the first 12 characters of the commit the image was built from. The full
-hash is in the image at `/etc/fortis-image`, with the build time, the base
-image and whether the sources had uncommitted changes:
+The builder installs exact signed packages into fresh roots with networking
+disabled. The VM adds a GPT disk, Limine and the [Fortis Linux kernel](../docs/kernel.md).
+It finds the ext4 root by partition UUID. Container builds share the same
+source inputs and have an independent entrypoint and inventory.
 
-```
-image=fortis-bootcheck
-commit=0123456789abcdef0123456789abcdef01234567
-modified=no
-built=2026-11-25T12:30:00Z
-base=alpine-3.24.3-x86_64-tiny-r0
-```
+Each image records the source commit, build date, package index digest and
+profile in `/etc/fortis-image`. For image creation, qualified cloud providers
+and recovery see the [direct image build handoff](../docs/direct-image-build.md),
+[provider matrix](../CLOUD_PROVIDERS_REQUIREMENTS.md), and
+[state-volume migration guide](../docs/state-volume-rollout.md).
 
-An image built with uncommitted changes in the repository is named
-`...-COMMIT-modified.qcow2` and says `modified=yes`: it cannot be rebuilt
-from its commit, so do not publish one. The boot report prints these values
-first, so a report can always be matched to an image and its sources. Build
-from a clean, committed tree; commit first, then build.
+## Historical Alpine-based package inventory
 
-The builds need Docker and network access, and execute nothing from the
-image. The boot check build edits the base without mounting it. The node host
-build adds packages, so it mounts the root filesystem in a privileged build
-container.
-
-For the direct root, Fortis init, Fortis first boot and separate state volume
-builds, see the [direct image build handoff](../docs/direct-image-build.md).
-
-## What is in the image, and why
-
-### The base
-
-Alpine Linux 3.24.3, the "tiny" cloud image, pinned by SHA-512 in the build
-script. It was chosen because it has no cloud-init and no Python: first boot
-is done by `tiny-cloud`, a 0.09 MB shell tool. Alpine is small, uses the musl
-C library the node is already built for, and gets security updates through
-its package manager.
-
-There is no Docker, no compiler, no Python, no `curl` and no `git` in it.
-The x86_64 release disk boots the [source-built Linux kernel](../docs/kernel.md).
-It mounts the ext4 root by GPT PARTUUID. The separate boot-check image
-boots Alpine’s `linux-virt`.
-
-### Not tied to one cloud
-
-The image must boot on any cloud or virtual machine host, not only the one
-it is first tested on. Three rules keep it that way:
-
-- **Cloud differences are handled only by `tiny-cloud`.** It detects the
-  cloud at first boot and ships providers for AWS, Azure, DigitalOcean,
-  Google Cloud, Hetzner, Oracle, OpenStack, Scaleway, Incus and "nocloud"
-  (any other virtual machine, with settings on a seed disk). Nothing this
-  project adds to the image calls one cloud's own service, except the boot
-  report's clearly marked DigitalOcean section.
-- **No package or kernel driver is removed because one cloud does not use
-  it.** The NVMe tools stay although DigitalOcean has no NVMe disks, because
-  AWS does. Kernel drivers are trimmed only against a list that covers every
-  supported cloud's disks and network cards, and none are removed until that
-  list exists and has been boot-tested.
-- **One build, several disk formats.** The same disk converts to qcow2, raw
-  and VHD for the clouds that want each.
-
-A cloud counts as supported once the boot check image has booted on it and
-its report has been read. So far the coverage is in QEMU. DigitalOcean
-qualification is pending. The [provider matrix](../CLOUD_PROVIDERS_REQUIREMENTS.md)
-records the hardware and provisioning profiles to test.
+The tables below document the original provider bootstrap. See the generated
+`*.packages.tsv` and `*.sources.tsv` files for the exact contents of a current image.
 
 ### Packages
 
@@ -265,9 +208,6 @@ pulled them in are removed; `sshd` serves file transfer itself.
 | --- | --- | --- |
 | `/etc/fortis-image` | written by the build | Which image this is: commit, build time, base, and whether the sources were modified |
 | `/etc/ssh/sshd_config.d/10-fortis.conf` | [files/sshd-fortis.conf](files/sshd-fortis.conf) | The SSH settings above |
-| `/usr/local/bin/fortis-bootcheck` | [bootcheck/fortis-bootcheck.sh](bootcheck/fortis-bootcheck.sh) | Boot check image only: collects the report |
-| `/etc/init.d/fortis-bootcheck` | [bootcheck/fortis-bootcheck.initd](bootcheck/fortis-bootcheck.initd) | Boot check image only: runs it once networking is up |
-| `/etc/fortis-bootcheck-crun.json` | [bootcheck/crun-check.json](bootcheck/crun-check.json) | Boot check image only: the node's isolation settings, tried on a throwaway container |
 
 ## The node host image
 
@@ -442,23 +382,18 @@ are not available.
 A machine of its own remains the stronger arrangement: `SYS_ADMIN` is the
 broadest single right Linux has, and a container shares the server's kernel.
 
-## The boot report
+## VM boot qualification
 
-On first boot the boot check image writes `/var/log/fortis-bootcheck.txt` and
-prints it on the console. It checks the network, which cloud was detected, the
-SSH key and settings, disk growth, the clock, that the removed programs are
-gone and how many files differ from the package database, and that a container gets the
-node's isolation under `crun`. It prints no secrets.
-
-```sh
-ssh alpine@DROPLET_ADDRESS cat /var/log/fortis-bootcheck.txt
-```
+Run `image/test-boot.sh` against the QCOW2 to verify SSH, root growth,
+provisioning, firewall, Node health, reboot and clean shutdown. Run the
+[provider recovery checks](../docs/direct-image-build.md#verification-handoff)
+against the release candidate before treating it as a supported provider image.
 
 ## Image build profiles
 
 With no profile flags the build produces the single-disk VM with Fortis
-init and provisioning and both direct container architectures. Set
-`FORTIS_VM_PROVISION=0` by itself to build from the Alpine cloud disk seed.
+init and provisioning and both direct container architectures. The
+builder assembles every current profile from a fresh root.
 
 Set `FORTIS_DIRECT_ROOTFS=1` when invoking `image/build-image.sh` with its
 usual Node release, public key and orchestrator release arguments. The build

@@ -1,0 +1,12 @@
+# Keep the upstream diff context intact in imported patches.
+image/musl/patches/*.patch -whitespace
+image/util-linux/*.patch -whitespace
+image/doas/patches/*.patch -whitespace
+image/ncurses/*.patch -whitespace
+image/chrony/patches/*.patch -whitespace
+image/dhcpcd/patches/*.patch -whitespace
+image/openssh/patches/*.patch -whitespace
+image/busybox/patches/*.patch -whitespace
+image/crun/argp-gnu89-inline.patch -whitespace
+image/busybox/bbsuid.c -whitespace
+image/busybox/files/* -whitespace

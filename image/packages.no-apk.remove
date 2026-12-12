@@ -2,3 +2,7 @@
 alpine-keys
 apk-tools
 libapk
+# APK-free images need the musl loader, which the musl package already ships.
+# The distro-only diagnostic applets are unused by boot and recovery.
+musl-utils
+scanelf

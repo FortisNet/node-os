@@ -1,0 +1,73 @@
+# syntax=docker/dockerfile:1.7
+# Bootstrap a musl C/C++ compiler without an Alpine sysroot or compiler.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS build
+ARG TARGETARCH
+ARG GCC_VERSION=15.1.0
+ARG BUILD_JOBS=4
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bc bison build-essential file flex libgmp-dev libmpc-dev libmpfr-dev rsync texinfo xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+COPY musl-cross-make.tar.gz /bootstrap/musl-cross-make.tar.gz
+COPY binutils-*.tar.gz gcc-*.tar.xz linux-*.tar.xz musl-*.tar.gz /bootstrap/sources/
+RUN --network=none <<'SH'
+set -eu
+case "$TARGETARCH" in
+  amd64) target=x86_64-linux-musl ;;
+  arm64) target=aarch64-linux-musl ;;
+  *) echo "Unsupported toolchain architecture: $TARGETARCH" >&2; exit 1 ;;
+esac
+mkdir /bootstrap/recipe
+tar -xf /bootstrap/musl-cross-make.tar.gz -C /bootstrap/recipe --strip-components=1
+tar -xOf /bootstrap/sources/"gcc-$GCC_VERSION.tar.xz" "gcc-$GCC_VERSION/config.sub" > /bootstrap/sources/config.sub
+chmod 755 /bootstrap/sources/config.sub
+cd /bootstrap/recipe
+# These musl target patches also apply to the 15.2 maintenance release.
+if [ "$GCC_VERSION" = 15.2.0 ]; then
+  ln -s gcc-15.1.0 patches/gcc-15.2.0
+fi
+cat > config.mak <<CONFIG
+TARGET = $target
+OUTPUT = /opt/fortis-toolchain
+SOURCES = /bootstrap/sources
+GCC_VER = $GCC_VERSION
+BINUTILS_VER = 2.44
+MUSL_VER = 1.2.6
+MUSL_CONFIG += LDFLAGS="-Wl,-soname,libc.musl-${target%%-*}.so.1"
+LINUX_VER = 6.18.66
+GMP_VER =
+MPC_VER =
+MPFR_VER =
+GCC_CONFIG += --disable-multilib --disable-nls
+COMMON_CONFIG += CFLAGS="-O2 -g0" CXXFLAGS="-O2 -g0"
+CONFIG
+make -j"$BUILD_JOBS"
+make install
+mkdir -p /opt/fortis-toolchain/native-bin
+for tool in gcc g++ ar nm objcopy ranlib readelf strip; do
+  ln -s "../bin/$target-$tool" "/opt/fortis-toolchain/native-bin/$tool"
+done
+rm -rf /bootstrap/recipe /bootstrap/sources
+SH
+
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    autoconf automake bison bzip2 cmake flex gperf libgmp10 libmpc3 libmpfr6 libstdc++6 libtool make meson openssl patch perl pkg-config python3 xz-utils zstd \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /opt/fortis-toolchain /opt/fortis-toolchain
+ENV PATH=/opt/fortis-toolchain/native-bin:$PATH
+WORKDIR /work
+RUN --network=none <<'SH'
+set -eu
+target=$(gcc -dumpmachine)
+ln -s "/opt/fortis-toolchain/$target/lib/libc.so" "/lib/ld-musl-${target%%-*}.so.1"
+ln -s gcc /opt/fortis-toolchain/native-bin/cc
+report=$("/lib/ld-musl-${target%%-*}.so.1" 2>&1 || true)
+printf "%s\n" "$report" | grep -Fx "Version 1.2.6"
+printf 'int main() { return 0; }\n' > /tmp/check.c
+gcc /tmp/check.c -o /tmp/check
+/tmp/check
+g++ -x c++ -std=c++23 -static-pie /tmp/check.c -o /tmp/check
+if readelf -l /tmp/check | grep -q INTERP; then exit 1; fi
+/tmp/check
+rm /tmp/check /tmp/check.c
+SH
