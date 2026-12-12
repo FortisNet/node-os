@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT.parent / 'node' / 'tests'))
 from public_price_device_probe import NoRedirect, enroll  # noqa: E402
 
-TOOLS_IMAGE = 'alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35'
+TOOLS_IMAGE = 'python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7'
 CATALOG = '/v1/networks'  # Works before and after the versioned route migration.
 AUTHORITY = """
 import time
@@ -83,7 +83,7 @@ class Host:
             '-p', '127.0.0.1::443', '-v', f'{self.volume}:/shared',
             '-v', f'{ROOT}/tests:/tests:ro', '-e', 'PYTHONPATH=/tests',
             TOOLS_IMAGE, 'sh', '-ec',
-            'apk add --no-cache python3 openssl >/dev/null; exec python3 -c "$1"',
+            'exec python3 -c "$1"',
             'authority', AUTHORITY)
         directory = until(
             lambda: run('docker', 'exec', self.authority, 'cat', '/shared/directory',

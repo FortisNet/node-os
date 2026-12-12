@@ -1,3 +1,22 @@
-# Offline root and disk assembly tools. QEMU boot tests run in their own Ubuntu job.
-FROM alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35
-RUN apk add --no-cache coreutils qemu-img mtools e2fsprogs-extra sfdisk python3 zerofree
+# syntax=docker/dockerfile:1.7
+# The build host needs APK v3 to verify and install the existing signed snapshots.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS apk-builder
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc libc6-dev libssl-dev libzstd-dev meson pkg-config zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+ADD --checksum=sha256:6098fed5888a392bf5337a728a78ce1707a28cf9ec2650f078e29f21e9bc926f \
+    https://gitlab.alpinelinux.org/alpine/apk-tools/-/archive/v3.0.11/apk-tools-v3.0.11.tar.gz /tmp/apk-tools.tar.gz
+RUN mkdir /tmp/apk-tools && tar -xf /tmp/apk-tools.tar.gz -C /tmp/apk-tools --strip-components=1 \
+    && cd /tmp/apk-tools \
+    && meson setup build --bindir=bin -Ddefault_library=static -Ddocs=disabled -Dhelp=disabled \
+        -Dlua=disabled -Dpython=disabled -Dtests=disabled -Dzstd=enabled \
+    && ninja -C build src/apk \
+    && install -Dm755 build/src/apk /out/apk
+
+# Offline root and disk assembly tools. QEMU boot tests use Dockerfile.boot.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    e2fsprogs fdisk libssl3t64 libzstd1 mount mtools python3 qemu-utils zerofree zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=apk-builder /out/apk /usr/local/bin/apk
+RUN apk --version

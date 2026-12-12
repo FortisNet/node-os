@@ -12,6 +12,7 @@ on:
       - 'image/assemble-snapshot-candidate.sh'
       - 'image/package-locks/**'
       - 'image/kernel/package-kernel.sh'
+      - 'image/kernel/Dockerfile.disk'
       - 'tests/signed_apk_repository_test.py'
       - 'tests/stage_apk_snapshot_test.py'
       - 'tools/stage_apk_snapshot.py'
@@ -69,11 +70,12 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           aports=$(python3 tools/fetch_sources.py alpine-aports)
+          disk_tools=$(docker build --platform "$PLATFORM" -q - < image/kernel/Dockerfile.disk)
           docker run --rm --network none --platform "$PLATFORM" \
             -v "$aports:/aports.tar.gz:ro" \
             -v "$PWD/image/busybox/package-busybox.sh:/packager:ro" \
             -v "$PWD/dist/source-check:/builds:ro" \
-            alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35 sh -euc '
+            "$disk_tools" sh -euc '
               /packager /builds/first /aports.tar.gz /tmp/first
               /packager /builds/second /aports.tar.gz /tmp/second
               diff -r /tmp/first /tmp/second

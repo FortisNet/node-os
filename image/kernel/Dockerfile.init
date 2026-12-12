@@ -1,3 +1,4 @@
-# Compiler used only for the optional x86_64 VM PID 1.
-FROM alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35
-RUN apk add --no-cache build-base linux-headers
+# The Fortis init and provisioning programs are statically linked.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+RUN apt-get update && apt-get install -y --no-install-recommends g++ linux-libc-dev \
+    && rm -rf /var/lib/apt/lists/*

@@ -27,7 +27,7 @@ image=${1:?usage: test-container.sh IMAGE [--keep]}
 keep=${2:-}
 image_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 tests=$(CDPATH='' cd -- "$image_dir/../tests" && pwd)
-tools_image=alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35
+tools_image=python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 name=${FORTIS_TEST_NAME:-fortis-host-test-$$}
 case "$name" in
   fortis-*) case "$name" in *[!A-Za-z0-9_.-]*) exit 2 ;; esac ;;
@@ -120,7 +120,6 @@ docker volume create --label "$label" --label "$owner" "$data" >/dev/null
 # The stand-in authority. The node container joins this container's network,
 # so 127.0.0.1 is the same place for both.
 docker run -d --name "$authority" --label "$label" --label "$owner" -p "127.0.0.1:$port:443" -v "$shared:/shared" -v "$tests:/tests:ro" "$tools_image" sh -euc '
-  apk add --no-cache python3 openssl >/dev/null
   exec python3 -c "
 import sys, time
 from pathlib import Path

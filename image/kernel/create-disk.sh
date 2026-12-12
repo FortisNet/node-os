@@ -59,7 +59,7 @@ mke2fs -q -t ext4 -F -L / -d "$root" "$root_image"
 e2fsck -fn "$root_image"
 dd if="$esp" of="$raw" bs=512 seek="$esp_start" conv=notrunc status=none
 dd if="$root_image" of="$raw" bs=512 seek="$root_start" conv=notrunc status=none
-"$limine/limine" bios-install "$raw" 1
+"$root/lib/ld-musl-x86_64.so.1" "$limine/limine" bios-install "$raw" 1
 sfdisk --verify "$raw"
 qemu-img convert -f raw -O qcow2 -c "$raw" "$stage"
 qemu-img check "$stage"

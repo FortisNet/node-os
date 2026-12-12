@@ -398,7 +398,7 @@ docker run --rm ${privileged:+--privileged} --network none \
       for artifact in bzImage kernel.release kernel.provenance SHA256SUMS; do
         install -m 644 "/mnt/root/usr/lib/fortis/kernel/$artifact" /boot-artifacts/kernel/
       done
-      install -m 755 /mnt/root/usr/bin/limine /boot-artifacts/limine/
+      install -m 755 /mnt/root/usr/bin/limine /mnt/root/lib/ld-musl-x86_64.so.1 /boot-artifacts/limine/
       install -m 644 /mnt/root/usr/share/limine/BOOTX64.EFI \
         /mnt/root/usr/share/limine/limine-bios.sys /boot-artifacts/limine/
     fi
