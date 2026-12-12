@@ -72,6 +72,13 @@ def stage(base, inputs, architecture, key, public_key, output):
         original_project_key = IMAGE / "apk-repository-public.pem"
         shutil.copyfile(original_project_key, original_keys / "fortis-apk.pub")
         apk("--keys-dir", original_keys, "verify", index)
+        if vm_names:
+            kernel_lock = work / "original-kernel.tsv"
+            kernel_lock.write_text(f"fortis-linux\t{versions['fortis-linux']}\n", encoding="ascii")
+            # Bind the carried-forward kernel bytes to the original signed index.
+            with TemporaryDirectory(prefix="fortis-runtime-original-kernel-") as root:
+                subprocess.run([IMAGE / "install-signed-root.sh", base, original_project_key,
+                                architecture, kernel_lock, root], check=True)
 
         candidate = work / "snapshot"
         candidate.mkdir()
