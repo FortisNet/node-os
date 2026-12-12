@@ -39,7 +39,7 @@
 # plus a fresh x86_64 VM disk. Set FORTIS_VM_INIT=1 to use Fortis process 1
 # in the direct VM, or FORTIS_VM_PROVISION=1 to add Fortis first boot.
 # FORTIS_VM_STATE_VOLUME=1 also requires a dedicated ext4 state volume.
-# FORTIS_VM_NO_APK=1 selects the state-volume VM without on-host APK.
+# FORTIS_VM_NO_APK=1 selects the state-volume VM and containers without on-host APK.
 # FORTIS_VM_BUSYBOX=1 selects the reduced BusyBox from the signed snapshot.
 # With no profile flags, build the single-disk Fortis provisioning image.
 # Set FORTIS_VM_PROVISION=0 on its own to use the Alpine cloud disk seed.
@@ -242,6 +242,7 @@ fi
 index_sha256=$(field "${architecture}_index_sha256" "$snapshot_pin")
 lock=$image_dir/package-locks/$architecture.tsv
 container_only=no
+use_host_no_apk=no
 use_vm_init=no
 use_vm_provision=no
 use_vm_state_volume=no
@@ -252,6 +253,13 @@ if [ "$direct_rootfs" = yes ] && [ "$2" = no ]; then
   profile_lock=$work/$architecture.container.tsv
   "$image_dir/select-package-lock.sh" "$image_dir/packages.container" "$lock" > "$profile_lock"
   lock=$profile_lock
+  use_host_no_apk=$vm_no_apk
+  if [ "$use_host_no_apk" = yes ]; then
+    profile_lock=$work/$architecture.container-no-apk.tsv
+    awk -F'\t' 'NR==FNR { omitted[$1]=1; next } !($1 in omitted)' \
+      "$image_dir/packages.no-apk.remove" "$lock" > "$profile_lock"
+    lock=$profile_lock
+  fi
 elif [ "$vm_init" = yes ] && [ "$2" = yes ]; then
   use_vm_init=yes
   profile_lock=$work/$architecture.vm-init.tsv
@@ -263,9 +271,10 @@ elif [ "$vm_init" = yes ] && [ "$2" = yes ]; then
   fi
   use_vm_state_volume=$vm_state_volume
   use_vm_no_apk=$vm_no_apk
+  use_host_no_apk=$use_vm_no_apk
   use_vm_busybox=$vm_busybox
   if [ "$use_vm_no_apk" = yes ]; then
-    cat "$image_dir/packages.vm-no-apk.remove" >> "$removed"
+    cat "$image_dir/packages.no-apk.remove" >> "$removed"
   fi
   awk -F'\t' 'NR==FNR { omitted[$1]=1; next } !($1 in omitted)' "$removed" "$lock" > "$profile_lock"
   lock=$profile_lock
@@ -285,7 +294,7 @@ if [ "$use_vm_busybox" = yes ]; then
 fi
 if [ ! -d "$snapshot" ]; then
   stage_lock=$lock
-  if [ "$direct_rootfs" = yes ] && [ "$2" = yes ] && [ "$use_vm_busybox" = no ]; then
+  if [ "$direct_rootfs" = yes ] && [ "$2" = yes ] && [ "$use_host_no_apk" = no ]; then
     # The later container can retain packages omitted by the VM profile.
     container_lock=$work/$architecture.container.tsv
     "$image_dir/select-package-lock.sh" "$image_dir/packages.container" \
@@ -311,6 +320,7 @@ docker run --rm ${privileged:+--privileged} --network none \
   -e "BASE_NAME=$base_name" -e "OUTPUT_NAME=$output_name" -e "ARCHITECTURE=$architecture" -e "DISK=$2" \
   -e "DIRECT_ROOTFS=$direct_rootfs" -e "CONTAINER_ONLY=$container_only" -e "USE_VM_INIT=$use_vm_init" -e "USE_VM_PROVISION=$use_vm_provision" \
   -e "USE_VM_STATE_VOLUME=$use_vm_state_volume" -e "USE_VM_NO_APK=$use_vm_no_apk" -e "USE_VM_BUSYBOX=$use_vm_busybox" \
+  -e "USE_HOST_NO_APK=$use_host_no_apk" \
   -e "IMAGE_COMMIT=$commit" -e "IMAGE_MODIFIED=$modified" -e "IMAGE_BUILT=$built" \
   -e "IMAGE_TAG=$container_tag" -e "SNAPSHOT_URL=$snapshot_url" -e "INDEX_SHA256=$index_sha256" \
   -e "ORCHESTRATOR_VERSION=$(field version "$orchestrator/$architecture/controller.manifest")" \
@@ -353,9 +363,12 @@ docker run --rm ${privileged:+--privileged} --network none \
         "$ARCHITECTURE" "$lock" /verified /image/apk-vendor-keys
       /image/apply-snapshot-root.sh /mnt/root /verified
     fi
-    if [ "$USE_VM_NO_APK" = no ]; then
+    if [ "$USE_HOST_NO_APK" = no ]; then
       install -m 644 /image/apk-repository-public.pem /mnt/root/etc/apk/keys/fortis-apk.pub
       printf "ndx %s%s/Packages.adb\n" "$SNAPSHOT_URL" "$ARCHITECTURE" > /mnt/root/etc/apk/repositories
+    else
+      [ ! -e /mnt/root/sbin/apk ] && [ ! -d /mnt/root/etc/apk/keys ] ||
+        { echo "The whole-image profile still has on-host APK tooling or keys." >&2; exit 1; }
     fi
     if [ "$USE_VM_BUSYBOX" = yes ]; then
       grep -Fxq profile=vm /mnt/root/usr/share/fortis/busybox.provenance
@@ -370,6 +383,7 @@ docker run --rm ${privileged:+--privileged} --network none \
       install -m 755 /image/files/grow-root.sh /mnt/root/usr/libexec/fortis/grow-root.sh
       if [ "$USE_VM_INIT" = yes ]; then
         install -m 755 /boot-artifacts/fortis-init /image/files/vm-start.sh /mnt/root/usr/libexec/fortis/
+        install -m 755 /image/files/vm-sandbox.sh /mnt/root/usr/libexec/fortis/
         install -m 644 /image/files/vm-mdev.conf /mnt/root/etc/mdev.conf
         if [ "$USE_VM_PROVISION" = yes ]; then
           install -m 755 /boot-artifacts/fortis-provision /image/files/vm-provision.sh /mnt/root/usr/libexec/fortis/
@@ -426,6 +440,9 @@ docker run --rm ${privileged:+--privileged} --network none \
       "$ORCHESTRATOR_VERSION" "$ORCHESTRATOR_SHA256" "$KEYD_SHA256" "$NODE_VERSION" "$NODE_SHA256" \
       "${NODE_SOURCE_COMMIT:-unknown}" "$KEY_SHA256" > /mnt/root/etc/fortis-image
     printf "apk_snapshot=%s\napk_index_sha256=%s\n" "$SNAPSHOT_URL" "$INDEX_SHA256" >> /mnt/root/etc/fortis-image
+    if [ "$CONTAINER_ONLY" = yes ] && [ "$USE_HOST_NO_APK" = yes ]; then
+      printf "container_os_updates=image-replacement\n" >> /mnt/root/etc/fortis-image
+    fi
     chmod 644 /mnt/root/etc/fortis-image
     for path in /usr/bin/crun /usr/bin/wg /usr/sbin/nft /usr/libexec/fortis/native-controller \
       /usr/libexec/fortis/fortis-keyd /usr/sbin/fortis \
@@ -444,8 +461,6 @@ docker run --rm ${privileged:+--privileged} --network none \
         printf "vm_state_volume=fortis-state\n" >> /mnt/root/etc/fortis-image
       fi
       if [ "$USE_VM_NO_APK" = yes ]; then
-        [ ! -e /mnt/root/sbin/apk ] && [ ! -d /mnt/root/etc/apk/keys ] ||
-          { echo "The whole-image profile still has on-host APK tooling or keys." >&2; exit 1; }
         printf "vm_os_updates=image-replacement\n" >> /mnt/root/etc/fortis-image
       fi
       if [ "$USE_VM_BUSYBOX" = yes ]; then
@@ -475,6 +490,15 @@ docker run --rm ${privileged:+--privileged} --network none \
       trap - EXIT
     fi
   '
+if [ "$direct_rootfs" = yes ]; then
+  # The installer already verified this exact inventory against the signed index.
+  awk -F '\t' '
+    BEGIN { OFS="\t"; print "package", "version", "build_source", "vendor_sha256", "vendor_url" }
+    FILENAME == ARGV[1] { digest[$1,$2]=$3; url[$1,$2]=$4; next }
+    ($1,$2) in url { print $1, $2, "alpine", digest[$1,$2], url[$1,$2]; next }
+    { print $1, $2, "fortis", "-", "-" }
+  ' "$image_dir/package-locks/$architecture.vendor.tsv" "$lock" > "$output_dir/$output_name.sources.tsv"
+fi
 if [ "$2" = yes ]; then
   verify_kernel
   if [ "$direct_rootfs" = yes ]; then

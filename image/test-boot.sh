@@ -29,7 +29,8 @@ case "$check_acpi" in 0|1) ;; *) echo "FORTIS_BOOT_ACPI_POWEROFF must be 0 or 1.
 case "$state_proof" in
   '') ;;
   write|verify) [ -n "$state_disk" ] || { echo "The proof needs a state disk." >&2; exit 2; } ;;
-  *) echo "FORTIS_BOOT_STATE_PROOF must be write or verify." >&2; exit 2 ;;
+  write-root) [ -z "$state_disk" ] || { echo "The root proof needs a single-disk VM." >&2; exit 2; } ;;
+  *) echo "FORTIS_BOOT_STATE_PROOF must be write, verify or write-root." >&2; exit 2 ;;
 esac
 [ -f "$disk" ] || { echo "Missing disk: $disk" >&2; exit 2; }
 case "$firmware" in bios|uefi) ;; *) exit 2 ;; esac
@@ -220,9 +221,13 @@ reboot_probe() {
 }
 
 finish_state_check() {
-  grep -Fxq 'state_volume=mounted' "$report/health.txt" || fail "state volume is not mounted"
+  if [ "$state_proof" = write-root ]; then
+    guest_ssh 'doas sh -ec "! mountpoint -q /var/lib/fortis"' || fail "state was on a separate volume"
+  else
+    grep -Fxq 'state_volume=mounted' "$report/health.txt" || fail "state volume is not mounted"
+  fi
   case "$state_proof" in
-    write)
+    write|write-root)
       guest_ssh 'doas sh -ec "umask 077; printf %s fortis-replacement-test >/var/lib/fortis/.replacement-probe"' ||
         fail "could not write state-volume proof"
       ;;
@@ -282,8 +287,11 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
       if grep -qi 'kernel panic' "$report/serial.log" 2>/dev/null; then fail "kernel panic"; fi
       printf '%s/%s: healthy Node OS (%s)\n' "$firmware" "$bus" "$kernel"
       if [ "$check_reboot" -eq 1 ]; then reboot_probe; fi
-      if [ -n "$state_disk" ]; then finish_state_check; fi
-      if [ -n "$state_disk" ] || [ "$check_acpi" -eq 1 ]; then poweroff_guest; fi
+      if [ -n "$state_disk" ] || [ "$state_proof" = write-root ]; then finish_state_check; fi
+      if [ -n "$state_disk" ] || [ "$state_proof" = write-root ] || [ "$check_acpi" -eq 1 ]; then poweroff_guest; fi
+      if [ "$state_proof" = write-root ]; then
+        qemu-img convert -O qcow2 -c "$tmp/boot.qcow2" "$report/booted-source.qcow2"
+      fi
       exit 0
     fi
   fi

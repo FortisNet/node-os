@@ -1,0 +1,4 @@
+# Whole-image replacement for disks and containers. Preserve the root inventory.
+alpine-keys
+apk-tools
+libapk

@@ -29,8 +29,8 @@ directory. See [the package snapshot workflow](sources.md#signed-apk-repository)
 | `FORTIS_VM_INIT=1` | Direct VM with Fortis process 1 and Tiny Cloud provisioning |
 | `FORTIS_VM_PROVISION=1` | Fortis init, base filesystem and accounts, and Fortis first boot |
 | `FORTIS_VM_STATE_VOLUME=1` | Fortis provision VM with a required separate ext4 state volume |
-| `FORTIS_VM_NO_APK=1` | State-volume VM with the runtime APK executable, library, and keys removed |
-| `FORTIS_VM_BUSYBOX=1 FORTIS_VM_NO_APK=1` | No-APK VM with the reduced BusyBox packages from an updated signed snapshot |
+| `FORTIS_VM_NO_APK=1` | State-volume VM and both containers without runtime APK tooling and keys |
+| `FORTIS_VM_BUSYBOX=1 FORTIS_VM_NO_APK=1` | Same profile with reduced BusyBox on the VM, using an updated signed snapshot |
 
 Pass the usual three arguments to [the image builder](../image/build-image.sh).
 
@@ -205,9 +205,24 @@ with `FORTIS_VM_NO_APK=1`. Each boot needs exactly one dedicated ext4
 volume labelled `fortis-state`. Node OS mounts it at `/var/lib/fortis`,
 checks its layout marker before starting the Node, and unmounts it on
 shutdown. It accepts an empty newly formatted volume and initializes
-the marker. An image with existing root-backed state needs an offline
-migration that preserves file ownership, modes and links. Back up the
-root disk and the state volume before any migration.
+the marker.
+
+To migrate from a single-disk `fortis-provision` VM, power it off cleanly
+and export a standalone QCOW2. Keep the original disk as a recovery copy.
+Create a new state disk with room for the current state and future writes.
+
+```sh
+./image/migrate-vm-state.sh STOPPED.qcow2 NEW_STATE.ext4 SIZE_MIB
+```
+
+The migration mounts the source read-only, checks its filesystem and
+copies state with ownership, modes, timestamps, extended attributes and
+links. It checks the new ext4 filesystem before exposing it at the output
+path. Provision the replacement root separately with the operator's SSH
+keys and any site settings. Boot a `state-volume` VM on the migrated disk
+first and verify its identity and representative data. Use that
+`state-volume` root as the rollback root for the `no-apk` cutover so that
+writes made after migration remain on the same volume.
 
 Verify both complete image sets using the [release signing instructions](release-signing.md).
 Keep the previous signed root disk available. Provision new access and
@@ -224,7 +239,8 @@ root and boot IDs, the same Node identity and test data, health after
 each boot, absence of APK in the replacement, and final ext4 consistency.
 
 ```sh
-./image/test-vm-replacement.sh SOURCE.qcow2 KERNEL_RELEASE REPLACEMENT.qcow2 KERNEL_RELEASE NEW_REPORT_DIR
+FORTIS_MIGRATION_SOURCE=SINGLE_DISK.qcow2 \
+  ./image/test-vm-replacement.sh SOURCE.qcow2 KERNEL_RELEASE REPLACEMENT.qcow2 KERNEL_RELEASE NEW_REPORT_DIR
 ```
 
 The full BusyBox package in the current signed snapshot still supplies
@@ -238,7 +254,19 @@ index alongside the standard revision. The extra APKs are `busybox`,
 `busybox-binsh`, `busybox-suid` and `ssl_client` at the reduced revision.
 Stage the resulting snapshot through FortisNet/packages and commit its new index digests before selecting
 `FORTIS_VM_BUSYBOX=1`. Verify the full image using those exact signed inputs.
-The container and fallback VM locks continue to select the standard packages.
+The containers keep standard BusyBox. The `no-apk` and `no-apk-busybox`
+profiles omit APK tooling and keys in both container architectures and the
+VM. Upgrade those containers by replacing the image while retaining the
+`/var/lib/fortis` volume. The default profile and fallback VMs keep their
+existing package sets. The direct build emits a `*.sources.tsv` file for
+each root with the exact installed package versions and the inherited
+Alpine packages' original URL and digest.
+
+Test the container transition with a fresh disposable data volume.
+
+```sh
+FORTIS_TEST_REPLACEMENT_IMAGE=NO_APK_IMAGE ./image/test-container.sh ORIGINAL_IMAGE
+```
 
 The manual Actions build accepts the corresponding `image_profile` and
 runs the existing SBOM and six-boot jobs. Select `no-apk-busybox` once
@@ -387,7 +415,10 @@ returned 200 before and after, and the kernel reported no filesystem
 recovery warnings. The qualification record is in
 `dist/digitalocean-fortis-qualification/fresh-test5/summary.json`.
 
-When publishing is authorized, pin the immutable signed snapshot,
-check its indexes from the package endpoint, and complete the image
-SBOM, signing and build provenance jobs. APK repository signing and
-image signing are separate steps.
+The signed snapshot was published as `2026-12-11.1` and
+[`image/apk-snapshot.conf`](../image/apk-snapshot.conf) pins its two
+verified HTTPS indexes. The default profile selects the standard packages.
+The `no-apk-busybox` profile selects the reduced x86-64 revision.
+Complete hosted and cloud qualification on the resulting images before
+changing the default. The OS release pipeline produces its own signed
+checksums, SBOMs and build provenance.

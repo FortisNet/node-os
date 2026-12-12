@@ -185,17 +185,33 @@ A host needs Linux with cgroup v2, the gVisor package built by [`sandbox/package
 2. Reserve user and group IDs for the jobs, 65,536 for each job that may run at once, in `/etc/subuid` and `/etc/subgid`:
    `fortis-sandbox:1048576:524288` for eight jobs.
 3. Write the policy as `/etc/fortis-sandbox.json`, owned by root with mode `0600`, from [`sandbox/config/policy.example.json`](../sandbox/config/policy.example.json). Set `runtimeSha256` to the SHA-256 of `runsc`.
-4. Put approved images under `/opt/fortis-sandboxes/images/NAME/rootfs`, owned by root and not writable. Each needs empty directories `proc`, `tmp` and `dev`, and `work` and an empty file `bundle` as described above.
-5. Create the spool, owned by the node's user: `install -d -o 10001 -g 10001 -m 0700 /var/lib/fortis-sandbox-spool`. The broker's service creates the endpoint directory, `/run/fortis-sandbox/apps`, at each start.
-6. Install [`fortis-sandbox.openrc`](../sandbox/config/fortis-sandbox.openrc) and [`fortis-sandbox-broker.openrc`](../sandbox/config/fortis-sandbox-broker.openrc) as services and start them.
-7. Give the node the socket and the spool: in `/etc/fortis/orchestrator.conf`,
+4. Put approved images under `/opt/fortis-sandboxes/images/NAME/rootfs`. Use root-owned directories with mode `0755` for the path through `rootfs` so gVisor's mapped process can traverse it. Keep approved image files writable only by their trusted owner. Each root needs empty directories `proc`, `tmp` and `dev`, and `work` and an empty file `bundle` as described above.
+5. Give the node the socket and spool by setting these values in `/etc/fortis/orchestrator.conf`.
 
    ```
    FORTIS_NATIVE_SANDBOX_CONTROL=/run/fortis-sandbox
    FORTIS_NATIVE_SANDBOX_SPOOL=/var/lib/fortis-sandbox-spool
    ```
 
-   The orchestrator mounts the control directory read-only in the node worker and propagates new app endpoint mounts from the broker to the worker. Each endpoint belongs to its sandbox job. The node worker can connect to its socket and has no write permission on the endpoint directory. The spool is the only host directory, besides its data, that the node can write.
+6. On a Fortis-init VM, create the root-owned marker `/etc/fortis/sandbox.enabled` and reboot. The boot script prepares the spool and socket directories. Fortis init starts the supervisor and broker and keeps their logs in `/var/log/fortis-sandbox.log` and `/var/log/fortis-sandbox-broker.log`.
+
+   On an OpenRC fallback VM, create the spool with `install -d -o 10001 -g 10001 -m 0700 /var/lib/fortis-sandbox-spool`. Install and start [`fortis-sandbox.openrc`](../sandbox/config/fortis-sandbox.openrc) and [`fortis-sandbox-broker.openrc`](../sandbox/config/fortis-sandbox-broker.openrc), then restart the Node OS service. The broker's service creates `/run/fortis-sandbox/apps` at each start.
+
+The orchestrator mounts the control directory read-only in the node worker and propagates new app endpoint mounts from the broker to the worker. Each endpoint belongs to its sandbox job. The node worker can connect to its socket and has no write permission on the endpoint directory. The spool is the only host directory, besides its data, that the node can write.
+
+After the VM boots, verify the installed runtime and the supervisor's
+heartbeat. The health report should show `ready` as true, and the broker
+log should contain `"brokerReady":true`.
+
+```sh
+doas fortis sandbox doctor
+doas fortis sandbox status
+doas test -S /run/fortis-sandbox/node.sock
+doas tail -n 20 /var/log/fortis-sandbox-broker.log
+```
+
+Run a short job from an approved image and verify its output before
+using the sandbox for application traffic.
 
 ### The policy
 
