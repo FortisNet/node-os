@@ -313,6 +313,25 @@ and writes `INDEX_SHA256SUMS` for the cutover. The signed Node release stays
 independent of the OS snapshot.
 
 
+### Signed runtime root archives
+
+The normal `no-apk` and `no-apk-busybox` image builds use the archives
+pinned in [`image/runtime-rootfs.conf`](../image/runtime-rootfs.conf). The
+build verifies the SHA-256 and detached Fortis signature before extraction
+and checks the extracted package inventory against the [runtime locks](../image/package-locks/runtime).
+The assembly Dockerfile needs no APK executable.
+
+On the offline signing host, run
+[`image/sign-runtime-roots.sh`](../image/sign-runtime-roots.sh) inside the
+Linux APK verifier with the signed snapshot, APK private key, and an empty
+output directory. It assembles the two container roots and the two x86-64
+VM roots, preserves Linux file metadata, and signs each archive with the
+Fortis snapshot key. Publish the archives and signatures alongside the
+indexes and packages under a new immutable FortisNet/packages snapshot ID.
+Record their SHA-256 digests in the runtime root pin. The signer uses APK to
+prepare and audit the package roots. APK remains available for historical
+image rebuilds and package snapshot production.
+
 ### Cut over to a signed source-only snapshot
 
 1. Compare the generated architecture locks and inventories to the QA artifacts.
@@ -324,9 +343,9 @@ independent of the OS snapshot.
    built APKs and their indexes. The source and compatibility recipes stay in
    Node OS.
 3. Pin the published snapshot's URL and index hashes in
-   `image/apk-snapshot.conf`. Copy its architecture locks and reduced BusyBox
-   lock into `image/package-locks/`. Remove legacy vendor entries from the new
-   image build and select `no-apk-busybox` in the local and hosted defaults.
+   `image/apk-runtime-snapshot.conf`. Copy the architecture locks and reduced
+   BusyBox lock into `image/package-locks/runtime/`. Pin the corresponding
+   signed root archives and select `no-apk-busybox` in the local and hosted defaults.
 4. Run the hosted image gate without publishing and verify its SBOM, package
    origin report, and signed checksum and provenance outputs. Keep the
    previously qualified VM image for whole-image rollback with the same state

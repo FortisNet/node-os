@@ -240,7 +240,7 @@ jobs:
         with:
           name: x86-kernel
           path: dist/kernel/verified
-      - name: Build the disk and containers from the pinned signed APK snapshot
+      - name: Build the disk and containers from pinned signed runtime inputs
         id: build
         timeout-minutes: 30
         env:
@@ -260,7 +260,10 @@ jobs:
           ./image/build-image.sh dist/node-release image/release-public.pem "dist/$VERSION"
           snapshot_pin=image/apk-snapshot.conf
           case "$IMAGE_PROFILE" in
-            no-apk|no-apk-busybox) snapshot_pin=image/apk-runtime-snapshot.conf ;;
+            no-apk|no-apk-busybox)
+              snapshot_pin=image/apk-runtime-snapshot.conf
+              sed -n 's/^url=/Signed runtime roots: /p' image/runtime-rootfs.conf >> "$GITHUB_STEP_SUMMARY"
+              ;;
           esac
           sed -n 's/^url=/APK snapshot: /p' "$snapshot_pin" >> "$GITHUB_STEP_SUMMARY"
           echo "commit=$tag" >> "$GITHUB_OUTPUT"

@@ -5,21 +5,18 @@ its network and storage, verifies releases, and runs the Node in an isolated
 worker. The Node serves the application APIs. The host owns the boot process,
 machine configuration, process supervision, and recovery.
 
-This guide describes the Fortis-owned path used by the `fortis-provision`
-VM and its related image profiles. It starts from an empty root filesystem
-assembled from signed inputs. Fortis supplies the base layout, PID 1, and
-first-boot provisioning. Neither OpenRC nor Tiny Cloud is installed on this
-path. The current published snapshot still includes Alpine-built runtime packages.
-The [source-built runtime transition](#transition-to-a-source-built-runtime)
-tracks each qualification and the production cutover.
+The default profile is `no-apk-busybox`. It builds the VM and both
+containers from pinned, signed Fortis root archives. Fortis supplies the
+base layout, PID 1, first-boot provisioning, and disk configuration.
+The default runtime carries neither Alpine packages nor an APK installer.
 
 ## Artifacts and profiles
 
 | Artifact or profile | What boots | How state is kept |
 | --- | --- | --- |
-| Default x86-64 `fortis-provision` QCOW2 | Limine, the Fortis Linux build, and `fortis-init` | State is on the root disk under `/var/lib/fortis`. This profile carries APK tooling. |
+| Historical x86-64 `fortis-provision` QCOW2 | Limine, the Fortis Linux build, and `fortis-init` | State is on the root disk under `/var/lib/fortis`. This profile carries APK tooling. |
 | x86-64 `state-volume` QCOW2 | The same boot and first-boot stack | A separate ext4 block device labelled `fortis-state` holds `/var/lib/fortis`. |
-| x86-64 `no-apk` and `no-apk-busybox` QCOW2 | The state-volume VM with whole-image maintenance. The reduced profile selects a distinct signed BusyBox revision. | The same state device moves between compatible root images. |
+| x86-64 `no-apk` and default `no-apk-busybox` QCOW2 | The state-volume VM with whole-image maintenance. The reduced profile selects a distinct signed BusyBox revision. | The same state device moves between compatible root images. |
 | x86-64 and ARM64 OCI containers | The host runtime launches `container-start.sh`. The enclosing Linux host supplies the kernel, clock and network. | Attach a persistent volume at `/var/lib/fortis`. Container artifacts from the no-APK profiles use whole-image maintenance and standard BusyBox. |
 
 The builder supports the intermediate direct VM profiles for diagnostics.
@@ -33,22 +30,18 @@ entry points](docs/direct-image-build.md#entry-points-and-inputs) and
    records upstream inputs and checksums. The build uses upstream Linux,
    musl, Limine, OpenSSH, `crun`, BusyBox, e2fsprogs, nftables, and WireGuard
    tooling. Fortis build recipes configure and package these programs.
-   Other libraries and tools are pulled into the snapshot as exact
-   vendor APKs. The architecture locks record installed versions and the
-   vendor locks record original package URLs and digests.
-2. **Sign and stage an immutable package snapshot.** The offline packaging
-   workflow verifies vendor packages with the scoped vendor keys, verifies
-   Fortis-built packages with the Fortis APK key, and signs the indexes.
-   FortisNet/packages serves the immutable architecture directories.
-   [`image/apk-snapshot.conf`](image/apk-snapshot.conf) pins the URL and
-   index hash for each architecture. The build stages only the packages
-   needed by its lock. [Snapshot design](docs/sources.md#signed-apk-repository)
-3. **Install into an empty filesystem.** [`install-signed-root.sh`](image/install-signed-root.sh)
-   verifies the signed repository index and the actual package bytes and
-   runs the installer with networking and package scripts disabled. It
-   compares the installed names and versions to the lock. APK is the
-   build-time input format for every profile, including the ones that omit
-   the executable, libraries and keys from the finished host.
+   The default architecture locks record the exact Fortis package versions.
+2. **Prepare the signed roots offline.** The signing workflow verifies
+   the package index and bytes, installs each profile with network access
+   and install scripts disabled, checks the resulting inventory, and signs
+   each archive. FortisNet/packages serves the immutable archives and the
+   original packages for audit and reproduction.
+   [Runtime inputs](docs/sources.md#signed-runtime-root-archives)
+3. **Verify and unpack the root.** The image build downloads the selected
+   archive and its detached signature. It checks the pinned SHA-256 and
+   Fortis signature, extracts into an empty directory with networking
+   disabled, and compares the saved package inventory against the lock.
+   The assembly builder uses standard Linux archive tools and OpenSSL.
 4. **Lay out and configure the host.** [`prepare-fortis-layout.sh`](image/prepare-fortis-layout.sh)
    supplies the accounts, directories, standard links, host defaults and
    Fortis `os-release`. [`prepare-image-root.sh`](image/prepare-image-root.sh)
@@ -284,7 +277,7 @@ repository keys.
 | Container | The signed ARM64 runtime candidate installed 27 source-built packages into an empty root. HTTPS, seccomp, restart, replacement and rollback passed with the existing signed Node pin and an independent persistent volume. The same checks apply on a native AMD64 runner. |
 | VM | The reduced BusyBox profile keeps shell, device setup, access and diagnostics. WireGuard uses `/sbin/ip`. The VM adds the Fortis Linux kernel, Limine, SSH, DHCP, time, disk tools and firewall. Local qualification covers both firmware modes and three storage buses. |
 | Provider | Fortis provisioning handles NoCloud and DigitalOcean. The project-signed source-built VM at `a0aad8b55f46` passed fresh boot, reboot and rollback after writes on DigitalOcean LON1 with a separate ext4 state volume. |
-| Production | The published lock still pins the existing packages. The local candidate uses a separate signed inventory. Promote only after both architectures and the VM recovery tests pass, the project signs the new snapshot, and the build pins its index digests. |
+| Production | The branch default pins the Fortis package indexes and four signed runtime archives. Use the hosted workflow to qualify this default before merging or publishing OS images. |
 
 New DigitalOcean deployments can attach an initialized `fortis-state`
 volume in the Droplet create request. Existing single-disk installations

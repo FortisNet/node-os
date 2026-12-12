@@ -1,8 +1,9 @@
 # Direct Node OS image build
 
-The default Node OS image profile is `fortis-provision`. It builds the
-single-disk VM with Fortis init and first boot, plus direct AMD64 and ARM64
-containers. All current builds start from an empty root. Use a previously tested image for recovery.
+The default Node OS image profile is `no-apk-busybox`. It builds the
+state-volume VM with Fortis init, first boot and reduced BusyBox, plus
+AMD64 and ARM64 containers. It starts from signed Fortis root archives.
+Use a previously tested image for recovery.
 
 ## Objective and scope
 
@@ -12,8 +13,10 @@ account defaults, boot configuration, and release verification. The direct
 profile uses OpenRC and Tiny Cloud. The profiles below let us qualify each
 replacement independently using the signed package snapshot.
 
-The package locks and `image/apk-snapshot.conf` continue to pin the current
-FortisNet snapshot. A fresh snapshot is needed when package contents change.
+The default uses the package locks in `image/package-locks/runtime/`,
+the index pins in `image/apk-runtime-snapshot.conf`, and the archive pins
+in `image/runtime-rootfs.conf`. Publish a new immutable snapshot when
+package contents change.
 The `FortisNet/packages` repository holds the package service and staging
 scripts, with published APKs stored in its separately deployed snapshot
 directory. See [the package snapshot workflow](sources.md#signed-apk-repository).
@@ -22,7 +25,7 @@ directory. See [the package snapshot workflow](sources.md#signed-apk-repository)
 
 | Build mode | Outputs |
 | --- | --- |
-| Default `image/build-image.sh` | Single-disk Fortis provisioning VM and both direct containers |
+| Default `image/build-image.sh` | State-volume Fortis VM with reduced BusyBox and both APK-free containers |
 | `FORTIS_DIRECT_ROOTFS=1` | AMD64 and ARM64 containers built from fresh roots |
 | `FORTIS_DIRECT_VM=1` | Fresh x86-64 QCOW2 with OpenRC and Tiny Cloud, plus both direct containers |
 | `FORTIS_VM_INIT=1` | Direct VM with Fortis process 1 and Tiny Cloud provisioning |
@@ -259,10 +262,9 @@ Stage the resulting snapshot through FortisNet/packages and commit its new index
 The containers keep standard BusyBox. The `no-apk` and `no-apk-busybox`
 profiles omit APK tooling and keys in both container architectures and the
 VM. Upgrade those containers by replacing the image while retaining the
-`/var/lib/fortis` volume. The default profile and fallback VMs keep their
-existing package sets. The direct build emits a `*.sources.tsv` file for
-each root with the exact installed package versions and the inherited
-Alpine packages' original URL and digest.
+`/var/lib/fortis` volume. The direct build emits a `*.sources.tsv` file for
+each root with the exact installed package versions. It records the
+original URL and digest for inherited Alpine packages in fallback profiles.
 
 Test the container transition with a fresh disposable data volume.
 
@@ -419,8 +421,7 @@ recovery warnings. The qualification record is in
 
 The signed snapshot was published as `2026-12-11.1` and
 [`image/apk-snapshot.conf`](../image/apk-snapshot.conf) pins its two
-verified HTTPS indexes. The default profile selects the standard packages.
-The `no-apk-busybox` profile selects the reduced x86-64 revision.
-Complete hosted and cloud qualification on the resulting images before
-changing the default. The OS release pipeline produces its own signed
+verified HTTPS indexes for the older profiles. The current
+`no-apk-busybox` default uses the reduced Fortis x86-64 revision and
+signed root archives. The OS release pipeline produces its own signed
 checksums, SBOMs and build provenance.

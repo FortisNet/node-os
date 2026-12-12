@@ -24,12 +24,10 @@
 # Container roots are built directly for both architectures. The x86_64 VM
 # adds the Linux kernel, Limine and its own GPT and EFI partitions.
 #
-# System packages come from the published snapshot pinned in
-# image/apk-runtime-snapshot.conf for the default profile. Assembly verifies the signatures and installs the
-# locked inventory with networking disabled. Fortis owns partitioning and
-# first-boot configuration. The x86 disk gets its kernel and
-# Limine from the signed packages; FORTIS_KERNEL_ARTIFACTS optionally supplies
-# an independent kernel build for comparison.
+# The default uses profile-specific signed root archives and verifies their
+# locked inventories with networking disabled. Fortis owns partitioning and
+# first-boot configuration. FORTIS_KERNEL_ARTIFACTS optionally supplies an
+# independent kernel build for comparison.
 #
 # Set FORTIS_DIRECT_ROOTFS=1 on its own to build only the containers. FORTIS_DIRECT_VM=1 builds the same containers
 # plus a fresh x86_64 VM disk. Set FORTIS_VM_INIT=1 to use Fortis process 1
@@ -77,9 +75,14 @@ done
   { echo 'The two node releases are different versions.' >&2; exit 1; }
 
 # The default VM keeps the established provisioning and recovery behavior.
-if [ -z "${FORTIS_DIRECT_ROOTFS+x}${FORTIS_DIRECT_VM+x}${FORTIS_VM_INIT+x}${FORTIS_VM_PROVISION+x}${FORTIS_VM_STATE_VOLUME+x}${FORTIS_VM_NO_APK+x}" ]; then
+containers_only=no
+if [ -z "${FORTIS_DIRECT_VM+x}${FORTIS_VM_INIT+x}${FORTIS_VM_PROVISION+x}${FORTIS_VM_STATE_VOLUME+x}${FORTIS_VM_NO_APK+x}" ]; then
   FORTIS_VM_NO_APK=1
-  FORTIS_VM_BUSYBOX=1
+  if [ "${FORTIS_DIRECT_ROOTFS:-0}" = 1 ]; then
+    containers_only=yes
+  else
+    FORTIS_VM_BUSYBOX=1
+  fi
 fi
 
 case "${FORTIS_DIRECT_ROOTFS:-0}" in
@@ -116,6 +119,12 @@ if [ "$direct_vm" = no ] && [ "${FORTIS_DIRECT_ROOTFS:-0}" != 1 ]; then
   echo 'Choose a direct VM profile or set FORTIS_DIRECT_ROOTFS=1 for containers.' >&2
   exit 2
 fi
+if [ "$containers_only" = yes ]; then
+  direct_vm=no
+  vm_init=no
+  vm_provision=no
+  vm_state_volume=no
+fi
 case "${FORTIS_VM_BUSYBOX:-0}" in
   0) vm_busybox=no ;;
   1)
@@ -136,6 +145,15 @@ if [ "$vm_no_apk" = yes ]; then
 fi
 snapshot_url=$(field url "$snapshot_pin")
 runtime_snapshot=${FORTIS_RUNTIME_SNAPSHOT:-}
+root_pin=$image_dir/runtime-rootfs.conf
+root_url=
+if [ "$vm_no_apk" = yes ] && [ -z "$runtime_snapshot" ]; then
+  root_url=$(field url "$root_pin")
+  case "$root_url" in
+    https://*/) ;;
+    *) echo 'Runtime root requires an HTTPS base URL ending in /.' >&2; exit 2 ;;
+  esac
+fi
 build_architectures="x86_64 aarch64"
 if [ -n "${FORTIS_RUNTIME_ARCH:-}" ]; then
   case "$FORTIS_RUNTIME_ARCH:$runtime_snapshot" in
@@ -196,7 +214,9 @@ trap 'exit 1' HUP INT TERM
 # candidate can use the native disk tools without x86 emulation.
 tool_platform=linux/amd64
 if [ "$build_architectures" = aarch64 ]; then tool_platform=linux/arm64; fi
-disk_tools=$(docker build --platform "$tool_platform" -q - < "$image_dir/kernel/Dockerfile.disk")
+disk_dockerfile=$image_dir/kernel/Dockerfile.disk
+if [ -n "$root_url" ]; then disk_dockerfile=$image_dir/kernel/Dockerfile.root-disk; fi
+disk_tools=$(docker build --platform "$tool_platform" -q - < "$disk_dockerfile")
 mkdir -p "$work/boot/kernel" "$work/boot/limine"
 
 if [ "$vm_init" = yes ] && [ "$build_architectures" != aarch64 ]; then
@@ -329,7 +349,25 @@ if [ "$vm_no_apk" = yes ]; then
     END { exit failed }
   ' "$image_dir/package-locks/$architecture.vendor.tsv" "$lock"
 fi
-if [ -n "$runtime_snapshot" ]; then
+root_artifact=
+root_sha=
+if [ -n "$root_url" ]; then
+  profile=container
+  if [ "$2" = yes ]; then
+    profile=vm
+    if [ "$use_vm_busybox" = yes ]; then profile=vm-reduced; fi
+  fi
+  snapshot=$work/$architecture-$profile
+  mkdir "$snapshot"
+  root_artifact=$profile.rootfs.tar.gz
+  root_sha=$(field "${architecture}_${profile}_sha256" "$root_pin")
+  for filename in "$root_artifact" "$root_artifact.sig"; do
+    curl --proto '=https' --connect-timeout 15 --max-time 120 --retry 2 -fsS \
+      "${root_url}$architecture/$filename" -o "$snapshot/$filename"
+  done
+  [ "$(digest "$snapshot/$root_artifact")" = "$root_sha" ] ||
+    { echo "Runtime root digest mismatch: $architecture/$profile" >&2; exit 1; }
+elif [ -n "$runtime_snapshot" ]; then
   snapshot=$runtime_snapshot
 elif [ ! -d "$snapshot" ]; then
   stage_lock=$lock
@@ -366,6 +404,7 @@ docker run --rm --platform "$tool_platform" --network none \
   -e "USE_HOST_NO_APK=$use_host_no_apk" \
   -e "IMAGE_COMMIT=$commit" -e "IMAGE_MODIFIED=$modified" -e "IMAGE_BUILT=$built" \
   -e "IMAGE_TAG=$container_tag" -e "SNAPSHOT_URL=$snapshot_url" -e "INDEX_SHA256=$index_sha256" \
+  -e "ROOT_ARTIFACT=$root_artifact" -e "ROOT_URL=$root_url" -e "ROOT_SHA=$root_sha" \
   -e "ORCHESTRATOR_VERSION=$(field version "$orchestrator/$architecture/controller.manifest")" \
   -e "ORCHESTRATOR_SHA256=$(digest "$orchestrator/$architecture/native-controller")" \
   -e "KEYD_SHA256=$(digest "$orchestrator/$architecture/fortis-keyd")" \
@@ -377,12 +416,24 @@ docker run --rm --platform "$tool_platform" --network none \
     cd /tmp
     lock=/image.lock
     mkdir /mnt/root
-    set -- /snapshot /apk-project.pub "$ARCHITECTURE" "$lock" /mnt/root
-    for key in /apk-legacy-keys/*.pub; do
-      if [ -f "$key" ]; then set -- "$@" /apk-legacy-keys; fi
-      break
-    done
-    /image/install-signed-root.sh "$@"
+    base=signed-apk-root
+    if [ -n "$ROOT_ARTIFACT" ]; then
+      archive=/snapshot/$ROOT_ARTIFACT
+      printf "%s  %s\n" "$ROOT_SHA" "$archive" | sha256sum -c -
+      openssl dgst -sha256 -verify /apk-project.pub -signature "$archive.sig" "$archive"
+      tar --extract --gzip --file "$archive" --directory /mnt/root --numeric-owner --same-owner --same-permissions --xattrs --xattrs-include="*"
+      awk -F : "/^P:/ { name=\$2 } /^V:/ { print name \"\t\" \$2 }" /mnt/root/lib/apk/db/installed | LC_ALL=C sort > installed.tsv
+      LC_ALL=C sort "$lock" > locked.tsv
+      cmp -s locked.tsv installed.tsv || { echo "Runtime archive inventory differs from the lock." >&2; exit 1; }
+      base=signed-fortis-root
+    else
+      set -- /snapshot /apk-project.pub "$ARCHITECTURE" "$lock" /mnt/root
+      for key in /apk-legacy-keys/*.pub; do
+        if [ -f "$key" ]; then set -- "$@" /apk-legacy-keys; fi
+        break
+      done
+      /image/install-signed-root.sh "$@"
+    fi
     if [ "$CONTAINER_ONLY" = yes ] || [ "$USE_VM_PROVISION" = yes ]; then
       /image/prepare-fortis-layout.sh /mnt/root
     fi
@@ -457,10 +508,14 @@ docker run --rm --platform "$tool_platform" --network none \
       fi
     fi
     printf "image=fortis-node-os\narchitecture=%s\ncommit=%s\nmodified=%s\nbuilt=%s\nbase=%s\nimage_tag=%s\norchestrator=%s\norchestrator_sha256=%s\nkeyd_sha256=%s\nnode=%s\nnode_sha256=%s\nnode_source_commit=%s\nrelease_key_sha256=%s\n" \
-      "$ARCHITECTURE" "$IMAGE_COMMIT" "$IMAGE_MODIFIED" "$IMAGE_BUILT" signed-apk-root "$IMAGE_TAG" \
+      "$ARCHITECTURE" "$IMAGE_COMMIT" "$IMAGE_MODIFIED" "$IMAGE_BUILT" "$base" "$IMAGE_TAG" \
       "$ORCHESTRATOR_VERSION" "$ORCHESTRATOR_SHA256" "$KEYD_SHA256" "$NODE_VERSION" "$NODE_SHA256" \
       "${NODE_SOURCE_COMMIT:-unknown}" "$KEY_SHA256" > /mnt/root/etc/fortis-image
     printf "apk_snapshot=%s\napk_index_sha256=%s\n" "$SNAPSHOT_URL" "$INDEX_SHA256" >> /mnt/root/etc/fortis-image
+    if [ -n "$ROOT_ARTIFACT" ]; then
+      printf "runtime_root=%s%s/%s\nruntime_root_sha256=%s\n" \
+        "$ROOT_URL" "$ARCHITECTURE" "$ROOT_ARTIFACT" "$ROOT_SHA" >> /mnt/root/etc/fortis-image
+    fi
     if [ "$CONTAINER_ONLY" = yes ] && [ "$USE_HOST_NO_APK" = yes ]; then
       printf "container_os_updates=image-replacement\n" >> /mnt/root/etc/fortis-image
     fi
