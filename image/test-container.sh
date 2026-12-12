@@ -12,6 +12,7 @@
 # FORTIS_TEST_NAME and FORTIS_TEST_PORT name a reusable lab and its local port.
 # FORTIS_TEST_MODE is bundled (default), debug, candidate, or stable.
 # Candidate tests also need FORTIS_TEST_RELEASE_DIR and FORTIS_TEST_PUBLIC_KEY.
+# FORTIS_TEST_REPLACEMENT_IMAGE checks image replacement and rollback with one data volume.
 #
 # A stand-in certificate authority (the one the orchestrator's tests use)
 # runs beside the container and shares its network, so the authority's check
@@ -39,6 +40,8 @@ release=
 authority=$name-authority
 node=$name-node
 shared=$name-shared
+data=$name-data
+replacement=${FORTIS_TEST_REPLACEMENT_IMAGE:-}
 rights='--cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_PTRACE --security-opt apparmor=unconfined --cgroupns private'
 label=org.fortisnet.test-lab=$name
 owner=org.fortisnet.test-owner=$name-$$
@@ -69,6 +72,11 @@ wanted=$(docker image inspect "$image" --format '{{.Architecture}}')
 own=$(docker version --format '{{.Server.Arch}}')
 [ "$wanted" = "$own" ] ||
   { echo "$image is built for $wanted and this computer's Docker runs $own: test it on a $wanted computer." >&2; exit 2; }
+if [ -n "$replacement" ]; then
+  [ "$mode" = bundled ] && [ "$replacement" != "$image" ] &&
+    [ "$(docker image inspect "$replacement" --format '{{.Architecture}}')" = "$own" ] ||
+    { echo 'Image replacement needs two distinct local images of this architecture in bundled mode.' >&2; exit 2; }
+fi
 if [ "$mode" = debug ]; then
   docker run --rm --entrypoint /usr/sbin/fortis "$image" help | grep -q -- '--unsigned' ||
     { echo 'Debug labs need an image with fortis update --unsigned.' >&2; exit 2; }
@@ -80,10 +88,12 @@ for name_in_use in "$node" "$authority"; do
     exit 2
   fi
 done
-if docker volume inspect "$shared" >/dev/null 2>&1; then
-  echo "A volume named $shared already exists." >&2
-  exit 2
-fi
+for volume in "$shared" "$data"; do
+  if docker volume inspect "$volume" >/dev/null 2>&1; then
+    echo "A volume named $volume already exists." >&2
+    exit 2
+  fi
+done
 
 cleanup() {
   for target in "$node" "$authority"; do
@@ -91,15 +101,19 @@ cleanup() {
       docker rm -fv "$target" >/dev/null 2>&1 || true
     fi
   done
-  if [ "$(docker volume inspect --format '{{index .Labels "org.fortisnet.test-owner"}}' "$shared" 2>/dev/null)" = "${owner#*=}" ]; then
-    docker volume rm "$shared" >/dev/null 2>&1 || true
-  fi
+  for volume in "$shared" "$data"; do
+    if [ "$(docker volume inspect --format '{{index .Labels "org.fortisnet.test-owner"}}' "$volume" 2>/dev/null)" = "${owner#*=}" ]; then
+      docker volume rm "$volume" >/dev/null 2>&1 || true
+    fi
+  done
   if [ -n "${trust:-}" ]; then rm -f "$trust"; fi
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 docker volume create --label "$label" --label "$owner" "$shared" >/dev/null
 [ "$(docker volume inspect --format '{{index .Labels "org.fortisnet.test-owner"}}' "$shared")" = "${owner#*=}" ]
+docker volume create --label "$label" --label "$owner" "$data" >/dev/null
+[ "$(docker volume inspect --format '{{index .Labels "org.fortisnet.test-owner"}}' "$data")" = "${owner#*=}" ]
 
 # The stand-in authority. The node container joins this container's network,
 # so 127.0.0.1 is the same place for both.
@@ -140,13 +154,18 @@ if [ "$mode" = stable ]; then
 fi
 port=$(docker port "$authority" 443/tcp | sed -n 's/.*://p' | head -n 1)
 
-# The rights the README tells people to give it; FORTIS_TEST_RIGHTS tries others.
-# shellcheck disable=SC2086
-docker run -d --name "$node" --label "$label" --label "$owner" --network "container:$authority" ${FORTIS_TEST_RIGHTS:-$rights} --init --stop-timeout 240 \
-  -v "$shared:/shared:ro" \
-  -e FORTIS_HTTPS_IP=127.0.0.1 -e FORTIS_NATIVE_ACME_LOOPBACK=1 \
-  -e "FORTIS_NATIVE_ACME_DIRECTORY=$directory" -e "FORTIS_NATIVE_TLS_CA=$host_ca" \
-  -e FORTIS_NATIVE_REQUIRE_CLOCK=0 "$@" "$image" >/dev/null
+start_node() {
+  run_image=$1
+  shift
+  # The rights the README tells people to give it; FORTIS_TEST_RIGHTS tries others.
+  # shellcheck disable=SC2086
+  docker run -d --name "$node" --label "$label" --label "$owner" --network "container:$authority" ${FORTIS_TEST_RIGHTS:-$rights} --init --stop-timeout 240 \
+    -v "$shared:/shared:ro" -v "$data:/var/lib/fortis" \
+    -e FORTIS_HTTPS_IP=127.0.0.1 -e FORTIS_NATIVE_ACME_LOOPBACK=1 \
+    -e "FORTIS_NATIVE_ACME_DIRECTORY=$directory" -e "FORTIS_NATIVE_TLS_CA=$host_ca" \
+    -e FORTIS_NATIVE_REQUIRE_CLOCK=0 "$@" "$run_image" >/dev/null
+}
+start_node "$image" "$@"
 
 trust=$(mktemp)
 docker cp "$authority:$ca" "$trust" >/dev/null
@@ -196,6 +215,26 @@ if ! wait_for_identity || [ "$identity" != "$first_identity" ]; then
   docker logs "$node" 2>&1 | tail -n 30 >&2
   exit 1
 fi
+if [ -n "$replacement" ]; then
+  docker stop "$node" >/dev/null
+  docker rm "$node" >/dev/null
+  start_node "$replacement" "$@"
+  wait_for_identity && [ "$identity" = "$first_identity" ] ||
+    { echo 'FAILED: image replacement changed the Node identity.' >&2; exit 1; }
+  docker exec "$node" sh -ec '
+    grep -qx container_os_updates=image-replacement /etc/fortis-image
+    if command -v apk; then exit 1; fi
+    test ! -d /etc/apk/keys
+    printf "%s\n" replacement-write > /var/lib/fortis/.container-replacement-proof
+  '
+  docker stop "$node" >/dev/null
+  docker rm "$node" >/dev/null
+  start_node "$image" "$@"
+  wait_for_identity && [ "$identity" = "$first_identity" ] ||
+    { echo 'FAILED: image rollback changed the Node identity.' >&2; exit 1; }
+  docker exec "$node" grep -qx replacement-write /var/lib/fortis/.container-replacement-proof
+  echo 'Image replacement and rollback preserved Node identity and the replacement write.'
+fi
 did=${identity%% *}
 if [ "$mode" = candidate ] || [ "$mode" = stable ]; then
   node_report=$(curl --silent --fail --max-time 5 --cacert "$trust" "https://127.0.0.1:$port/node.json")
@@ -232,5 +271,5 @@ docker logs "$node" 2>&1 | grep -v 'Page server not started' | head -n 8
 if [ "$keep" = --keep ]; then
   trap - EXIT HUP INT TERM
   echo "Left running. Page: https://127.0.0.1:$port/ (its certificate is from the stand-in authority, so a browser will warn)."
-  echo "Remove with: docker rm -fv $node $authority && docker volume rm $shared"
+  echo "Remove with: docker rm -fv $node $authority && docker volume rm $shared $data"
 fi

@@ -21,15 +21,12 @@ trap 'exit 1' HUP INT TERM
 disk_tools=$(docker build --platform linux/amd64 -q - < "$here/kernel/Dockerfile.disk")
 boot_tools=$(docker build -q - < "$here/kernel/Dockerfile.boot")
 
-docker run --rm --platform linux/amd64 --network none -v "$scratch:/state" "$disk_tools" sh -ec '
-  truncate -s 512M /state/data.ext4
-  mke2fs -q -t ext4 -F -L fortis-state /state/data.ext4
-'
-
 boot() {
   disk=$1 version=$2 name=$3 proof=$4
+  state=/state/data.ext4
+  if [ "$proof" = write-root ]; then state=; fi
   docker run --rm --init --network none \
-    -e FORTIS_BOOT_JSON_METADATA=1 -e FORTIS_BOOT_STATE_DISK=/state/data.ext4 \
+    -e FORTIS_BOOT_JSON_METADATA=1 -e "FORTIS_BOOT_STATE_DISK=$state" \
     -e "FORTIS_BOOT_STATE_PROOF=$proof" \
     -v "$here:/image:ro" -v "$disk:/disk.qcow2:ro" -v "$report:/reports" -v "$scratch:/state" \
     "$boot_tools" /image/test-boot.sh /disk.qcow2 "$version" bios virtio-blk "/reports/$name"
@@ -37,7 +34,20 @@ boot() {
 image_value() { sed -n "s/^$1=//p" "$report/$2/health.txt"; }
 identity() { sed -n 's/.*"identity":\({[^}]*}\).*/\1/p' "$report/$1/health.txt"; }
 
-boot "$source" "$2" source write
+if [ -n "${FORTIS_MIGRATION_SOURCE:-}" ]; then
+  single_disk=$(absolute_file "$FORTIS_MIGRATION_SOURCE")
+  boot "$single_disk" "${FORTIS_MIGRATION_KERNEL:-$2}" single-disk write-root
+  "$here/migrate-vm-state.sh" "$report/single-disk/booted-source.qcow2" "$scratch/data.ext4" 512
+  boot "$source" "$2" source verify
+  [ "$(identity single-disk)" = "$(identity source)" ] ||
+    { echo 'Node identity changed during state migration.' >&2; exit 1; }
+else
+  docker run --rm --platform linux/amd64 --network none -v "$scratch:/state" "$disk_tools" sh -ec '
+    truncate -s 512M /state/data.ext4
+    mke2fs -q -t ext4 -F -L fortis-state /state/data.ext4
+  '
+  boot "$source" "$2" source write
+fi
 boot "$replacement" "$4" replacement verify
 [ "$(image_value apk replacement)" = absent ] ||
   { echo 'The replacement image still has on-host APK.' >&2; exit 1; }
