@@ -1,0 +1,32 @@
+# Exact container package names. Versions come from the architecture lock.
+# Keep the shell, operator tools, and APK maintenance path.
+alpine-keys
+apk-tools
+busybox
+busybox-binsh
+busybox-suid
+ca-certificates-bundle
+crun
+doas
+gmp
+jansson
+json-c
+libapk
+libblkid
+libcap2
+libcrypto3
+libeconf
+libmnl
+libmount
+libncursesw
+libnftnl
+libseccomp
+libssl3
+mount
+musl
+ncurses-terminfo-base
+nftables
+readline
+ssl_client
+wireguard-tools-wg
+zlib

@@ -58,6 +58,18 @@ upstream=$(sed -n 's/^pkgver=//p' "$src/APKBUILD")
 printf '%s\n' "$upstream" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
   fail "Invalid BusyBox version in the pinned package recipe."
 version=${upstream}_p1-r0
+profile=$(sed -n 's/^profile=//p' "$artifacts/busybox.provenance")
+case "$profile" in
+  '') ;;
+  vm)
+    manifest=$(dirname -- "$0")/vm-applets
+    manifest_sha256=$(sha256sum "$manifest" | cut -d ' ' -f 1)
+    grep -Fxq "applet_manifest_sha256=$manifest_sha256" "$artifacts/busybox.provenance" ||
+      fail "The BusyBox VM applet manifest differs from the build input."
+    version=${upstream}_p1-r1
+    ;;
+  *) fail 'Unsupported BusyBox profile in build provenance.' ;;
+esac
 libc=so:libc.musl-$arch.so.1
 
 package() {
@@ -101,17 +113,19 @@ package busybox-binsh --info "depends:busybox=$version" --info "provides:/bin/sh
 install -Dm4111 "$artifacts/bbsuid" "$root/bin/bbsuid"
 package busybox-suid --info "depends:busybox=$version $libc" --info "provides:cmd:bbsuid=$version"
 
-for service in acpid crond klogd loadkmap ntpd rdate syslog watchdog; do
-  install -Dm755 "$src/$service.initd" "$root/etc/init.d/$service"
-  if [ -f "$src/$service.confd" ]; then
-    install -Dm644 "$src/$service.confd" "$root/etc/conf.d/$service"
-  fi
-done
-install -Dm755 "$src/acpid-poweroff.sh" "$root/etc/acpi/PWRF/00000080"
-package busybox-openrc --info 'depends:openrc>=0.24.1-r6'
+if [ "$profile" != vm ]; then
+  for service in acpid crond klogd loadkmap ntpd rdate syslog watchdog; do
+    install -Dm755 "$src/$service.initd" "$root/etc/init.d/$service"
+    if [ -f "$src/$service.confd" ]; then
+      install -Dm644 "$src/$service.confd" "$root/etc/conf.d/$service"
+    fi
+  done
+  install -Dm755 "$src/acpid-poweroff.sh" "$root/etc/acpi/PWRF/00000080"
+  package busybox-openrc --info 'depends:openrc>=0.24.1-r6'
 
-install -Dm755 "$src/mdev.initd" "$root/etc/init.d/mdev"
-package busybox-mdev-openrc --info 'depends:openrc>=0.24.1-r6 mdev-conf' --info provides:dev-openrc
+  install -Dm755 "$src/mdev.initd" "$root/etc/init.d/mdev"
+  package busybox-mdev-openrc --info 'depends:openrc>=0.24.1-r6 mdev-conf' --info provides:dev-openrc
+fi
 
 install -Dm755 "$artifacts/ssl_client" "$root/usr/bin/ssl_client"
 package ssl_client --info "depends:$libc so:libcrypto.so.3 so:libssl.so.3" \

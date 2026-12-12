@@ -91,7 +91,9 @@ Run from the repository root. Docker builds the toolchain separately and
 resolves it to a full image ID. Both kernel builds use that same image ID,
 fresh source trees and network-disabled containers. Keep the ID with the
 result when comparing two builds. The toolchain recipe itself acquires
-Ubuntu packages during preparation.
+packages during preparation from the Ubuntu archive snapshot dated
+2 December 2026. That snapshot supplies the compiler and binutils used
+to build the signed kernel package.
 
 ```sh
 docker build -t fortis-kernel-toolchain:local - < image/kernel/Dockerfile

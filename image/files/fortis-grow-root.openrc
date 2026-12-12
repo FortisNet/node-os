@@ -9,26 +9,7 @@ depend() {
 }
 
 start() {
-  marker=/var/lib/cloud/.fortis-root-grown
-  [ ! -e "$marker" ] || return 0
   ebegin "Growing the root partition"
-  grow_root && mkdir -p "${marker%/*}" && touch "$marker"
+  /usr/libexec/fortis/grow-root.sh
   eend "$?"
 }
-
-grow_root() (
-  # Linux names a directly mounted root /dev/root. Use the device number
-  # so the process works for virtio, SCSI, NVMe and other boot devices.
-  root_number=$(awk '$5 == "/" { print $3 }' /proc/self/mountinfo) || return 1
-  partition=$(readlink -f "/sys/dev/block/$root_number") || return 1
-  number=$(cat "$partition/partition") || return 1
-  device=/dev/${partition##*/}
-  volume=${partition%/*}
-  volume=/dev/${volume##*/}
-  [ -b "$device" ] && [ -b "$volume" ] || return 1
-
-  # Keep the start and partition UUID, and fill the available space.
-  printf ', +\n' | sfdisk -q --no-reread -N "$number" "$volume" &&
-    partx -u --nr "$number" "$volume" &&
-    resize2fs "$device"
-)

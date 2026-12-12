@@ -1,0 +1,4 @@
+# Whole-image replacement profile. Preserve the package inventory in the root.
+alpine-keys
+apk-tools
+libapk

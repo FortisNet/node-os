@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: Apache-2.0
+// VM process 1. Boot setup is a separate one-shot service.
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <fcntl.h>
+#include <glob.h>
+#include <linux/input.h>
+#include <string_view>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/reboot.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+
+struct Service {
+  const char *name;
+  const char *log;
+  std::array<const char *, 8> args;
+  pid_t pid = 0;
+  Clock::time_point restart{};
+};
+
+pid_t Start(const Service &service, const sigset_t &signals) {
+  const pid_t pid = fork();
+  if (pid != 0) {
+    if (pid < 0) std::perror(service.name);
+    return pid;
+  }
+  if (sigprocmask(SIG_UNBLOCK, &signals, nullptr) < 0) _exit(126);
+  if (service.log != nullptr) {
+    const int fd = open(service.log, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0640);
+    if (fd < 0) {
+      std::perror(service.log);
+      _exit(126);
+    }
+    if (dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0) _exit(126);
+    if (fd > STDERR_FILENO) close(fd);
+  }
+  std::array<char *, 8> args{};
+  for (std::size_t i = 0; i < args.size(); ++i) args[i] = const_cast<char *>(service.args[i]);
+  execv(args[0], args.data());
+  std::perror(args[0]);
+  _exit(127);
+}
+
+void Reap(auto &services, bool &booted) {
+  int status = 0;
+  while (const pid_t pid = waitpid(-1, &status, WNOHANG)) {
+    if (pid < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    for (auto &service : services) {
+      if (service.pid != pid) continue;
+      service.pid = 0;
+      service.restart = Clock::now() + 5s;
+      if (&service == &services.front() && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+        booted = true;
+      } else {
+        std::fprintf(stderr, "fortis-init: %s exited (status %d)\n", service.name, status);
+      }
+      break;
+    }
+  }
+}
+
+bool HasChildren(const auto &services) {
+  for (const auto &service : services) {
+    if (service.pid > 0) return true;
+  }
+  return false;
+}
+
+// ACPI power buttons are Linux input devices. The name comes from the
+// built-in ACPI button driver and excludes keyboard power keys.
+std::vector<int> OpenPowerButtons() {
+  std::vector<int> buttons;
+  glob_t devices{};
+  if (glob("/dev/input/event*", 0, nullptr, &devices) == 0) {
+    for (std::size_t i = 0; i < devices.gl_pathc; ++i) {
+      const int fd = open(devices.gl_pathv[i], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+      if (fd < 0) continue;
+      std::array<char, 64> name{};
+      if (ioctl(fd, static_cast<int>(EVIOCGNAME(name.size() - 1)), name.data()) > 0 &&
+          std::string_view{name.data()} == "Power Button") {
+        buttons.push_back(fd);
+      } else {
+        close(fd);
+      }
+    }
+  }
+  globfree(&devices);
+  return buttons;
+}
+
+bool PowerButtonPressed(const std::vector<int> &buttons) {
+  for (const int fd : buttons) {
+    input_event event{};
+    while (read(fd, &event, sizeof(event)) == sizeof(event)) {
+      if (event.type == EV_KEY && event.code == KEY_POWER && event.value == 1) return true;
+    }
+  }
+  return false;
+}
+
+void Shutdown(auto &services, bool &booted, const sigset_t &signals, int action) {
+  for (const auto &service : services) {
+    if (service.pid > 0) kill(service.pid, SIGTERM);
+  }
+  const timespec interval{1, 0};
+  const auto deadline = Clock::now() + 215s;
+  while (HasChildren(services) && Clock::now() < deadline) {
+    Reap(services, booted);
+    if (HasChildren(services)) sigtimedwait(&signals, nullptr, &interval);
+  }
+  // Processes outside these service leaders include login sessions and job
+  // descendants. Give them a chance to exit before forcing shutdown.
+  kill(-1, SIGTERM);
+  sleep(2);
+  kill(-1, SIGKILL);
+  sync();
+  if (umount("/var/lib/fortis") < 0 && errno != EINVAL)
+    std::perror("fortis-init: unmount state volume");
+  if (umount("/boot") < 0 && errno != EINVAL) std::perror("fortis-init: unmount /boot");
+  if (mount(nullptr, "/", nullptr, MS_REMOUNT | MS_RDONLY, nullptr) < 0)
+    std::perror("fortis-init: remount root read-only");
+  if (reboot(action) < 0) std::perror("fortis-init: reboot");
+}
+}  // namespace
+
+int main() {
+  if (getpid() != 1) {
+    std::fputs("fortis-init must run as process 1\n", stderr);
+    return 1;
+  }
+  if (setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1) < 0 ||
+      setenv("HOME", "/root", 1) < 0) std::perror("fortis-init: environment");
+
+  sigset_t signals{};
+  sigemptyset(&signals);
+  for (const int signal : {SIGCHLD, SIGINT, SIGTERM, SIGUSR1, SIGUSR2}) sigaddset(&signals, signal);
+  // Linux only delivers the shutdown signals to PID 1 if it has handlers.
+  struct sigaction action {};
+  action.sa_handler = +[](int) {};
+  sigemptyset(&action.sa_mask);
+  for (const int signal : {SIGINT, SIGTERM, SIGUSR1, SIGUSR2}) sigaction(signal, &action, nullptr);
+  if (sigprocmask(SIG_BLOCK, &signals, nullptr) < 0) std::perror("fortis-init: signal mask");
+
+  std::array<Service, 7> services{{
+      {"boot", nullptr, {"/usr/libexec/fortis/vm-start.sh"}},
+      {"serial login", nullptr, {"/sbin/getty", "-L", "115200", "ttyS0", "vt100"}},
+      {"VGA login", nullptr, {"/sbin/getty", "38400", "tty1", "linux"}},
+      {"syslog", nullptr, {"/sbin/syslogd", "-n"}},
+      {"clock", "/var/log/fortis-clock.log", {"/usr/sbin/chronyd", "-n"}},
+      {"SSH", "/var/log/fortis-sshd.log", {"/usr/sbin/sshd", "-D", "-e"}},
+      {"Node OS", "/var/log/fortis-orchestrator.log",
+       {"/usr/libexec/fortis/run-native-service.sh", "/etc/fortis/orchestrator.conf"}},
+  }};
+  std::vector<int> power_buttons;
+  bool input_ready = false;
+  bool booted = false;
+  bool shutting_down = false;
+  const timespec interval{1, 0};
+  for (;;) {
+    Reap(services, booted);
+    if (!shutting_down) {
+      if (!input_ready && access("/run/fortis-mounted", F_OK) == 0) {
+        power_buttons = OpenPowerButtons();
+        input_ready = true;
+      }
+      for (std::size_t i = 0; i < services.size(); ++i) {
+        if ((i == 0 && booted) || (i == 3 && access("/run/fortis-mounted", F_OK) != 0) ||
+            (i >= 4 && !booted)) continue;
+        auto &service = services[i];
+        if (service.pid == 0 && Clock::now() >= service.restart) {
+          service.pid = Start(service, signals);
+          if (service.pid < 0) {
+            service.pid = 0;
+            service.restart = Clock::now() + 5s;
+          }
+        }
+      }
+    }
+    const int signal = sigtimedwait(&signals, nullptr, &interval);
+    const bool power_button = !shutting_down && PowerButtonPressed(power_buttons);
+    if (power_button) std::fputs("fortis-init: ACPI power button pressed\n", stderr);
+    if (!shutting_down && (power_button || signal == SIGINT || signal == SIGTERM ||
+                           signal == SIGUSR1 || signal == SIGUSR2)) {
+      shutting_down = true;
+      int mode = RB_AUTOBOOT;
+      if (signal == SIGUSR1) mode = RB_HALT_SYSTEM;
+      if (power_button || signal == SIGUSR2) mode = RB_POWER_OFF;
+      Shutdown(services, booted, signals, mode);
+    }
+  }
+}

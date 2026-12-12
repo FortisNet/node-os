@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# OpenRC owns this long-lived C++ supervisor; the web container has no updater.
+# Start the long-lived supervisor for the VM or container entrypoint.
 set -eu
 export FORTIS_NATIVE_WAIT_LOCK=1
 manager=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/manage-native-node.sh

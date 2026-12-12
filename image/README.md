@@ -44,6 +44,9 @@ image. The boot check build edits the base without mounting it. The node host
 build adds packages, so it mounts the root filesystem in a privileged build
 container.
 
+For the direct root, Fortis init, Fortis first boot and separate state volume
+builds, see the [direct image build handoff](../docs/direct-image-build.md).
+
 ## What is in the image, and why
 
 ### The base
@@ -450,6 +453,27 @@ node's isolation under `crun`. It prints no secrets.
 ```sh
 ssh alpine@DROPLET_ADDRESS cat /var/log/fortis-bootcheck.txt
 ```
+
+## Image build profiles
+
+With no profile flags the build produces the single-disk VM with Fortis
+init and provisioning and both direct container architectures. Set
+`FORTIS_VM_PROVISION=0` by itself to build from the Alpine cloud disk seed.
+
+Set `FORTIS_DIRECT_ROOTFS=1` when invoking `image/build-image.sh` with its
+usual Node release, public key and orchestrator release arguments. The build
+installs the signed APK snapshot into a fresh root and emits AMD64 and ARM64
+container archives with `-direct` in their names and tags. It needs no Alpine
+cloud disk.
+
+Set `FORTIS_DIRECT_VM=1` to also produce an x86_64 QCOW2 with a fresh GPT,
+the packaged Limine BIOS and UEFI boot files, and the same OpenRC and Tiny Cloud
+services. This VM enables serial ttyS0 and VGA tty1 login prompts in its inittab.
+
+On a host of the matching architecture, pass the emitted image tag to
+`image/test-container.sh` to exercise first boot and the bundled Node. The
+[direct image build handoff](../docs/direct-image-build.md) describes the
+implementation and the verification sequence.
 
 ## How packages are removed without running the image
 

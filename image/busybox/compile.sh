@@ -28,7 +28,12 @@ for entry in $source; do
 done
 patch -p1 --batch --forward < /recipe/CVE-2025-60876.patch
 
-cp "$srcdir/busyboxconfig" .config
+profile=${FORTIS_BUSYBOX_PROFILE:-default}
+case "$profile" in
+  default) cp "$srcdir/busyboxconfig" .config ;;
+  vm) perl /recipe/vm-config.pl /recipe/vm-applets "$srcdir/busyboxconfig" > .config ;;
+  *) echo "Unknown BusyBox profile: $profile" >&2; exit 2 ;;
+esac
 make silentoldconfig
 utmps_cflags=$(pkg-config --cflags --static libutmps)
 utmps_libs="-Wl,--push-state,-Bstatic $(pkg-config --libs --static libutmps) -Wl,--pop-state"
@@ -50,6 +55,16 @@ esac
 /output/busybox --list-path > /output/busybox.paths
 /output/busybox sh -ec 'test -r /etc/alpine-release'
 applets=$(/output/busybox --list)
+if [ "$profile" = vm ]; then
+  while IFS= read -r name; do
+    case "$name" in ''|\#*) continue ;; esac
+    printf '%s\n' "$applets" | grep -Fxq "$name" ||
+      { echo "Missing recovery applet: $name" >&2; exit 1; }
+  done < /recipe/vm-applets
+  # Reject a Kconfig selection that silently brings the full suite back.
+  [ "$(printf '%s\n' "$applets" | wc -l)" -le 120 ] ||
+    { echo 'Too many BusyBox applets in the VM profile.' >&2; exit 1; }
+fi
 for applet in ash mdev syslogd udhcpc wget; do
   printf '%s\n' "$applets" | grep -Fxq "$applet"
 done
@@ -66,6 +81,10 @@ grep -Fq 'Unencoded control character found in the URL' /tmp/wget-check
   printf 'source_sha256=%s\n' "$(sha256sum /inputs/source.tar | cut -d ' ' -f 1)"
   printf 'aports_sha256=%s\n' "$(sha256sum /inputs/aports.tar.gz | cut -d ' ' -f 1)"
   printf 'patch_sha256=%s\n' "$(sha256sum /recipe/CVE-2025-60876.patch | cut -d ' ' -f 1)"
+  if [ "$profile" = vm ]; then
+    printf 'profile=vm\n'
+    printf 'applet_manifest_sha256=%s\n' "$(sha256sum /recipe/vm-applets | cut -d ' ' -f 1)"
+  fi
 } > /output/busybox.provenance
 cd /output
 sha256sum busybox bbsuid ssl_client busybox.provenance busybox.paths > SHA256SUMS

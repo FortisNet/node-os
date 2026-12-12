@@ -1275,7 +1275,7 @@ class Controller final {
   bool CheckPromotionWatch(std::string_view state);
   void Update(const fs::path& package, std::string_view source = {}, ReleaseTrust trust = ReleaseTrust::Signed);
   void Adopt();
-  void Identity(const Release& release);
+  void Identity(const Release& release, bool wait_for_exec = false);
   void Boot(Deployment& record, const Release& release, bool check_auth = false);
   bool Healthy(std::string_view expected_digest = {}, unsigned attempts = 0, bool require_persisted = true,
                unsigned preview = 0, bool authenticated = false);
@@ -1402,27 +1402,36 @@ bool Controller::Healthy(std::string_view expected_digest, unsigned attempts, bo
   }
   return false;
 }
-void Controller::Identity(const Release& release) {
+void Controller::Identity(const Release& release, bool wait_for_exec) {
   if (!c_.verify_pid)
     return;  // Explicit isolated-fixture option; forbidden on mounted production
              // data.
   const auto instance = Instance();
   const auto pid = instance.substr(0, instance.find('\n'));
   Require(Integer(pid, INT32_MAX) > 1, "running process identity absent");
-  bool exact = Digest(c_.proc / pid / "exe") == release.digest;
-  if (!exact && c_.emulated_fixture) {
-    // An emulated x86 fixture executes Rosetta/QEMU as /proc/PID/exe. This
-    // explicit fixture mode checks the emulator command and the read-only
-    // release mount instead. Production always requires the native hash.
-    const auto executable = fs::read_symlink(c_.proc / pid / "exe").string();
-    const auto command = Read(c_.proc / pid / "cmdline", 8192);
-    const std::string argument("/app/current/fortis-node\0", 25);
+  const auto proc = c_.proc / pid;
+  const auto exact_executable = [&] {
+    if (Digest(proc / "exe") == release.digest) return true;
+    if (!c_.emulated_fixture) return false;
+    // An emulated x86 fixture executes Rosetta/QEMU as /proc/PID/exe.
+    // Production always requires the native executable hash.
+    const auto executable = fs::read_symlink(proc / "exe").string();
     const bool emulator = executable == "/run/rosetta/rosetta" || fs::path(executable).filename() == "qemu-x86_64" ||
                           fs::path(executable).filename() == "qemu-x86_64-static";
-    exact = emulator && command.find(argument) != std::string::npos &&
-            Digest(c_.proc / pid / "root/app/current/fortis-node") == release.digest;
+    const std::string argument("/app/current/fortis-node\0", 25);
+    return emulator && Read(proc / "cmdline", 8192).find(argument) != std::string::npos &&
+           Digest(proc / "root/app/current/fortis-node") == release.digest;
+  };
+  // crun can write its PID file while that PID is still completing exec.
+  // Wait only for a newly started process and always require the same
+  // keeper instance before accepting the signed binary.
+  const auto deadline = SteadyClock::now() + std::chrono::seconds(3);
+  while (!exact_executable()) {
+    Require(wait_for_exec && SteadyClock::now() < deadline, "running executable does not match signed candidate");
+    Require(Instance() == instance, "running process identity changed");
+    Pause(50);
   }
-  Require(exact && Instance() == instance, "running executable does not match signed candidate");
+  Require(Instance() == instance, "running process identity changed");
   AtomicFile(c_.root / "worker.identity", instance);
 }
 /** What the first page and the health report say right now. `state`, when
@@ -2655,7 +2664,7 @@ void Controller::Boot(Deployment& record, const Release& release, bool check_aut
   const auto started = Keep(gated ? "start gated" : "start", 60);
   const auto preview = gated ? static_cast<unsigned>(KeeperField(started, "preview")) : 0U;
   Require(!gated || preview != 0, "candidate readiness listener unavailable");
-  Identity(release);
+  Identity(release, true);
   expected_metadata_ = release.metadata ? release.digest : "";
   const bool authenticated =
       !c_.readiness_token.empty() &&

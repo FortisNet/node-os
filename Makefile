@@ -189,7 +189,10 @@ unit-tests: $(BUILD)/cloud_metadata_test $(BUILD)/firewall_test $(BUILD)/release
 	python3 tests/crypto_vectors_test.py $(BUILD)/keys_test
 # The update tests start the orchestrator through the same wrapper script the
 # host uses; FORTIS_NATIVE_CONTROLLER points it at this build.
-tool-tests: all $(BUILD)/key_client_tool
+$(BUILD)/fortis-provision: image/kernel/fortis-provision.cpp lib/bounded_json.cpp $(HEADERS) $(FLAGS_STAMP) Makefile
+	$(CXX) $(CXXFLAGS) -Ilib $(filter %.cpp,$^) -o $@
+
+tool-tests: all $(BUILD)/key_client_tool $(BUILD)/fortis-provision
 	python3 tools/check_lib_origin.py
 	python3 tools/check_crypto_origin.py
 	python3 image/readme_packages.py check
@@ -198,6 +201,7 @@ tool-tests: all $(BUILD)/key_client_tool
 	python3 tests/sources_test.py
 	python3 tests/release_artifacts_test.py
 	python3 tests/stage_apk_snapshot_test.py
+	python3 tests/vm_provision_test.py $(BUILD)/fortis-provision
 	python3 tests/kernel_baseline_test.py
 	python3 tests/ci_build_test.py
 	python3 tests/kernel_config_test.py
@@ -208,7 +212,7 @@ tool-tests: all $(BUILD)/key_client_tool
 	python3 sandbox/tests/gvisor_package_test.py
 	python3 tests/backup_plan_test.py
 	shellcheck tools/run-backup-plan.sh
-	shellcheck image/build-source.sh image/check-source.sh image/install-signed-root.sh image/apply-snapshot-root.sh image/assemble-snapshot-candidate.sh image/busybox/compile.sh image/busybox/package-busybox.sh image/crun/compile.sh image/e2fsprogs/compile.sh image/limine/compile.sh image/musl/compile.sh image/nftables/compile.sh image/openssh/compile.sh image/wireguard-tools/compile.sh image/kernel/build-kernel.sh image/kernel/compile-x86.sh image/kernel/install-kernel.sh image/kernel/package-kernel.sh image/test-boot.sh tools/fetch-mbedtls.sh tools/fetch-openssl.sh tools/pin-node-release.sh image/build-bootcheck-image.sh image/build-dev-image.sh image/build-image.sh image/fetch-node-release.sh image/test-container.sh image/files/fortis image/files/container-start.sh image/bootcheck/fortis-bootcheck.sh image/files/manage-native-node.sh image/files/run-native-service.sh image/files/fortis-native.openrc image/files/fortis-grow-root.openrc build-release.sh sign-release.sh tools/sign-apk-snapshot.sh sandbox/test-linux-sandboxes.sh
+	shellcheck image/build-source.sh image/check-source.sh image/install-signed-root.sh image/select-package-lock.sh image/apply-snapshot-root.sh image/link-busybox-applets.sh image/prepare-image-root.sh image/prepare-fortis-layout.sh image/assemble-snapshot-candidate.sh image/busybox/compile.sh image/busybox/package-busybox.sh image/crun/compile.sh image/e2fsprogs/compile.sh image/limine/compile.sh image/musl/compile.sh image/nftables/compile.sh image/openssh/compile.sh image/wireguard-tools/compile.sh image/kernel/build-kernel.sh image/kernel/compile-x86.sh image/kernel/install-kernel.sh image/kernel/create-disk.sh image/kernel/prepare-vm-root.sh image/kernel/package-kernel.sh image/test-boot.sh image/test-vm-replacement.sh tools/fetch-mbedtls.sh tools/fetch-openssl.sh tools/pin-node-release.sh image/build-bootcheck-image.sh image/build-dev-image.sh image/build-image.sh image/fetch-node-release.sh image/test-container.sh image/files/fortis image/files/container-start.sh image/bootcheck/fortis-bootcheck.sh image/files/manage-native-node.sh image/files/run-native-service.sh image/files/fortis-native.openrc image/files/fortis-grow-root.openrc image/files/grow-root.sh image/files/vm-start.sh image/files/vm-provision.sh image/files/mount-state-volume.sh build-release.sh sign-release.sh tools/sign-apk-snapshot.sh sandbox/test-linux-sandboxes.sh
 test: unit-tests tool-tests
 
 # For the gate: what to lint and analyse, and with which flags.

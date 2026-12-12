@@ -21,8 +21,11 @@ def apk(*args):
                    env={**os.environ, "APK_CONFIG": "/dev/null", "LC_ALL": "C"})
 
 
-def build_snapshot(architecture, inputs, vendor, aports, vendor_keys, signing_key, public_key, output):
+def build_snapshot(architecture, inputs, vendor, aports, vendor_keys, signing_key, public_key, output,
+                   vm_busybox=None):
     locks = package_filenames(LOCKS / f"{architecture}.tsv")
+    if vm_busybox is not None and architecture != "x86_64":
+        raise ValueError("the reduced BusyBox package is for the x86_64 VM")
     vendor_keys = vendor_keys.resolve()
     if not vendor_keys.is_dir() or not signing_key.is_file() or not public_key.is_file():
         raise ValueError("the vendor keys, signing key and public verification key are required")
@@ -68,6 +71,18 @@ def build_snapshot(architecture, inputs, vendor, aports, vendor_keys, signing_ke
                 with package.open("rb") as source, (repo / package.name).open("xb") as target:
                     shutil.copyfileobj(source, target)
 
+        if vm_busybox is not None:
+            vr = work / "busybox-vm"
+            vm_locks = package_filenames(LOCKS / "busybox-vm.tsv")
+            subprocess.run([ROOT / "image/busybox/package-busybox.sh",
+                            vm_busybox, aports, vr, signing_key], check=True)
+            if sorted(package.name for package in vr.glob("*.apk")) != sorted(vm_locks):
+                raise ValueError("the reduced BusyBox artifacts do not match the VM lock")
+            for name in vm_locks:
+                with (vr / name).open("rb") as source, (repo / name).open("xb") as target:
+                    shutil.copyfileobj(source, target)
+            locks.extend(vm_locks)
+
         if sorted(package.name for package in repo.iterdir()) != sorted(locks):
             raise ValueError("the set of built and vendored packages differs from the architecture lock")
         apk("--keys-dir", project_keys, "verify", *(repo / name for name in locks if name not in vendor_names))
@@ -87,12 +102,13 @@ def main():
     parser.add_argument("signing_key", type=Path)
     parser.add_argument("public_key", type=Path)
     parser.add_argument("output", type=Path, help="new snapshot directory under an existing parent")
+    parser.add_argument("--vm-busybox", type=Path, help="also include the verified reduced x86_64 BusyBox")
     args = parser.parse_args()
     if args.output.exists() or args.output.is_symlink():
         parser.error(f"output already exists: {args.output}")
     try:
         build_snapshot(args.architecture, args.inputs, args.vendor, args.aports,
-                       args.vendor_keys, args.signing_key, args.public_key, args.output)
+                       args.vendor_keys, args.signing_key, args.public_key, args.output, args.vm_busybox)
     except subprocess.CalledProcessError as error:
         parser.exit(1, f"APK snapshot: {error.cmd[0]} exited with status {error.returncode}.\n")
     except (ValueError, OSError) as error:

@@ -21,9 +21,11 @@ def collect(url, target, key, port, ca):
         'printf "health=\n"; doas env FORTIS_NATIVE_WAIT_LOCK=1 fortis status'],
         text=True, timeout=30)
     metadata, separator, status = output.partition("\nhealth=\n")
-    if not separator:
+    if not separator or not status.strip():
         raise ValueError("SSH did not return the node health report.")
     image = dict(line.split("=", 1) for line in metadata.splitlines() if "=" in line)
+    # The status command writes the release ledger before the health object.
+    ssh_health = json.loads(status.strip().splitlines()[-1])
 
     context = ssl.create_default_context(cafile=str(ca) if ca else None)
     health_url = url + "/health.json"
@@ -31,7 +33,7 @@ def collect(url, target, key, port, ca):
         if response.geturl() != health_url:
             raise ValueError("The public health endpoint redirected to another URL.")
         health = json.load(response)
-    if json.loads(status).get("identity") != health.get("identity"):
+    if ssh_health.get("identity") != health.get("identity"):
         raise ValueError("The SSH and HTTPS checks did not report the same node identity.")
     return image, health
 
@@ -41,7 +43,9 @@ def check(image, health, expected_commit, previous):
         raise ValueError(f"Expected Node OS commit {expected_commit}, found {image.get('commit')}")
     node = health.get("node") or {}
     identity = health.get("identity") or {}
-    if health.get("runsIn") != "machine" or health.get("status") != 200 or node.get("state") != "serving":
+    orchestrator = health.get("orchestrator") or {}
+    runs_in = orchestrator.get("runsIn", health.get("runsIn"))
+    if runs_in != "machine" or health.get("status") != 200 or node.get("state") != "serving":
         raise ValueError("HTTPS health did not report a serving Node OS machine.")
     boot_id, did, machine = image.get("boot_id"), identity.get("did"), identity.get("machine")
     if not boot_id or not did or not machine or not node.get("version"):

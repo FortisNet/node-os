@@ -12,7 +12,25 @@ disk=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")
 kernel=$2 firmware=$3 bus=$4 report=$5
 port=${FORTIS_BOOT_SSH_PORT:-22220}
 limit=${FORTIS_BOOT_TIMEOUT:-240}
+check_reboot=${FORTIS_BOOT_REBOOT:-0}
+check_acpi=${FORTIS_BOOT_ACPI_POWEROFF:-0}
+check_dhcp_route=${FORTIS_BOOT_DHCP_ROUTE:-0}
+restrict_network=on
+case "$check_dhcp_route" in
+  0) ;;
+  1) restrict_network=off ;; # Use an isolated QEMU runner, such as Docker --network none.
+  *) echo "FORTIS_BOOT_DHCP_ROUTE must be 0 or 1." >&2; exit 2 ;;
+esac
+state_disk=${FORTIS_BOOT_STATE_DISK:-}
+state_proof=${FORTIS_BOOT_STATE_PROOF:-}
 case "$port:$limit" in *[!0-9:]*) echo "Expected numeric port and timeout" >&2; exit 2 ;; esac
+case "$check_reboot" in 0|1) ;; *) echo "FORTIS_BOOT_REBOOT must be 0 or 1." >&2; exit 2 ;; esac
+case "$check_acpi" in 0|1) ;; *) echo "FORTIS_BOOT_ACPI_POWEROFF must be 0 or 1." >&2; exit 2 ;; esac
+case "$state_proof" in
+  '') ;;
+  write|verify) [ -n "$state_disk" ] || { echo "The proof needs a state disk." >&2; exit 2; } ;;
+  *) echo "FORTIS_BOOT_STATE_PROOF must be write or verify." >&2; exit 2 ;;
+esac
 [ -f "$disk" ] || { echo "Missing disk: $disk" >&2; exit 2; }
 case "$firmware" in bios|uefi) ;; *) exit 2 ;; esac
 case "$bus" in virtio-blk|virtio-scsi|nvme) ;; *) exit 2 ;; esac
@@ -30,10 +48,16 @@ trap '
 trap 'exit 1' HUP INT TERM
 
 ssh-keygen -q -t ed25519 -N '' -f "$tmp/client"
-{
-  printf 'instance-id: fortis-qemu\nlocal-hostname: fortis-qemu\n'
-  printf 'public-keys:\n  0:\n    openssh-key: %s\n' "$(cat "$tmp/client.pub")"
-} > "$tmp/meta-data"
+if [ "${FORTIS_BOOT_JSON_METADATA:-0}" -eq 1 ]; then
+  # ssh-keygen is run without an operator-supplied comment.
+  key=$(cut -d " " -f 1,2 "$tmp/client.pub")
+  printf '{"instance-id":"fortis-qemu","local-hostname":"fortis-qemu","public-keys":["%s"]}\n' "$key" > "$tmp/meta-data"
+else
+  {
+    printf 'instance-id: fortis-qemu\nlocal-hostname: fortis-qemu\n'
+    printf 'public-keys:\n  0:\n    openssh-key: %s\n' "$(cat "$tmp/client.pub")"
+  } > "$tmp/meta-data"
+fi
 cat > "$tmp/user-data" <<'SETTINGS'
 #fortis-settings
 FORTIS_HTTPS_IP=10.0.2.15
@@ -49,10 +73,19 @@ qemu-img create -q -f qcow2 -F qcow2 -b "$disk" "$tmp/boot.qcow2"
 # Give first boot room to grow the root partition and pass its disk check.
 qemu-img resize -q "$tmp/boot.qcow2" +1G
 set -- -machine q35 -accel "${FORTIS_QEMU_ACCEL:-tcg}" -cpu "${FORTIS_QEMU_CPU:-max}" \
-  -smp "${FORTIS_QEMU_SMP:-2}" -m 2048 -display none -monitor none -no-reboot \
+  -smp "${FORTIS_QEMU_SMP:-2}" -m 2048 -display none \
   -serial "file:$report/serial.log" \
-  -netdev "user,id=net,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-pci,netdev=net \
+  -netdev "user,id=net,restrict=$restrict_network,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-pci,netdev=net \
   -drive "if=none,id=root,format=qcow2,file=$tmp/boot.qcow2"
+if [ "$check_acpi" -eq 1 ]; then
+  mkfifo "$tmp/monitor.in" "$tmp/monitor.out"
+  # Hold both ends open so neither QEMU nor the test blocks opening a FIFO.
+  exec 3<>"$tmp/monitor.in" 4<>"$tmp/monitor.out"
+  set -- "$@" -monitor "pipe:$tmp/monitor"
+else
+  set -- "$@" -monitor none
+fi
+if [ "$check_reboot" -eq 0 ]; then set -- "$@" -no-reboot; fi
 case "$firmware" in
   uefi)
     code=${FORTIS_OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
@@ -69,6 +102,10 @@ case "$bus" in
   nvme) set -- "$@" -device nvme,drive=root,serial=fortis-test,bootindex=1; root_pattern='/dev/nvme[0-9]*n[0-9]*p[0-9]*' ;;
 esac
 set -- "$@" -drive "if=none,id=seed,file=$tmp/seed.iso,format=raw,readonly=on" -device virtio-blk-pci,drive=seed
+if [ -n "$state_disk" ]; then
+  [ -f "$state_disk" ] || { echo "Missing ext4 state disk: $state_disk" >&2; exit 2; }
+  set -- "$@" -drive "if=none,id=state,file=$state_disk,format=raw" -device virtio-blk-pci,drive=state
+fi
 qemu-system-x86_64 "$@" >"$report/qemu.log" 2>&1 &
 pid=$!
 
@@ -78,12 +115,15 @@ fail() {
   cat "$report/qemu.log" >&2
   exit 1
 }
-guest_probe() {
+guest_ssh() {
   timeout 10 ssh -F /dev/null -i "$tmp/client" -p "$port" \
     -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=2 \
-    -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$tmp/known_hosts" \
-    alpine@127.0.0.1 'doas sh -se' <<'GUEST'
+    -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$tmp/known_hosts" alpine@127.0.0.1 "$@"
+}
+guest_probe() {
+  guest_ssh "doas sh -se -- $check_dhcp_route" <<'GUEST'
 printf 'kernel=%s\n' "$(uname -r)"
+printf 'boot_id=%s\n' "$(cat /proc/sys/kernel/random/boot_id)"
 # A kernel-mounted root may appear as /dev/root in /proc/mounts. Resolve
 # the mount's major:minor to the actual block device through sysfs.
 root_device=$(awk '$5 == "/" { print $3 }' /proc/self/mountinfo)
@@ -107,11 +147,112 @@ printf 'firmware=%s\n' "$(if [ -d /sys/firmware/efi ]; then echo uefi; else echo
 test -e /var/lib/cloud/.bootstrap-complete
 printf 'cloud=%s\n' "$(cat /var/lib/cloud/.autodetect)"
 nft list table inet fortis >/dev/null
+if grep -qx 'vm_init=fortis' /etc/fortis-image; then
+  [ "$(readlink /proc/1/exe)" = /usr/libexec/fortis/fortis-init ]
+  [ ! -e /sbin/openrc ]
+  printf 'vm_init=fortis\n'
+fi
+if grep -qx 'vm_provision=fortis' /etc/fortis-image; then
+  [ ! -e /usr/sbin/tiny-cloud ]
+  [ "$(hostname)" = fortis-qemu ]
+  if [ "$1" -eq 1 ]; then
+    ip -4 route show default | grep -q '^default via '
+    grep -Eq '^nameserver[[:space:]]+[0-9.]+' /etc/resolv.conf
+    printf 'dhcp_route_dns=present\n'
+  fi
+  grep -qx 'ID=fortis-node-os' /etc/os-release
+  [ "$(stat -c '%u:%g:%a' /etc/shadow)" = 0:42:640 ]
+  [ "$(stat -c '%u:%g:%a' /tmp)" = 0:0:1777 ]
+  printf 'vm_provision=fortis\n'
+fi
+if grep -qx 'vm_state_volume=fortis-state' /etc/fortis-image; then
+  mountpoint -q /var/lib/fortis
+  grep -qx fortis-state-v1 /var/lib/fortis/.fortis-state-layout
+  printf 'state_volume=mounted\n'
+fi
+if grep -qx 'vm_os_updates=image-replacement' /etc/fortis-image; then
+  ! command -v apk >/dev/null 2>&1
+  [ ! -d /etc/apk/keys ]
+  printf 'apk=absent\n'
+fi
+if grep -qx 'vm_busybox=reduced' /etc/fortis-image; then
+  grep -qx 'profile=vm' /usr/share/fortis/busybox.provenance
+  [ "$(busybox --list | wc -l)" -le 120 ]
+  printf 'vm_busybox=reduced\n'
+fi
 printf 'image_%s\n' "$(grep '^commit=' /etc/fortis-image)"
 sed -n '/^kernel_/p' /etc/fortis-image
 printf 'health=\n'
 env FORTIS_NATIVE_WAIT_LOCK=1 fortis status
 GUEST
+}
+
+serving() {
+  grep -Eq '"runsIn"[[:space:]]*:[[:space:]]*"machine"' "$1" &&
+    grep -Eq '"state"[[:space:]]*:[[:space:]]*"serving"' "$1" &&
+    grep -Eq '"status"[[:space:]]*:[[:space:]]*200' "$1"
+}
+
+identity() {
+  sed -n 's/.*"identity":\({[^}]*}\).*/\1/p' "$1"
+}
+
+reboot_probe() {
+  original_boot=$(sed -n 's/^boot_id=//p' "$report/health.txt")
+  original_identity=$(identity "$report/health.txt")
+  if [ -z "$original_boot" ] || [ -z "$original_identity" ]; then fail "missing pre-reboot state"; fi
+  guest_ssh 'doas reboot' >>"$report/ssh.log" 2>&1 || true
+  reboot_deadline=$(($(date +%s) + limit))
+  while [ "$(date +%s)" -lt "$reboot_deadline" ]; do
+    kill -0 "$pid" 2>/dev/null || fail "QEMU exited during reboot"
+    if guest_probe >"$report/after-reboot.txt" 2>"$report/reboot-ssh.log"; then
+      reboot_id=$(sed -n 's/^boot_id=//p' "$report/after-reboot.txt")
+      if [ -n "$reboot_id" ] && [ "$reboot_id" != "$original_boot" ] && serving "$report/after-reboot.txt"; then
+        [ "$(identity "$report/after-reboot.txt")" = "$original_identity" ] || fail "node identity changed"
+        grep -Fxq 'root_growth=complete' "$report/after-reboot.txt" || fail "root-growth state was lost"
+        printf '%s/%s: healthy Node OS after reboot with the same identity\n' "$firmware" "$bus"
+        return
+      fi
+    fi
+    sleep 2
+  done
+  fail "timed out waiting for a new healthy boot"
+}
+
+finish_state_check() {
+  grep -Fxq 'state_volume=mounted' "$report/health.txt" || fail "state volume is not mounted"
+  case "$state_proof" in
+    write)
+      guest_ssh 'doas sh -ec "umask 077; printf %s fortis-replacement-test >/var/lib/fortis/.replacement-probe"' ||
+        fail "could not write state-volume proof"
+      ;;
+    verify)
+      guest_ssh 'doas grep -xq fortis-replacement-test /var/lib/fortis/.replacement-probe' ||
+        fail "replacement did not preserve the state-volume proof"
+      ;;
+  esac
+}
+
+poweroff_guest() {
+  if [ "$check_acpi" -eq 1 ]; then
+    printf 'system_powerdown\n' >&3
+  else
+    guest_ssh 'doas poweroff' >>"$report/ssh.log" 2>&1 || true
+  fi
+  shutdown_deadline=$(($(date +%s) + limit))
+  while kill -0 "$pid" 2>/dev/null && [ "$(date +%s)" -lt "$shutdown_deadline" ]; do sleep 1; done
+  if kill -0 "$pid" 2>/dev/null; then fail "guest did not power off"; fi
+  wait "$pid" || fail "guest failed during shutdown"
+  pid=
+  grep -q 'Power down' "$report/serial.log" || fail "guest did not power down cleanly"
+  if [ "$check_acpi" -eq 1 ]; then
+    grep -Fq 'fortis-init: ACPI power button pressed' "$report/serial.log" ||
+      fail "Fortis init did not observe the power button"
+    if grep -Eq 'fortis-init: (unmount |remount root)' "$report/serial.log"; then
+      fail "Fortis init could not finish filesystem shutdown"
+    fi
+    printf '%s/%s: powered off through the ACPI power button\n' "$firmware" "$bus"
+  fi
 }
 
 deadline=$(($(date +%s) + limit))
@@ -137,11 +278,12 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     grep -Fxq '# CONFIG_BLK_DEV_INITRD is not set' "$report/health.txt" || fail "running kernel supports an initramfs"
     grep -Fxq 'boot_initramfs=absent' "$report/health.txt" || fail "expected the installed boot files without an initramfs"
     grep -Fxq 'cloud=nocloud' "$report/health.txt" || fail "NoCloud bootstrap was not selected"
-    if grep -Eq '"runsIn"[[:space:]]*:[[:space:]]*"machine"' "$report/health.txt" &&
-       grep -Eq '"state"[[:space:]]*:[[:space:]]*"serving"' "$report/health.txt" &&
-       grep -Eq '"status"[[:space:]]*:[[:space:]]*200' "$report/health.txt"; then
+    if serving "$report/health.txt"; then
       if grep -qi 'kernel panic' "$report/serial.log" 2>/dev/null; then fail "kernel panic"; fi
       printf '%s/%s: healthy Node OS (%s)\n' "$firmware" "$bus" "$kernel"
+      if [ "$check_reboot" -eq 1 ]; then reboot_probe; fi
+      if [ -n "$state_disk" ]; then finish_state_check; fi
+      if [ -n "$state_disk" ] || [ "$check_acpi" -eq 1 ]; then poweroff_guest; fi
       exit 0
     fi
   fi

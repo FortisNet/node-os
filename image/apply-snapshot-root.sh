@@ -40,18 +40,7 @@ done < "$work/owned"
 
 cp -a "$verified/." "$seed/"
 cp -a "$work/seed/." "$seed/"
-# OpenRC's legacy BusyBox trigger is disabled during APK installation. Recreate
-# applet links after all package files are in place, preserving their owners.
-while IFS= read -r applet; do
-  parent=${applet%/*}
-  name=${applet##*/}
-  case "$parent" in bin|sbin|usr/bin|usr/sbin) ;; *) echo "Invalid BusyBox path: $applet" >&2; exit 1 ;; esac
-  case "$name" in ''|.|..) echo "Invalid BusyBox path: $applet" >&2; exit 1 ;; esac
-  mkdir -p "$seed/$parent"
-  if [ ! -e "$seed/$applet" ] && [ ! -L "$seed/$applet" ]; then
-    ln -s /bin/busybox "$seed/$applet"
-  fi
-done < "$seed/etc/busybox-paths.d/busybox"
+"$(dirname -- "$0")/link-busybox-applets.sh" "$seed"
 
 # The image build pins packages by snapshot. An operator can configure a
 # published snapshot after promotion, without retaining the seed mirrors.
