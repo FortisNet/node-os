@@ -27,8 +27,7 @@ python3 verify.py --check-inputs
 sh tools/fetch-openssl.sh
 output=$root/dist/$version/$architecture
 [ ! -e "$output" ] || { echo 'Release already exists' >&2; exit 1; }
-image=fortis-node-os-release:local-$architecture
-docker build --platform "$platform" -t "$image" - < tools/Dockerfile.release
+image=$(tools/build-musl-toolchain.sh "${platform#linux/}" --release)
 volume=fortis-node-os-build-$(date -u +%Y%m%dT%H%M%SZ)-$$
 docker volume create "$volume" >/dev/null
 trap 'docker volume rm "$volume" >/dev/null' EXIT HUP INT TERM
@@ -39,7 +38,9 @@ docker run --rm --platform "$platform" --network none -v "$volume:/work" \
   -e FORTIS_BUILD_JOBS="${FORTIS_BUILD_JOBS:-4}" -e "ARCHITECTURE=$architecture" -e "VERSION=$version" "$image" sh -eu -c '
     [ "$(uname -m)" = "$ARCHITECTURE" ]
     [ "$(gcc -dumpfullversion)" = 15.2.0 ]
-    apk info -v | grep -q "^musl-1.2.6-"
+    loader="/lib/ld-musl-$ARCHITECTURE.so.1"
+    report=$("$loader" 2>&1 || true)
+    printf "%s\n" "$report" | grep -Fxq "Version 1.2.6"
     for entry in Makefile orchestrator sandbox lib keys third_party tests tools image assets verify.py; do cp -a "/input/$entry" /work/; done
     mkdir -p .deps && cp /input/.deps/mbedtls-3.6.7.tar.bz2 /input/.deps/openssl-3.5.10.tar.gz .deps/
     hardening_c=$(make -s -f tools/hardening.mk c)

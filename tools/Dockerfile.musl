@@ -32,12 +32,12 @@ SOURCES = /bootstrap/sources
 GCC_VER = $GCC_VERSION
 BINUTILS_VER = 2.44
 MUSL_VER = 1.2.6
-MUSL_CONFIG += LDFLAGS="-Wl,-soname,libc.musl-${target%%-*}.so.1"
+MUSL_CONFIG += CFLAGS="-O2 -fPIC" LDFLAGS="-Wl,-soname,libc.musl-${target%%-*}.so.1"
 LINUX_VER = 6.18.66
 GMP_VER =
 MPC_VER =
 MPFR_VER =
-GCC_CONFIG += --disable-multilib --disable-nls
+GCC_CONFIG += --disable-multilib --disable-nls --enable-default-pie
 COMMON_CONFIG += CFLAGS="-O2 -g0" CXXFLAGS="-O2 -g0"
 CONFIG
 make -j"$BUILD_JOBS"
@@ -66,8 +66,16 @@ printf "%s\n" "$report" | grep -Fx "Version 1.2.6"
 printf 'int main() { return 0; }\n' > /tmp/check.c
 gcc /tmp/check.c -o /tmp/check
 /tmp/check
-g++ -x c++ -std=c++23 -static-pie /tmp/check.c -o /tmp/check
+cat > /tmp/check.cpp <<'CHECK'
+#include <iostream>
+#include <string>
+int main() {
+  const std::string status = "Static C++ OK";
+  std::cout << status << '\n';
+}
+CHECK
+g++ -std=c++23 -static-pie /tmp/check.cpp -o /tmp/check
 if readelf -l /tmp/check | grep -q INTERP; then exit 1; fi
 /tmp/check
-rm /tmp/check /tmp/check.c
+rm /tmp/check /tmp/check.c /tmp/check.cpp
 SH
