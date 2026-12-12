@@ -73,9 +73,11 @@ own=$(docker version --format '{{.Server.Arch}}')
 [ "$wanted" = "$own" ] ||
   { echo "$image is built for $wanted and this computer's Docker runs $own: test it on a $wanted computer." >&2; exit 2; }
 if [ -n "$replacement" ]; then
-  [ "$mode" = bundled ] && [ "$replacement" != "$image" ] &&
-    [ "$(docker image inspect "$replacement" --format '{{.Architecture}}')" = "$own" ] ||
-    { echo 'Image replacement needs two distinct local images of this architecture in bundled mode.' >&2; exit 2; }
+  if [ "$mode" != bundled ] || [ "$replacement" = "$image" ] ||
+    [ "$(docker image inspect "$replacement" --format '{{.Architecture}}')" != "$own" ]; then
+    echo 'Image replacement needs two distinct local images of this architecture in bundled mode.' >&2
+    exit 2
+  fi
 fi
 if [ "$mode" = debug ]; then
   docker run --rm --entrypoint /usr/sbin/fortis "$image" help | grep -q -- '--unsigned' ||
@@ -219,8 +221,10 @@ if [ -n "$replacement" ]; then
   docker stop "$node" >/dev/null
   docker rm "$node" >/dev/null
   start_node "$replacement" "$@"
-  wait_for_identity && [ "$identity" = "$first_identity" ] ||
-    { echo 'FAILED: image replacement changed the Node identity.' >&2; exit 1; }
+  if ! wait_for_identity || [ "$identity" != "$first_identity" ]; then
+    echo 'FAILED: image replacement changed the Node identity.' >&2
+    exit 1
+  fi
   docker exec "$node" sh -ec '
     grep -qx container_os_updates=image-replacement /etc/fortis-image
     if command -v apk; then exit 1; fi
@@ -230,8 +234,10 @@ if [ -n "$replacement" ]; then
   docker stop "$node" >/dev/null
   docker rm "$node" >/dev/null
   start_node "$image" "$@"
-  wait_for_identity && [ "$identity" = "$first_identity" ] ||
-    { echo 'FAILED: image rollback changed the Node identity.' >&2; exit 1; }
+  if ! wait_for_identity || [ "$identity" != "$first_identity" ]; then
+    echo 'FAILED: image rollback changed the Node identity.' >&2
+    exit 1
+  fi
   docker exec "$node" grep -qx replacement-write /var/lib/fortis/.container-replacement-proof
   echo 'Image replacement and rollback preserved Node identity and the replacement write.'
 fi

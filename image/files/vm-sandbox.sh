@@ -21,7 +21,7 @@ case "$1" in
     ;;
   broker)
     # init may still be preparing the cgroups on another service process.
-    for attempt in 1 2 3 4 5; do
+    for _ in 1 2 3 4 5; do
       if "$manager" "$policy" report 2>/dev/null | grep -q '"ready":true'; then
         exec "$manager" "$policy" broker /run/fortis-sandbox/node.sock 10001
       fi

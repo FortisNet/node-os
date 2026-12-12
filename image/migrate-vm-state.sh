@@ -8,10 +8,10 @@ set -eu
 input=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")
 output_dir=$(CDPATH='' cd -- "$(dirname -- "$2")" && pwd)
 output=$output_dir/$(basename -- "$2")
-[ -f "$input" ] && [ ! -e "$output" ] && [ ! -L "$output" ] || {
+if [ ! -f "$input" ] || [ -e "$output" ] || [ -L "$output" ]; then
   echo 'Use an existing source disk and a new output file.' >&2
   exit 2
-}
+fi
 case "$3" in ''|*[!0-9]*) echo 'SIZE_MIB must be a positive integer.' >&2; exit 2 ;; esac
 [ "$3" -gt 0 ] || exit 2
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
