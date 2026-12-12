@@ -22,6 +22,8 @@ on:
         options: [direct, fortis-init, fortis-provision, state-volume, no-apk, no-apk-busybox]
 permissions:
   contents: read
+env:
+  FORTIS_SOURCE_ARCHIVE_MIRROR: https://packages.fortisnet.io/node-os/sources/
 concurrency:
   group: build-${{ github.ref }}
   # A newer push replaces an older run, except while publishing a release.

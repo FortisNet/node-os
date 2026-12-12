@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc libc6-dev libssl-dev libzstd-dev meson pkg-config zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 ADD --checksum=sha256:6098fed5888a392bf5337a728a78ce1707a28cf9ec2650f078e29f21e9bc926f \
-    https://gitlab.alpinelinux.org/alpine/apk-tools/-/archive/v3.0.11/apk-tools-v3.0.11.tar.gz /tmp/apk-tools.tar.gz
+    https://packages.fortisnet.io/node-os/sources/6098fed5888a392bf5337a728a78ce1707a28cf9ec2650f078e29f21e9bc926f /tmp/apk-tools.tar.gz
 RUN mkdir /tmp/apk-tools && tar -xf /tmp/apk-tools.tar.gz -C /tmp/apk-tools --strip-components=1 \
     && cd /tmp/apk-tools \
     && meson setup build --bindir=bin -Ddefault_library=static -Ddocs=disabled -Dhelp=disabled \

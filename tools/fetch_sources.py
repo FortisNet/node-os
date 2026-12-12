@@ -8,11 +8,14 @@ to their respective tools.
 
 import argparse
 import hashlib
+from http.client import HTTPException
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import sys
 from tempfile import NamedTemporaryFile
 from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
@@ -128,7 +131,7 @@ def verify_archive(entry, path):
                          f"expected {entry['sha256']}, got {actual}")
 
 
-def fetch_source(entry, cache):
+def fetch_source(entry, cache, mirror=None):
     if entry.get("status") == "planned":
         raise ValueError(f"{entry['name']}: source is planned and cannot be fetched")
     destination = cache / archive_name(entry["url"])
@@ -141,10 +144,27 @@ def fetch_source(entry, cache):
 
     cache.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=cache, prefix=f".{destination.name}.", suffix=".download") as output:
-        download(entry["url"], output)
-        output.flush()
         temporary = Path(output.name)
-        verify_archive(entry, temporary)
+        upstream = True
+        if mirror:
+            origin = https_url(mirror)
+            if origin.query or not origin.path.endswith("/"):
+                raise ValueError("source archive mirror must be an HTTPS directory URL")
+            try:
+                download(mirror + entry["sha256"], output)
+                output.flush()
+                verify_archive(entry, temporary)
+            except (HTTPException, OSError, ValueError) as error:
+                print(f"fetch_sources: {entry['name']}: mirror failed ({error}); trying upstream",
+                      file=sys.stderr)
+                output.seek(0)
+                output.truncate()
+            else:
+                upstream = False
+        if upstream:
+            download(entry["url"], output)
+            output.flush()
+            verify_archive(entry, temporary)
         temporary.chmod(0o644)
         # Publish the checked file only if the destination is still absent.
         # If another fetch won the race, its file must also match our pin.
@@ -164,8 +184,8 @@ def main():
         entries = load_sources(manifest)
         if args.name not in entries:
             raise ValueError(f"unknown source: {args.name}")
-        print(fetch_source(entries[args.name], ROOT / ".deps"))
-    except (OSError, ValueError) as error:
+        print(fetch_source(entries[args.name], ROOT / ".deps", os.environ.get("FORTIS_SOURCE_ARCHIVE_MIRROR")))
+    except (HTTPException, OSError, ValueError) as error:
         parser.exit(1, f"fetch_sources: {error}\n")
 
 
