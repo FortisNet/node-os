@@ -41,12 +41,14 @@ class GateImageTest(unittest.TestCase):
     """The image is pulled when it is published, and built here when it is not."""
     recipe = Path(verify.__file__).resolve().parent / 'tools/Dockerfile.verify'
 
-    def run_outside(self, results):
+    source_calls = ['fetch-mbedtls.sh', 'fetch-openssl.sh', 'build-musl-toolchain.sh --fetch-release-sources']
+
+    def run_outside(self, results, arguments=()):
         """Run the launcher with docker replaced; `results` maps a docker verb to its return code or exception."""
         calls = []
 
         def fake(command, **options):
-            calls.append(command[1] if command[0] == 'docker' else Path(command[0]).name)
+            calls.append(command[1] if command[0] == 'docker' else ' '.join([Path(command[0]).name, *command[1:]]))
             result = results.get(calls[-1], 0)
             if isinstance(result, Exception):
                 raise result
@@ -54,7 +56,7 @@ class GateImageTest(unittest.TestCase):
         with mock.patch.object(verify.subprocess, 'run', fake), mock.patch.object(verify.time, 'sleep', lambda _: None), \
                 mock.patch.dict(verify.os.environ, {}, clear=False):
             verify.os.environ.pop('FORTIS_VERIFY_BUILD_IMAGE', None)
-            return verify.outside([]), calls
+            return verify.outside(arguments), calls
 
     def test_names_follow_the_recipe_and_the_processor(self):
         tag, published = verify.gate_image_names(self.recipe)
@@ -63,20 +65,24 @@ class GateImageTest(unittest.TestCase):
         self.assertRegex(published, f'^ghcr.io/fortisnet/node-os-verify:{version}-(x86_64|aarch64)$')
 
     def test_an_image_on_this_machine_is_used_as_it_is(self):
-        self.assertEqual(self.run_outside({}), (0, ['image', 'fetch-mbedtls.sh', 'fetch-openssl.sh', 'run']))
+        self.assertEqual(self.run_outside({}), (0, ['image', *self.source_calls, 'run']))
+
+    def test_a_single_stage_fetches_only_its_test_inputs(self):
+        self.assertEqual(self.run_outside({}, ['--stage', 'python']),
+                         (0, ['image', 'fetch-mbedtls.sh', 'fetch-openssl.sh', 'run']))
 
     def test_the_published_image_is_pulled_instead_of_built(self):
         self.assertEqual(self.run_outside({'image': 1}),
-                         (0, ['image', 'pull', 'tag', 'fetch-mbedtls.sh', 'fetch-openssl.sh', 'run']))
+                         (0, ['image', 'pull', 'tag', *self.source_calls, 'run']))
 
     def test_without_a_published_image_it_is_built_here(self):
         self.assertEqual(self.run_outside({'image': 1, 'pull': 1}),
-                         (0, ['image', 'pull', 'build', 'fetch-mbedtls.sh', 'fetch-openssl.sh', 'run']))
+                         (0, ['image', 'pull', 'build', *self.source_calls, 'run']))
 
     def test_a_stalled_pull_is_given_up_and_the_image_built_here(self):
         stalled = subprocess.TimeoutExpired(['docker', 'pull'], verify.GATE_IMAGE_PULL_SECONDS)
         self.assertEqual(self.run_outside({'image': 1, 'pull': stalled}),
-                         (0, ['image', 'pull', 'build', 'fetch-mbedtls.sh', 'fetch-openssl.sh', 'run']))
+                         (0, ['image', 'pull', 'build', *self.source_calls, 'run']))
 
     def test_a_stalled_build_is_tried_again_and_then_reported(self):
         stalled = subprocess.TimeoutExpired(['docker', 'build'], verify.GATE_IMAGE_BUILD_SECONDS)
