@@ -179,7 +179,6 @@ above. Leaving out a needed one gives a host that does not boot.
 | `chronyd` | Correct time, needed before any certificate or signature is checked |
 | `sshd` | Operator access |
 | Console login prompt | The cloud's recovery console. No account has a password, so it cannot be used to log in over the network |
-| `fortis-bootcheck` | Boot check image only: writes the report |
 | `nftables` | Node host image only: the firewall, loaded before the network is up |
 | `fortis-native` | Node host image only: configures a new host once, then runs the orchestrator |
 

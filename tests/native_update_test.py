@@ -361,10 +361,9 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertTrue(all(value == [] for value in config['process']['capabilities'].values()))
         self.assertEqual(config['linux']['resources'], {'memory': {'limit': 536870912}, 'pids': {'limit': 512}})
         self.assertNotIn('network', [entry['type'] for entry in config['linux']['namespaces']])
-        # The Droplet boot check runs a throwaway container with these same
-        # isolation settings; it must not drift from what the node gets.
-        check = json.loads((ROOT / 'image/bootcheck/crun-check.json').read_text())
-        # The filter names the host's own architecture; the boot check image is x86_64.
+        # Compare the generated config against the known crun isolation policy.
+        check = json.loads((ROOT / 'tests/vectors/crun-config.json').read_text())
+        # The fixture records x86-64 and the generated filter uses the host architecture.
         self.assertEqual(config['linux']['seccomp']['architectures'], ['SCMP_ARCH_' + ARCHITECTURE.upper()])
         self.assertEqual(check['linux']['seccomp']['architectures'], ['SCMP_ARCH_X86_64'])
         config['linux']['seccomp']['architectures'] = check['linux']['seccomp']['architectures']
