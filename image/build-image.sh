@@ -111,6 +111,10 @@ case "${FORTIS_VM_NO_APK:-0}" in
   1) vm_no_apk=yes; vm_state_volume=yes; vm_provision=yes; vm_init=yes; direct_vm=yes ;;
   *) echo 'FORTIS_VM_NO_APK must be 0 or 1.' >&2; exit 2 ;;
 esac
+if [ "$direct_vm" = no ] && [ "${FORTIS_DIRECT_ROOTFS:-0}" != 1 ]; then
+  echo 'Choose a direct VM profile or set FORTIS_DIRECT_ROOTFS=1 for containers.' >&2
+  exit 2
+fi
 case "${FORTIS_VM_BUSYBOX:-0}" in
   0) vm_busybox=no ;;
   1)
