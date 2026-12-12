@@ -21,10 +21,13 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
+enum class StartAfter { Immediate, Mounts, Setup, Sandbox };
+
 struct Service {
   const char *name;
   const char *log;
   std::array<const char *, 8> args;
+  StartAfter after = StartAfter::Immediate;
   pid_t pid = 0;
   Clock::time_point restart{};
 };
@@ -155,15 +158,19 @@ int main() {
   for (const int signal : {SIGINT, SIGTERM, SIGUSR1, SIGUSR2}) sigaction(signal, &action, nullptr);
   if (sigprocmask(SIG_BLOCK, &signals, nullptr) < 0) std::perror("fortis-init: signal mask");
 
-  std::array<Service, 7> services{{
+  std::array<Service, 9> services{{
       {"boot", nullptr, {"/usr/libexec/fortis/vm-start.sh"}},
       {"serial login", nullptr, {"/sbin/getty", "-L", "115200", "ttyS0", "vt100"}},
       {"VGA login", nullptr, {"/sbin/getty", "38400", "tty1", "linux"}},
-      {"syslog", nullptr, {"/sbin/syslogd", "-n"}},
-      {"clock", "/var/log/fortis-clock.log", {"/usr/sbin/chronyd", "-n"}},
-      {"SSH", "/var/log/fortis-sshd.log", {"/usr/sbin/sshd", "-D", "-e"}},
+      {"syslog", nullptr, {"/sbin/syslogd", "-n"}, StartAfter::Mounts},
+      {"clock", "/var/log/fortis-clock.log", {"/usr/sbin/chronyd", "-n"}, StartAfter::Setup},
+      {"SSH", "/var/log/fortis-sshd.log", {"/usr/sbin/sshd", "-D", "-e"}, StartAfter::Setup},
+      {"sandbox supervisor", "/var/log/fortis-sandbox.log",
+       {"/usr/libexec/fortis/vm-sandbox.sh", "supervisor"}, StartAfter::Sandbox},
+      {"sandbox broker", "/var/log/fortis-sandbox-broker.log",
+       {"/usr/libexec/fortis/vm-sandbox.sh", "broker"}, StartAfter::Sandbox},
       {"Node OS", "/var/log/fortis-orchestrator.log",
-       {"/usr/libexec/fortis/run-native-service.sh", "/etc/fortis/orchestrator.conf"}},
+       {"/usr/libexec/fortis/run-native-service.sh", "/etc/fortis/orchestrator.conf"}, StartAfter::Setup},
   }};
   std::vector<int> power_buttons;
   bool input_ready = false;
@@ -178,9 +185,10 @@ int main() {
         input_ready = true;
       }
       for (std::size_t i = 0; i < services.size(); ++i) {
-        if ((i == 0 && booted) || (i == 3 && access("/run/fortis-mounted", F_OK) != 0) ||
-            (i >= 4 && !booted)) continue;
         auto &service = services[i];
+        if ((i == 0 && booted) || (service.after == StartAfter::Mounts && !input_ready) ||
+            ((service.after == StartAfter::Setup || service.after == StartAfter::Sandbox) && !booted) ||
+            (service.after == StartAfter::Sandbox && access("/run/fortis-sandbox/prepared", F_OK) != 0)) continue;
         if (service.pid == 0 && Clock::now() >= service.restart) {
           service.pid = Start(service, signals);
           if (service.pid < 0) {

@@ -1,3 +1,4 @@
-# Build the native install utility and freestanding x86 boot payloads.
-FROM alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35
-RUN apk add --no-cache build-base clang lld llvm nasm tar
+ARG TOOLCHAIN_IMAGE
+FROM ${TOOLCHAIN_IMAGE}
+RUN apt-get update && apt-get install -y --no-install-recommends clang lld llvm nasm \
+    && rm -rf /var/lib/apt/lists/*

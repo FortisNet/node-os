@@ -506,7 +506,7 @@ Settings Configure(const fs::path& path, bool stopping) {
   c.sandbox_control = c.Value("FORTIS_NATIVE_SANDBOX_CONTROL");
   if (!c.sandbox_control.empty()) {
     SafePath(c.sandbox_control);
-    Require(!c.require_mount || c.sandbox_control == "/run/fortis-sandbox",
+    Require(!c.require_mount || c.sandbox_control == kSandboxControl,
             "production sandbox control must use its dedicated runtime directory");
     if (!stopping) {
       Require(fs::is_directory(c.sandbox_control) && fs::canonical(c.sandbox_control) == c.sandbox_control,
@@ -680,7 +680,12 @@ NodeContainer NodeRuntime(const Settings& c) {
   node.mounts.push_back(Bound("/app", c.root / "app", false, true));
   node.mounts.push_back(Bound("/data", c.data, true));
   node.mounts.push_back(Bound("/deployment", c.root / "deployment/public", false));
-  if (!c.sandbox_control.empty()) node.mounts.push_back(Bound("/run/fortis-sandbox", c.sandbox_control, false));
+  if (!c.sandbox_control.empty()) {
+    auto control = Bound(kSandboxControl, c.sandbox_control, false);
+    node.sandbox_endpoints = c.sandbox_control == kSandboxControl;
+    if (node.sandbox_endpoints) control.options.push_back("rslave");
+    node.mounts.push_back(std::move(control));
+  }
   if (!c.sandbox_spool.empty()) node.mounts.push_back(Bound("/var/lib/fortis-sandbox-spool", c.sandbox_spool, true));
   if (wireguard_socket) {
     wireguard::PrepareSocketDirectory();

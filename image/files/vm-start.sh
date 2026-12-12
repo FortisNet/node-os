@@ -31,6 +31,9 @@ mountpoint -q /boot || mount /boot
 if [ -x /usr/libexec/fortis/mount-state-volume.sh ]; then
   /usr/libexec/fortis/mount-state-volume.sh
 fi
+if [ -f /etc/fortis/sandbox.enabled ] && ! /usr/libexec/fortis/vm-sandbox.sh prepare; then
+  echo 'Fortis sandbox could not prepare its socket and spool directories.' >&2
+fi
 
 config=/etc/fortis/orchestrator.conf
 if [ -x /usr/libexec/fortis/vm-provision.sh ]; then

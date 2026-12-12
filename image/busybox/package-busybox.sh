@@ -41,35 +41,62 @@ done
   [ "$(awk '{print $2}' SHA256SUMS)" = "$expected" ] || fail "Unexpected BusyBox checksum manifest."
   sha256sum -c SHA256SUMS >&2
 )
+recipe=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 commit=$(sed -n 's/^aports_commit=//p' "$artifacts/busybox.provenance")
 digest=$(sed -n 's/^aports_sha256=//p' "$artifacts/busybox.provenance")
-printf '%s\n' "$commit" | grep -Eq '^[0-9a-f]{40}$' || fail "Missing aports commit in BusyBox provenance."
-[ "$digest" = "$(sha256sum "$aports" | cut -d ' ' -f 1)" ] ||
-  fail "The aports archive differs from the BusyBox build input."
+legacy=no
+if [ -n "$commit" ] || [ -n "$digest" ]; then
+  legacy=yes
+  printf '%s\n' "$commit" | grep -Eq '^[0-9a-f]{40}$' || fail "Invalid aports commit in BusyBox provenance."
+  [ "$digest" = "$(sha256sum "$aports" | cut -d ' ' -f 1)" ] ||
+    fail "The aports archive differs from the BusyBox build input."
+else
+  recipe_sha256=$(cd "$recipe" && sha256sum busyboxconfig bbsuid.c ssl_client.c patches/* | sha256sum | cut -d ' ' -f 1)
+  grep -Fxq "recipe_sha256=$recipe_sha256" "$artifacts/busybox.provenance" ||
+    fail "The checked-in BusyBox recipe differs from the build input."
+  upstream=$(python3 - "$recipe/../sources.json" "$artifacts/busybox.provenance" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+sources = {entry["name"]: entry for entry in json.loads(Path(sys.argv[1]).read_text())["sources"]}
+provenance = dict(line.split("=", 1) for line in Path(sys.argv[2]).read_text().splitlines())
+for source, key in (("busybox", "source_sha256"), ("skalibs", "skalibs_sha256"), ("utmps", "utmps_sha256")):
+    if provenance.get(key) != sources[source]["sha256"]:
+        sys.exit(f"BusyBox build used an unexpected {source} digest.")
+print(sources["busybox"]["version"])
+PYTHON
+  )
+fi
 
 work=$(mktemp -d "$(dirname -- "$output")/.fortis-busybox-apk.XXXXXXXX")
 cleanup() { find "$work" -depth -delete; }
 trap cleanup EXIT
 trap 'exit 1' INT HUP TERM
 mkdir "$work/packages" "$work/aports"
-src=$work/aports/aports-$commit/main/busybox
-tar -xf "$aports" -C "$work/aports" "aports-$commit/main/busybox"
-upstream=$(sed -n 's/^pkgver=//p' "$src/APKBUILD")
+if [ "$legacy" = yes ]; then
+  src=$work/aports/aports-$commit/main/busybox
+  tar -xf "$aports" -C "$work/aports" "aports-$commit/main/busybox"
+  upstream=$(sed -n 's/^pkgver=//p' "$src/APKBUILD")
+  revision=0
+else
+  src=$recipe/files
+  revision=100
+fi
 printf '%s\n' "$upstream" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
   fail "Invalid BusyBox version in the pinned package recipe."
-version=${upstream}_p1-r0
 profile=$(sed -n 's/^profile=//p' "$artifacts/busybox.provenance")
 case "$profile" in
   '') ;;
   vm)
-    manifest=$(dirname -- "$0")/vm-applets
-    manifest_sha256=$(sha256sum "$manifest" | cut -d ' ' -f 1)
+    manifest_sha256=$(sha256sum "$recipe/vm-applets" | cut -d ' ' -f 1)
     grep -Fxq "applet_manifest_sha256=$manifest_sha256" "$artifacts/busybox.provenance" ||
       fail "The BusyBox VM applet manifest differs from the build input."
-    version=${upstream}_p1-r1
+    revision=$((revision + 1))
     ;;
   *) fail 'Unsupported BusyBox profile in build provenance.' ;;
 esac
+version=${upstream}_p1-r$revision
 libc=so:libc.musl-$arch.so.1
 
 package() {

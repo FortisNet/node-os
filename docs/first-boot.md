@@ -1,8 +1,9 @@
 # From a new machine to a running node
 
-A machine created from the node host image
-([image/build-image.sh](../image/build-image.sh)) installs itself. Nobody logs
-in. The chart shows what happens, in order, and which file starts each step.
+A machine created from the node host image prepares itself at first boot.
+For the default `fortis-provision` VM, see [Fortis VM boot and provisioning](../OPERATING_SYSTEM.md#vm-boot-and-provisioning).
+The diagram and service table below show the OpenRC fallback VM and
+the Node controller stages it shares with the Fortis-owned boot path.
 
 For the TLS version, hybrid key exchange, and checks to run after upgrading
 the image and its bundled Node release, see the

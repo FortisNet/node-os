@@ -6,7 +6,7 @@ export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1796039728
 mkdir /tmp/wireguard-tools
 cd /tmp/wireguard-tools
 tar -xf /inputs/source.tar --strip-components=1
-make -C src -j"$BUILD_JOBS"
+make -C src -j"$BUILD_JOBS" CC=gcc
 install -m 755 -s src/wg /output/wg
 /output/wg --version
 {

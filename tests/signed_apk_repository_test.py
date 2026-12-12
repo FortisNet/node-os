@@ -7,7 +7,6 @@ import tempfile
 
 
 REPO = Path(__file__).resolve().parents[1]
-APK_IMAGE = "alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35"
 
 FIXTURE = r"""
 mkdir /trusted /vendor /vendor-root /targets /payload /payload/usr /payload/usr/share /payload/usr/share/fortis
@@ -118,6 +117,8 @@ test -z "$(ls -A /bad-output)"
 
 
 def main():
+    with (REPO / "image/kernel/Dockerfile.disk").open("rb") as dockerfile:
+        apk_image = subprocess.check_output(["docker", "build", "-q", "-"], stdin=dockerfile, text=True).strip()
     with tempfile.TemporaryDirectory(prefix="fortis-apk-test-") as keys:
         for name in ("fixture", "wrong"):
             private_key = Path(keys) / f"{name}.pem"
@@ -136,7 +137,7 @@ def main():
              "-v", f"{keys}:/keys:ro",
              "-v", f"{REPO / 'image/install-signed-root.sh'}:/installer:ro",
              "-v", f"{REPO / 'image/kernel/package-kernel.sh'}:/kernel-packager:ro",
-             APK_IMAGE, "sh", "-euc", FIXTURE],
+             apk_image, "sh", "-euc", FIXTURE],
             check=True,
         )
 
