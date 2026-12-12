@@ -15,9 +15,9 @@ struct NodeContainer {
   std::vector<std::string> args, env;
   std::vector<NodeMount> mounts;
   uint64_t memory_bytes = 512ULL * 1024 * 1024, tasks = 512;
-  unsigned user = 10001;     // UID and GID inside and outside the container
-  bool host_network = true;  // false: an empty network namespace of its own
-  bool seccomp = true;       // false only for emulated fixtures (foreign syscall ABI)
+  unsigned user = 10001;           // UID and GID inside and outside the container
+  bool host_network = true;        // false: an empty network namespace of its own
+  bool seccomp = true;             // false only for emulated fixtures (foreign syscall ABI)
   bool sandbox_endpoints = false;  // Receive broker endpoint mounts created after launch.
 };
 inline constexpr char kSandboxControl[] = "/run/fortis-sandbox";
