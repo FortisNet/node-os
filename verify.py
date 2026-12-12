@@ -247,9 +247,11 @@ def outside(arguments):
     if subprocess.run(['docker', 'image', 'inspect', tag], capture_output=True).returncode:
         if os.environ.get('FORTIS_VERIFY_BUILD_IMAGE') == '1' or not pull_gate_image(tag, published):
             build_gate_image(recipe, tag)
-    # Fetch both TLS archives so the gate's container needs no network.
+    # Stage everything the static release needs before recording the input hashes.
     subprocess.run([str(HERE / 'tools/fetch-mbedtls.sh')], check=True)
     subprocess.run([str(HERE / 'tools/fetch-openssl.sh')], check=True)
+    if not arguments:
+        subprocess.run([str(HERE / 'tools/build-musl-toolchain.sh'), '--fetch-release-sources'], check=True)
     command = ['docker', 'run', '--rm', '--init', '--network', 'none', '-v', f'{HERE}:/work', '-w', '/work',
                '-e', 'FORTIS_VERIFY_CONTAINER=1', '-e', 'PYTHONDONTWRITEBYTECODE=1']
     if sys.platform.startswith('linux'):
