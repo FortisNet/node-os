@@ -69,6 +69,7 @@ docker run --rm --platform "$platform" --network none -v "$volume:/work" \
     mkdir -p /output/licenses
     cp /input/LICENSE /input/NOTICE /output/licenses/
     cp /input/third_party/native-runtime/* /output/licenses/
+    cp /opt/fortis-toolchain/fortify-headers.LICENSE /output/licenses/fortify-headers.LICENSE
     cp build-release/mbedtls-3.6.7/LICENSE /output/licenses/mbedtls.LICENSE
     cp build-release/openssl-3.5.10/LICENSE.txt /output/licenses/openssl.LICENSE
     cp /input/third_party/crypto/mldsa/LICENSE /output/licenses/mldsa.LICENSE

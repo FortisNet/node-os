@@ -91,12 +91,12 @@ class SourcesTest(unittest.TestCase):
             "gmp", "jansson", "json-c", "libcap", "libeconf", "libseccomp",
             "doas", "ncurses", "readline", "readline-patch-001", "readline-patch-002", "readline-patch-003",
             "chrony", "dhcpcd", "dosfstools", "libnvme", "nvme-cli",
-            "gcc-release", "argp-standalone", "skalibs", "utmps",
+            "gcc-release", "argp-standalone", "skalibs", "utmps", "fortify-headers",
         })
         recipe_dir = ROOT / "image"
         built = {recipe.parent.name for recipe in recipe_dir.glob("*/compile.sh")}
         inputs = {"linux", "alpine-aports", "libmnl", "libnftnl", "musl-cross-make", "gcc", "binutils"}
-        inputs.update({"gcc-release", "argp-standalone", "skalibs", "utmps", "libnvme", "readline", "readline-patch-001", "readline-patch-002", "readline-patch-003"})
+        inputs.update({"gcc-release", "argp-standalone", "skalibs", "utmps", "fortify-headers", "libnvme", "readline", "readline-patch-001", "readline-patch-002", "readline-patch-003"})
         self.assertEqual(set(entries), built | inputs)
         self.assertEqual(built & inputs, set())
         for component, entry in entries.items():

@@ -400,6 +400,16 @@
       "releasesUrl": "https://skarnet.org/software/utmps/",
       "securityUrl": "https://skarnet.org/software/utmps/",
       "owner": "unassigned"
+    },
+    {
+      "name": "fortify-headers",
+      "version": "3.0.1",
+      "url": "https://github.com/jvoisin/fortify-headers/archive/refs/tags/3.0.1.tar.gz",
+      "sha256": "576ac1dc2db9a503d8458c1e9f4a6ce8b0437cfc3c507859d7601a3b8d8ac0e6",
+      "license": "0BSD",
+      "releasesUrl": "https://github.com/jvoisin/fortify-headers/releases",
+      "securityUrl": "https://github.com/jvoisin/fortify-headers/security",
+      "owner": "unassigned"
     }
   ],
   "references": {

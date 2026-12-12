@@ -20,6 +20,8 @@ for source in binutils "$gcc_source" linux musl; do
   archive=$(python3 "$here/fetch_sources.py" "$source")
   ln "$archive" "$stage/${archive##*/}" 2>/dev/null || cp "$archive" "$stage/${archive##*/}"
 done
+archive=$(python3 "$here/fetch_sources.py" fortify-headers)
+ln "$archive" "$stage/fortify-headers.tar.gz" 2>/dev/null || cp "$archive" "$stage/fortify-headers.tar.gz"
 docker build --platform "linux/$1" --build-arg "GCC_VERSION=$gcc_version" --build-arg "BUILD_JOBS=${FORTIS_SOURCE_JOBS:-4}" \
   --iidfile "$stage/image.id" -f "$here/Dockerfile.musl" "$stage" >&2
 cat "$stage/image.id"

@@ -54,10 +54,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     autoconf automake bison bzip2 cmake flex gperf libgmp10 libmpc3 libmpfr6 libstdc++6 libtool make meson openssl patch perl pkg-config python3 xz-utils zstd \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/fortis-toolchain /opt/fortis-toolchain
+COPY fortify-headers.tar.gz /tmp/fortify-headers.tar.gz
 ENV PATH=/opt/fortis-toolchain/native-bin:$PATH
+ENV C_INCLUDE_PATH=/opt/fortis-toolchain/include/fortify
+ENV CPLUS_INCLUDE_PATH=/opt/fortis-toolchain/include/fortify
 WORKDIR /work
 RUN --network=none <<'SH'
 set -eu
+mkdir /tmp/fortify-headers
+tar -xf /tmp/fortify-headers.tar.gz -C /tmp/fortify-headers --strip-components=1
+make -C /tmp/fortify-headers PREFIX=/opt/fortis-toolchain install
+install -m 644 /tmp/fortify-headers/LICENSE /opt/fortis-toolchain/fortify-headers.LICENSE
+sha256sum /tmp/fortify-headers.tar.gz > /opt/fortis-toolchain/fortify-headers.sha256
 target=$(gcc -dumpmachine)
 ln -s "/opt/fortis-toolchain/$target/lib/libc.so" "/lib/ld-musl-${target%%-*}.so.1"
 ln -s gcc /opt/fortis-toolchain/native-bin/cc
@@ -77,5 +85,24 @@ CHECK
 g++ -std=c++23 -static-pie /tmp/check.cpp -o /tmp/check
 if readelf -l /tmp/check | grep -q INTERP; then exit 1; fi
 /tmp/check
-rm /tmp/check /tmp/check.c /tmp/check.cpp
+cat > /tmp/fortify-check.c <<'CHECK'
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+  char text[4];
+  if (argc != 2) return 1;
+  memcpy(text, argv[1], strlen(argv[1]) + 1);
+  return puts(text) < 0;
+}
+CHECK
+ulimit -c 0
+gcc -O2 -D_FORTIFY_SOURCE=3 -static-pie /tmp/fortify-check.c -o /tmp/check
+/tmp/check ok
+if /tmp/check overflow >/dev/null 2>&1; then
+  echo 'The musl compiler did not enforce the fortified copy.' >&2
+  exit 1
+fi
+rm -rf /tmp/fortify-headers
+rm /tmp/fortify-headers.tar.gz /tmp/fortify-check.c /tmp/check /tmp/check.c /tmp/check.cpp
 SH
