@@ -2862,9 +2862,12 @@ FORTIS_NATIVE_RELEASE_STORE=
     def test_sandbox_control_is_readonly_and_unprivileged(self):
         directory = self.sandbox_control()
         self.run_action('update', self.release)
-        mounts = {mount['destination']: mount for mount in self.launched()['config']['mounts']}
+        config = self.launched()['config']
+        mounts = {mount['destination']: mount for mount in config['mounts']}
         self.assertEqual(mounts['/run/fortis-sandbox']['source'], str(directory))
         self.assertIn('ro', mounts['/run/fortis-sandbox']['options'])
+        self.assertNotIn('rslave', mounts['/run/fortis-sandbox']['options'])
+        self.assertNotIn('rootfsPropagation', config['linux'])
         self.run_action('start')
 
     def test_sandbox_control_refuses_writable_and_symlink_directories(self):

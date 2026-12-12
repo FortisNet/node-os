@@ -195,7 +195,7 @@ A host needs Linux with cgroup v2, the gVisor package built by [`sandbox/package
    FORTIS_NATIVE_SANDBOX_SPOOL=/var/lib/fortis-sandbox-spool
    ```
 
-   The orchestrator mounts the first read-only and the second read-write into the node's container. The spool is the only host directory, besides its data, that the node can write.
+   The orchestrator mounts the control directory read-only in the node worker and propagates new app endpoint mounts from the broker to the worker. Each endpoint belongs to its sandbox job. The node worker can connect to its socket and has no write permission on the endpoint directory. The spool is the only host directory, besides its data, that the node can write.
 
 ### The policy
 

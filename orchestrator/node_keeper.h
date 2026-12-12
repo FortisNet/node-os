@@ -18,7 +18,9 @@ struct NodeContainer {
   unsigned user = 10001;     // UID and GID inside and outside the container
   bool host_network = true;  // false: an empty network namespace of its own
   bool seccomp = true;       // false only for emulated fixtures (foreign syscall ABI)
+  bool sandbox_endpoints = false;  // Receive broker endpoint mounts created after launch.
 };
+inline constexpr char kSandboxControl[] = "/run/fortis-sandbox";
 // Keep the memory sampler and crun on the same parent cgroup.
 inline constexpr std::string_view kNodeCgroupParent = "/fortis";
 struct CacheHttpsPlan {
