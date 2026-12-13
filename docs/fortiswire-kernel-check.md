@@ -1,8 +1,43 @@
-# Node OS VPN driver removal check
+# How FortisWire uses the Node OS kernel
 
 The x86_64 guest kernel now provides TUN and standard networking for userspace tunnels. Node OS starts no VPN service. The aarch64 and x86_64 containers use the host's kernel. Building a container cannot remove a driver from its host.
 
-## Scope
+## What changed in the x86-64 image
+
+Commit `6212ed4` changed the [release config](../image/kernel/config.x86_64). The [original Alpine baseline](../image/kernel/config.x86_64.baseline) remains the reference for the supported hardware. The comparison below uses the previous **Node OS** configuration as the starting point.
+
+| Layer | Change | Consequence |
+|---|---|---|
+| Kernel driver | `CONFIG_WIREGUARD=y` became unset. Its debug option disappeared. | The VM image no longer provides the WireGuard driver. |
+| Kernel crypto | Kconfig dropped `CONFIG_CRYPTO_LIB_CHACHA20POLY1305`, `CONFIG_CRYPTO_LIB_CURVE25519`, `CONFIG_CRYPTO_LIB_CURVE25519_ARCH` and `CONFIG_CRYPTO_LIB_CURVE25519_GENERIC`. | Those kernel selections were dependencies of the retired driver. OpenSSL supplies FortisWire cryptography independently in userspace. |
+| Virtual interface | Kept `CONFIG_TUN=y`, `CONFIG_INET=y`, `CONFIG_IPV6=y` and `CONFIG_NET_NS=y`. | The gateway can create a temporary IP interface. The current tunnel transports IPv4. Node OS retains host IPv6 support. |
+| UDP | Kept normal UDP sockets and `CONFIG_NET_UDP_TUNNEL=y`. | FortisWire uses a normal UDP socket. The supervised benchmark can also use UDP segmentation and receive aggregation. The exit client sends individual records. |
+| Forwarding | Kept `CONFIG_NETFILTER`, `CONFIG_NF_TABLES`, `CONFIG_NF_CONNTRACK`, `CONFIG_NF_NAT`, `CONFIG_NFT_NAT` and `CONFIG_NFT_MASQ` built in. | The test gateway can permit selected traffic and translate client addresses. Building support does not switch on forwarding or grant access. |
+| Cloud hardware | The removal diff changed no network or storage driver. | VirtIO, ENA, gVNIC, Hyper-V networking and NVMe remain available. See [hardware rationale](../image/kernel/hardware.why) and the [provider matrix](../CLOUD_PROVIDERS_REQUIREMENTS.md). |
+
+### Follow a packet
+
+1. The client routes an inner IP packet to TUN. The userspace worker checks the packet, encrypts it and sends a UDP datagram to the gateway.
+2. The gateway worker authenticates the record, checks the leased source and destination policy, and writes the inner packet to `fwpoint0`.
+3. Linux applies the forwarding firewall. In the [temporary cloud test](../tools/fortiswire/README.md), eligible packets leave through `eth0` with the gateway's public source address. The test allows public TCP 443 and DNS to 1.1.1.1 over UDP 53.
+4. Linux connection tracking reverses address translation on replies. The gateway worker reads the returned IP packet from TUN, checks it and encrypts it for the client.
+
+The [staging helper](../tools/fortiswire/staging-gateway.sh) changes per-interface forwarding and adds temporary firewall rules. It removes those rules and restores forwarding on exit. The stock image starts no gateway. A successful tunnel on an existing droplet proves connectivity on that host. Only a boot of the candidate image checks its specific kernel and package set.
+
+### Check a proposed kernel change
+
+Run from the Node OS repository root.
+
+```sh
+git diff 6212ed4^ 6212ed4 -- image/kernel/config.x86_64
+python3 -B tools/kernel_config.py
+python3 -B tests/kernel_config_test.py
+python3 -B tests/kernel_baseline_test.py
+```
+
+The [required options](../image/kernel/required.why) and [forbidden options](../image/kernel/forbidden.why) document the configuration policy. The tests compare the release configuration against that policy and the vendor baseline. Boot and provider tests are separate.
+
+## Userspace changes and upgrade scope
 
 The OS no longer builds the WireGuard host helper, lease manager, peer statistics or administration commands. It no longer publishes the old dashboard, provides its socket, or adds its firewall hooks. Input and forwarding retain default-drop policies. The old service ID remains reserved and the launcher strips the legacy helper socket variable to prevent persisted settings from enabling a route in an older application.
 
@@ -39,7 +74,7 @@ The virtual machines exercised the kernel and disposable packet path. They did n
 | x86_64 bzImage | 26,612,736 | 26,547,200 | 65,536 |
 | Stripped aarch64 development controller | 8,022,608 | 7,825,360 | 197,248 |
 
-The kernel comparison uses the earlier cached r0 build with the same source pin and a different builder image ID. Both controllers used GCC 13, identical development flags and dependencies, comparing the previous checkout at `5f8da84` with this change. These component sizes span different architectures. They do not measure a compressed image delta.
+The kernel file was 64 KiB smaller (about 0.25%). This measures storage size. Measure runtime memory separately. The kernel comparison uses the earlier cached r0 build with the same source pin and a different builder image ID. Both controllers used GCC 13, identical development flags and dependencies, comparing the previous checkout at `5f8da84` with this change. These component sizes span different architectures. They do not measure a compressed image delta.
 
 ## Release preparation
 

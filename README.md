@@ -240,6 +240,7 @@ Running hosts receive node releases through the signed update channel.
 | [docs/fortis-did.md](docs/fortis-did.md) | The node's post-quantum identity and the key service that keeps its keys from the node |
 | [OPERATING_SYSTEM.md](OPERATING_SYSTEM.md) | Host architecture and the components Node OS runs and supervises |
 | [image/README.md](image/README.md) | Exactly what is in the images, and why |
+| [FortisWire and the kernel](docs/fortiswire-kernel-check.md) | Driver removal, retained cloud networking, packet path and boot evidence |
 | [docs/kernel.md](docs/kernel.md) | Build and boot the source-pinned Linux kernel used by the VM disk |
 | [docs/sources.md](docs/sources.md) | Upstream source pins, archive verification, and the signed package snapshot |
 | [docs/development.md](docs/development.md) | Layout of the code, the gate, release builds and the rules the design keeps |
