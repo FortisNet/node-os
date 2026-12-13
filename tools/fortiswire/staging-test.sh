@@ -118,13 +118,14 @@ if test -n "$android"; then
   device shell am start -W -n "$package/.MainActivity"
   if test "$scope" = device; then
     . "$tools/android-check.sh"
-    echo "Connect in FortisLab. Type check for an independent exit test or outage for recovery. Enter stops."
+    echo "Connect in FortisLab. Type check for an independent exit test, steady for five samples, or outage for recovery. Enter stops."
     while read -r action; do
       case "$action" in
         check) probe EXIT_MATCH ;;
+        steady) verify_stability ;;
         outage) verify_recovery ;;
         "") break ;;
-        *) echo "Type check, outage, or press Enter." ;;
+        *) echo "Type check, steady, outage, or press Enter." ;;
       esac
     done
   else
