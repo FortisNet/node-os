@@ -19,12 +19,27 @@ remote() {
 }
 source_ip=$(remote 'test "$(uname -m)" = x86_64 && grep -qx ID=fortis-node-os /etc/os-release && doas -n true && echo "${SSH_CONNECTION%% *}"')
 python3 -c 'import sys,ipaddress; sys.exit(not ipaddress.IPv4Address(sys.argv[1]).is_global)' "$source_ip"
-for pkg in "$client_pkg" "$server_pkg"; do (cd "$pkg"; shasum -a 256 -c SHA256SUMS); done
+(cd "$server_pkg"; shasum -a 256 -c SHA256SUMS)
+android=
+package=io.fortisnet.fortis_vpn
+device() { adb -s "$android" "$@"; }
+if test "$client_pkg" = android; then
+  android=${FW_EMULATOR:?Set FW_EMULATOR to the dedicated FortisLab emulator serial}
+  case "$android" in emulator-[0-9]*) ;; *) exit 2;; esac
+  device emu avd name | tr -d '\r' | grep -qx FortisLab
+  device shell run-as "$package" id >/dev/null
+else
+  (cd "$client_pkg"; shasum -a 256 -c SHA256SUMS)
+fi
 tmp=$(mktemp -d)
 client= dir= session=
 cleanup() {
   trap - EXIT
   set +e
+  if test -n "$android"; then
+    device shell am force-stop "$package"
+    device shell run-as "$package" rm -rf no_backup/wire
+  fi
   if test -n "$client"; then docker rm -f "$client" >/dev/null; fi
   if test -n "$session"; then
     remote "doas -n touch $dir/stop"
@@ -40,6 +55,14 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 (cd "$tmp"; sh "$vpn/tests/credentials.sh")
+if test -n "$android"; then
+  device shell am force-stop "$package"
+  device shell run-as "$package" mkdir -p no_backup/wire
+  echo "$peer" >"$tmp/endpoint"
+  for file in ca.pem server.pem client.pem client.key endpoint; do
+    device shell -T "run-as $package sh -c 'umask 077; cat > no_backup/wire/$file'" <"$tmp/$file"
+  done
+else
 printf 'nameserver 1.1.1.1\noptions timeout:2 attempts:2\n' >"$tmp/resolv.conf"
 client=$(docker run -d --network bridge --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges \
   --device /dev/net/tun:/dev/net/tun:rw --sysctl net.ipv6.conf.all.disable_ipv6=1 \
@@ -66,6 +89,7 @@ for file in ca.pem server.pem client.pem client.key fortis-link; do
   docker exec -i "$client" sh -ec 'umask 077; cat >"$1"' sh "$file" <"$src/$file"
 done
 docker exec "$client" chmod 700 fortis-link
+fi
 mkdir "$tmp/stage"
 cp "$server_pkg/fortiswired" "$tools/staging-gateway.sh" "$tmp/ca.pem" "$tmp/server.pem" "$tmp/server.key" "$tmp/stage/"
 cp "$tmp/client.pem" "$tmp/stage/client-1.pem"
@@ -83,6 +107,12 @@ for i in $(seq 1 12); do
   sleep .5
 done
 remote "doas -n test -e $dir/ready"
+if test -n "$android"; then
+  device shell am start -W -n "$package/.MainActivity"
+  echo "Open FortisWire on FortisLab. Press Enter here to stop the test."
+  read -r _ || true
+  exit 0
+fi
 docker exec -d "$client" sh -ec 'exec python3 -B /point/agent.py client --internet --binary ./fortis-link --credentials . --local "$1" 41207 --peer "$2" 41202 --tun --control /run/fw/control 2>agent.log' sh "$local_ip" "$peer"
 docker exec "$client" python3 -B /point/exit_check.py || { docker exec "$client" cat agent.log; exit 1; }
 export FORTISWIRE_INTERNET=yes
