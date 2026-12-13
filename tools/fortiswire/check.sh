@@ -19,7 +19,7 @@ tar xzf /ssl.tgz
 cd openssl-3.5.10
 ./Configure no-shared no-module no-dso no-tests no-apps no-docs
 make -sj4 build_libs
-make -s -C /vpn OUT=/out CPPFLAGS="-Iinclude -Itests -Ibench -I$PWD/include" LDLIBS="-static -L$PWD -lssl -lcrypto" CXXFLAGS="-std=c++20 -O2 -pthread" fortiswire fortis-link /out/point_guest /out/supervisor /out/group /out/segmented
+make -s -C /vpn OUT=/out CPPFLAGS="-Iinclude -Itests -Ibench -I$PWD/include" LDLIBS="-static -L$PWD -lssl -lcrypto" CXXFLAGS="-std=c++20 -O2 -pthread" fortiswire fortis-link fortiswired /out/point_guest /out/supervisor /out/group /out/segmented
 strip /out/*'
 docker run --rm --network none -v "$d:/out" -v "$root:/vm.tar:ro" -v "$PWD/image/files/nftables.nft:/policy:ro" -v "$PWD/image/link-busybox-applets.sh:/link:ro" -v "$PWD/../node/vpn/tests/credentials.sh:/keys.sh:ro" fortis-disk-tools:qa-arm64 sh -ec '
 mkdir /tmp/r

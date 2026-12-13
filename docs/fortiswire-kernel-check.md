@@ -60,3 +60,27 @@ The script never installs a VPN daemon into the release image. It tests direct k
 On 13 December 2026 the full runner passed all three disk configurations with Node revision `5629768` and the kernel above. Each guest exercised three bidirectional handovers with an independent local producer. The first SCSI experiment exposed a test-channel failure. The producer now reads the pause command before sending its final count and exiting. The corrected fixture passed the repeat boots and a clean rebuild.
 
 A second run on 13 December 2026 with Node revision `a935547` passed virtio block, virtio SCSI and NVMe. The new `point_guest` fixture starts two `fortis-link` processes with separate test keys, connected loopback UDP sockets and transient TUN interfaces. It checks that a single grant cannot forward a queued packet, exchanges 1,420-byte IPv4 packets in both directions after mutual approval, and requires clean peer shutdown. All three boots checked that the WireGuard driver and helper were absent. This fixture requires the sibling Node point profile and adds no files to the shipped image.
+
+## Native server and private gateway checks
+
+Use the sibling Node revision `416f1b3` or a compatible later revision. The boot runner builds `fortiswired` into the temporary test disk. The guest exercises two connections to the same listener with different client source ports. It checks that the idle server owns no TUN, stops the daemon with the second connection active and requires both the peer and the interface to close. The server supports one configured peer and has no automatic production startup.
+
+The separate [gateway runner](../tools/fortiswire/gateway-test.sh) uses a disposable Docker engine. Supply a trusted local Node OS image with `/usr/sbin/nft` and the matching architecture. It needs the same cached builder, Python, OpenSSL and Linux TUN prerequisites as the Node private link lab. From this checkout, use a fresh package directory and set `NODE_OS_IMAGE` to the local image tag.
+
+```sh
+(cd ../node && sh vpn/build-fortiswire.sh build/point-gateway)
+sh tools/fortiswire/gateway-test.sh ../node/build/point-gateway "$NODE_OS_IMAGE"
+FW_FLUTTER_TEST=1 sh tools/fortiswire/gateway-test.sh ../node/build/point-gateway "$NODE_OS_IMAGE"
+```
+
+The optional last command also needs a sibling Flutter checkout with dependencies installed. It runs the desktop controller and dashboard tests against the same gateway after the forwarding checks.
+
+### What the test verifies
+
+The client and server share one internal bridge. The server and a separate backend share another. Only the server namespace enables IPv4 forwarding. A temporary process from the Node OS image loads the checkout's [base firewall](../image/files/nftables.nft) without host-specific includes and adds narrow test rules inside that namespace. No ports are published. Only the client and server receive TUN access.
+
+The [traffic checks](../tools/fortiswire/gateway_check.py) use the private DNS handshake first. They then address 192.0.2.2 on port 18443. Destination translation directs that single service to the test backend. Source translation makes the backend see the server's second address. The backend verifies this address for both TCP and UDP. The client verifies the SHA-256 of a 256 KiB TCP stream and a 1 KiB UDP datagram. Two negative probes must time out and increment separate firewall counters. They cover TCP 443 on the gateway and a second backend port outside the forwarding grant.
+
+This exercises the Docker host kernel and Node OS firewall tooling. The QEMU boot runner separately exercises the Node OS kernel without an external NIC. Neither test enables public egress. Full destination routing, general DNS resolution, cross-tenant isolation and live provider tests remain open.
+
+On 13 December 2026 all three guest boots passed with Node `416f1b3`. The separate ARM64 Docker gateway test passed both translated flows, both drop counters and the seven Flutter tests. The lab package used server SHA-256 `872a7af99682b9803ecfc6d7af5d00dd801a0bd67fc9db877d3bc8bde9642058` and client SHA-256 `5cb1046d92258352fe88f1353123cb9511f0533350a114fe20000005e27b02cd`.
