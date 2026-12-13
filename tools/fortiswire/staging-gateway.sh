@@ -50,12 +50,29 @@ nft -c -f add.nft
 nft -f add.nft
 applied=yes
 echo 1 >"$uplink"
-FORTIS_DISPOSABLE_LAB=yes ./fortiswired --exit "$local_ip" 41202 "$client_ip" &
-pid=$!
+start_worker() {
+  FORTIS_DISPOSABLE_LAB=yes ./fortiswired --exit "$local_ip" 41202 "$client_ip" &
+  pid=$!
+}
+start_worker
 # A bounded lifetime also closes the listener if the operator loses SSH.
 for i in $(seq 1 900); do
-  kill -0 "$pid"
   if test -e stop; then break; fi
+  if test -e pause; then
+    if test -n "$pid"; then
+      kill "$pid"
+      wait "$pid" || true
+      pid=
+      touch paused
+    fi
+    sleep 0.2
+    continue
+  fi
+  if test -z "$pid"; then
+    start_worker
+    rm paused
+  fi
+  kill -0 "$pid"
   if test -f "$tun" && test "$(cat "$tun")" = 0; then
     echo 1 >"$tun" || true
   fi

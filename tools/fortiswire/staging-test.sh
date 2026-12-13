@@ -56,10 +56,17 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 (cd "$tmp"; sh "$vpn/tests/credentials.sh")
 if test -n "$android"; then
+  scope=${FW_ANDROID_SCOPE:-app}
+  case "$scope" in
+    device) device shell getprop ro.hardware | tr -d '\r' | grep -qx ranchu ;;
+    app) ;;
+    *) exit 2 ;;
+  esac
+  echo "$scope" >"$tmp/scope"
   device shell am force-stop "$package"
   device shell run-as "$package" mkdir -p no_backup/wire
   echo "$peer" >"$tmp/endpoint"
-  for file in ca.pem server.pem client.pem client.key endpoint; do
+  for file in ca.pem server.pem client.pem client.key endpoint scope; do
     device shell -T "run-as $package sh -c 'umask 077; cat > no_backup/wire/$file'" <"$tmp/$file"
   done
 else
@@ -109,8 +116,21 @@ done
 remote "doas -n test -e $dir/ready"
 if test -n "$android"; then
   device shell am start -W -n "$package/.MainActivity"
-  echo "Open FortisWire on FortisLab. Press Enter here to stop the test."
-  read -r _ || true
+  if test "$scope" = device; then
+    . "$tools/android-check.sh"
+    echo "Connect in FortisLab. Type check for an independent exit test or outage for recovery. Enter stops."
+    while read -r action; do
+      case "$action" in
+        check) probe EXIT_MATCH ;;
+        outage) verify_recovery ;;
+        "") break ;;
+        *) echo "Type check, outage, or press Enter." ;;
+      esac
+    done
+  else
+    echo "Open FortisWire on FortisLab. Press Enter here to stop the test."
+    read -r _ || true
+  fi
   exit 0
 fi
 docker exec -d "$client" sh -ec 'exec python3 -B /point/agent.py client --internet --binary ./fortis-link --credentials . --local "$1" 41207 --peer "$2" 41202 --tun --control /run/fw/control 2>agent.log' sh "$local_ip" "$peer"
