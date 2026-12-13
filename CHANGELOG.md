@@ -10,6 +10,28 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.9.0] - 2026-12-13
+
+Node OS images bundle signed FortisNet Node `0.0.9`.
+
+### Changed
+
+- The default x86-64 VM and both container images now assemble from
+  signed Fortis root archives. Hosted builds fetch pinned source inputs
+  from FortisNet Packages first and verify them against the source catalog.
+- The default VM uses Fortis init and first-boot provisioning, plus a
+  reduced BusyBox profile. The default VM and containers update through
+  image replacement and carry no on-host APK tools.
+- The default VM keeps Node identity, data, and backups on a separate
+  ext4 volume labelled `fortis-state`. Existing single-disk installations
+  should migrate their state before replacing the boot image.
+  [State-volume rollout and rollback](docs/state-volume-rollout.md)
+
+### Fixed
+
+- The Node worker receives the sandbox socket and application endpoints
+  when the host has sandbox support enabled.
+
 ## [0.8.0] - 2026-12-11
 
 Node OS images bundle signed FortisNet Node `0.0.9`.
