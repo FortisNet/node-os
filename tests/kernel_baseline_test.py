@@ -24,12 +24,14 @@ class KernelBaselineTest(unittest.TestCase):
         self.assertEqual(name, "config.x86_64.baseline")
         self.assertEqual(hashlib.sha256((KERNEL / name).read_bytes()).hexdigest(), expected)
 
-    def test_module_free_config_preserves_baseline_drivers_outside_audio(self):
+    def test_module_free_config_preserves_unrelated_baseline_drivers(self):
         baseline = enabled_features(KERNEL / "config.x86_64.baseline")
         current = enabled_features(KERNEL / "config.x86_64")
         # See docs/kernel.md for options Kconfig drops with modules,
         # initramfs or build debug information disabled.
         unavailable = set("""
+            WIREGUARD CRYPTO_LIB_CHACHA20POLY1305 CRYPTO_LIB_CURVE25519
+            CRYPTO_LIB_CURVE25519_GENERIC CRYPTO_LIB_CURVE25519_ARCH
             ACPI_TINY_POWER_BUTTON ARCH_HAS_EXECMEM_ROX ASM_MODVERSIONS
             BASIC_MODVERSIONS BLK_DEV_INITRD DEBUG_INFO DEBUG_INFO_BTF
             DEBUG_INFO_BTF_MODULES DEBUG_INFO_COMPRESSED_NONE DEBUG_INFO_DWARF5

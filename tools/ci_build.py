@@ -8,7 +8,10 @@ from pathlib import Path
 import re
 import subprocess
 
-from fetch_sources import load_sources
+if __package__:
+    from .fetch_sources import load_sources
+else:
+    from fetch_sources import load_sources
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKS_ONLY_DIRECTORIES = (b'docs/', b'tests/')

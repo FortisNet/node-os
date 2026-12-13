@@ -30,17 +30,18 @@ CONFIG_EXT4_FS	sandbox/sandbox_manager.cpp mounts each job's /work and image/bui
 CONFIG_TMPFS	orchestrator/native_update.cpp mounts private /dev, /tmp and trial data, and sandbox/sandbox_manager.cpp mounts the job endpoint
 CONFIG_VFAT_FS	image/kernel/install-kernel.sh writes Linux and Limine config to the FAT boot partition mounted at /boot
 CONFIG_UNIX	orchestrator/node_keeper.cpp uses AF_UNIX sockets for keeper IPC
-CONFIG_INET	orchestrator/wireguard.cpp manages IPv4 peers and interface addresses
-CONFIG_IPV6	orchestrator/wireguard.cpp manages IPv6 peers and interface addresses
+CONFIG_INET	Host sockets, IPv4 cloud networking and UDP transport
+CONFIG_IPV6	IPv6 cloud networking and host firewall
 CONFIG_NETFILTER	image/files/nftables.nft installs the FortisNet ingress firewall
 CONFIG_NETFILTER_NETLINK	image/files/nftables.nft is installed through nft's netlink API
 CONFIG_NF_TABLES	image/files/nftables.nft declares tables, sets, limits and counters
 CONFIG_NF_TABLES_INET	image/files/nftables.nft installs one inet table for IPv4 and IPv6
 CONFIG_NF_CONNTRACK	image/files/nftables.nft makes decisions about established, invalid and new connections
 CONFIG_NFT_CT	image/files/nftables.nft reads the tracked connection state
-CONFIG_NF_NAT	orchestrator/wireguard.cpp translates IPv4 exit traffic
-CONFIG_NF_NAT_MASQUERADE	orchestrator/wireguard.cpp supports dynamic exit uplink addresses
-CONFIG_NFT_NAT	orchestrator/wireguard.cpp installs the IPv4 exit NAT chain
-CONFIG_NFT_MASQ	orchestrator/wireguard.cpp masquerades the WireGuard tunnel subnet
+CONFIG_NF_NAT	Generic connection translation for routed workloads
+CONFIG_NF_NAT_MASQUERADE	Generic dynamic uplink translation
+CONFIG_NFT_NAT	Generic nftables NAT chains
+CONFIG_NFT_MASQ	Generic nftables masquerading
 CONFIG_NFT_LIMIT	image/files/nftables.nft rate limits incoming web requests
-CONFIG_WIREGUARD	orchestrator/wireguard.cpp creates the WireGuard interface through rtnetlink
+CONFIG_TUN	Userspace IP tunnels including FortisWire require /dev/net/tun
+CONFIG_NET_UDP_TUNNEL	Keep generic kernel UDP tunnel infrastructure available

@@ -240,16 +240,6 @@ stays at `/sandbox.json`.
 `fortis sandbox jobs`, `job ID`, `output ID`, `stop ID`, `remove ID`,
 `doctor` and `recover` inspect and manage jobs; they need root.
 
-## WireGuard Protocol
-
-Open `/wireguard` from the node's landing page to see the host's aggregate
-tunnel statistics. Press **9** in the `fortis` console for administrator
-controls and per-peer details. Use `fortis service on wireguard` or
-`fortis service off wireguard` to change the host preference. With
-`NODE_MANAGED` enabled, the node application manages authenticated peer
-leases within the limits set by Node OS.
-[WireGuard setup, lifecycle, troubleshooting and Docker tests](wireguard.md)
-
 ## Local performance benchmark
 
 On Linux with Python and OpenSSL installed, build the Node OS controller

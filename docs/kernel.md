@@ -41,10 +41,17 @@ these drivers. The baseline test checks for additional losses.
 needed across the guest profiles. [required.why](../image/kernel/required.why)
 records the files that rely on the host's kernel interfaces. These cover
 device discovery and filesystems, OCI isolation and cgroup controls,
-gVisor systrap, and the firewall and WireGuard. [forbidden.why](../image/kernel/forbidden.why)
-requires that module and initramfs support stay disabled.
+gVisor systrap, the firewall and generic userspace tunnelling. [forbidden.why](../image/kernel/forbidden.why)
+keeps modules, initramfs, sound and the WireGuard driver disabled. The
+historical Alpine baseline remains unchanged. Removing the driver also
+drops its Kconfig selections for the Curve25519 library (including the
+architecture and generic implementations) and ChaCha20-Poly1305 library.
+The FortisWire experiment uses userspace crypto and needs TUN and UDP.
+The release keeps IPv4, IPv6, network namespaces, generic UDP tunnel
+support and the existing netfilter capabilities. No VPN listener starts.
 Run `python3 tools/kernel_config.py` to check the config against those lists.
 The offline gate exercises that checker and verifies the baseline hash.
+See the [driver removal and FortisWire guest results](fortiswire-kernel-check.md).
 
 ## Cloud hardware and evidence
 

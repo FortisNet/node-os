@@ -152,19 +152,13 @@ the nft CLI. It preserves JSON output, readline and full GMP arithmetic.
 [Netfilter signing keys](https://www.netfilter.org/about.html#gpg) ·
 [libmnl release checksums](https://www.netfilter.org/projects/libmnl/downloads.html)
 
-### WireGuard tools and e2fsprogs
-
-WireGuard tools 1.0.20260223 verified over the decompressed archive with
-signing fingerprint `AB9942E6D4A4CFC3412620A749FC7012A5DE03AE`. The build
-stages `wg`, which the controller uses for link settings and peer
-statistics. Node OS supplies its own interface setup.
+### e2fsprogs
 
 e2fsprogs 1.47.4 verified over the decompressed archive with signing subkey
 `2B69B954DBFE0879288137C9F2F95956950D81A3`, under primary fingerprint
 `3AB057B7E78D945C8C5591FBD36F769BC11804F0`. It keeps the shared ext4
 libraries and uses the existing util-linux UUID and block support. The
 smoke test creates and checks a disposable ext4 filesystem.
-[WireGuard release](https://lists.zx2c4.com/pipermail/wireguard/2026-February/009514.html) ·
 [e2fsprogs archive and signature](https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.4/)
 
 ### OpenSSH and Limine
@@ -238,6 +232,14 @@ image, release string, provenance, and checksums under
 For offline signing, the maintainer supplies the dedicated key as the fourth
 argument. The recipe prints the package name and version as one lock row.
 
+The current x86_64 lock requires `fortis-linux 6.18.66-r1`. Include
+`tools/ci_build.py` and `image/kernel/config.x86_64` in the checksummed
+offline bundle alongside the snapshot tools and the four verified kernel
+artifacts in `inputs/x86_64/linux`. The snapshot builder checks provenance
+before signing. The older r0 package contains the retired driver. Build
+and sign a new snapshot, then update the snapshot URL and index hashes
+before releasing a VM. The aarch64 container uses its host kernel.
+
 [The BusyBox package recipe](../image/busybox/package-busybox.sh) produces
 `busybox`, `busybox-binsh`, `busybox-suid`, `busybox-openrc`,
 `busybox-mdev-openrc`, and `ssl_client` from the verified BusyBox build and
@@ -249,7 +251,7 @@ assembly. Root assembly must create those applet links after installing the
 full package set and preserve paths already owned by another package.
 
 [The userspace packager](../tools/package_userspace.py) reads the verified
-source artifacts for musl, crun, Netfilter, WireGuard, e2fsprogs, OpenSSH,
+source artifacts for musl, crun, Netfilter, e2fsprogs, OpenSSH,
 and Limine. It checks source provenance against `image/sources.json`,
 selects runtime files, and derives shared-library requirements and provides
 from ELF metadata. The source-built runtime packages use an APK revision of

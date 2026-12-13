@@ -28,5 +28,4 @@ ncurses-terminfo-base
 nftables
 readline
 ssl_client
-wireguard-tools-wg
 zlib

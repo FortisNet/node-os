@@ -42,11 +42,9 @@ or loadable kernel modules. The container images use the host's kernel.
 
 Each image includes the **orchestrator**, one signed [FortisNet node release](https://github.com/FortisNet/node/releases),
 and the public key used to verify later node releases. On a VM, the
-firewall opens ports 22, 80 and 443 by default. The optional WireGuard
-pilot opens one configured UDP port.
+firewall opens TCP ports 22, 80 and 443 by default.
 
-[Image contents](image/README.md) · [What runs in Node OS](OPERATING_SYSTEM.md) ·
-[WireGuard guide](docs/wireguard.md)
+[Image contents](image/README.md) · [What runs in Node OS](OPERATING_SYSTEM.md)
 
 ## Quick start
 
@@ -229,7 +227,6 @@ Running hosts receive node releases through the signed update channel.
 | [docs/operating.md](docs/operating.md) | Host access, service controls, logs, identity, and status reports |
 | [docs/commands.md](docs/commands.md) | Common SSH and Docker commands, the interactive console, and the full `fortis` command reference |
 | [docs/firewall.md](docs/firewall.md) | Public firewall reports, administrator request history, and kernel counters |
-| [docs/wireguard.md](docs/wireguard.md) | Operate the WireGuard service and dashboard, manage or delegate peer changes, debug connectivity, and test in Docker |
 | [docs/sandbox.md](docs/sandbox.md) | Install and operate the gVisor sandbox for agent applications and inspect jobs |
 | [docs/releases.md](docs/releases.md) | Publishing node releases, how hosts fetch them, automatic updates and their settings, and which releases a host can run |
 | [docs/automatic-rollback.md](docs/automatic-rollback.md) | Crash-loop recovery, preserving writes, and a local signed-update Docker walkthrough |

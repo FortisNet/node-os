@@ -17,7 +17,6 @@ ARTIFACTS = {
     "musl": "musl.tar",
     "crun": "crun",
     "nftables": "netfilter.tar",
-    "wireguard-tools": "wg",
     "e2fsprogs": "e2fsprogs.tar",
     "openssh": "openssh.tar",
     "limine": "limine.tar",
@@ -26,7 +25,6 @@ PROVENANCE_PINS = {
     "musl": {"source_sha256=": "musl", "aports_sha256=": "alpine-aports"},
     "crun": {"source_sha256=": "crun"},
     "nftables": {"source.tar": "nftables", "libmnl.tar.bz2": "libmnl", "libnftnl.tar.xz": "libnftnl"},
-    "wireguard-tools": {"source_sha256=": "wireguard-tools"},
     "e2fsprogs": {"source_sha256=": "e2fsprogs"},
     "openssh": {"source.tar": "openssh", "aports.tar.gz": "alpine-aports"},
     "limine": {"source_sha256=": "limine"},
@@ -147,7 +145,6 @@ def write_packages(inputs, architecture, output, signing_key):
         emit("musl", "musl", [f"lib/ld-musl-{architecture}.so.1", f"lib/libc.musl-{architecture}.so.1"],
              extra_provides=[libc])
         emit("crun", "crun", [("crun", "usr/bin/crun")], extra_provides=["oci-runtime"])
-        emit("wireguard-tools-wg", "wireguard-tools", [("wg", "usr/bin/wg")])
 
         def libraries(component, *names):
             source = artifacts[component]

@@ -31,8 +31,7 @@ and [release formats](docs/images.md).
 
 1. **Pin and build the inputs.** [`image/sources.json`](image/sources.json)
    records upstream inputs and checksums. The build uses upstream Linux,
-   musl, Limine, OpenSSH, `crun`, BusyBox, e2fsprogs, nftables, and WireGuard
-   tooling. Fortis build recipes configure and package these programs.
+   musl, Limine, OpenSSH, `crun`, BusyBox, e2fsprogs, and nftables. Fortis build recipes configure and package these programs.
    Other libraries and tools are pulled into the snapshot as exact
    vendor APKs. The architecture locks record installed versions and the
    vendor locks record original package URLs and digests.
@@ -194,18 +193,18 @@ privileges needed by the nested OCI runtime.
 | --- | --- |
 | `native-controller` | The long-lived host supervisor. It lays out configuration, installs signed Node releases, renews certificates, publishes health and recovery reports, and runs the keeper and key service. The start scripts use `exec` so the runtime or PID 1 can supervise the real controller. |
 | Keeper and `crun` | The keeper owns the listening sockets and launches OCI bundles using `crun`. The Node worker runs as UID/GID 10001 with a read-only container root, explicit mounts, no capabilities, `noNewPrivileges`, a system-call filter and cgroup limits. It gets selected inherited listeners and a writable database mount. |
-| Node application | The application executable handles normal public HTTPS. Its database is mounted at `/data` in the worker. It consumes the configured health, certificate, identity and optional tunnel or sandbox interfaces, and it cannot update the host image by installing packages. |
+| Node application | The application executable handles normal public HTTPS. Its database is mounted at `/data` in the worker. It consumes the configured health, certificate, identity and optional sandbox interfaces, and it cannot update the host image by installing packages. |
+| nftables | Applies the guest firewall through Linux netfilter. |
 | `fortis-keyd` | Runs as UID/GID 10005 and keeps the machine's Fortis identity under `/var/lib/fortis/keys`. The worker sends signing requests through a Unix socket under `/run/fortis-keys`. The private key store stays outside the worker. |
 | ACME and release-download workers | Use separate unprivileged identities and outbound HTTPS. The controller verifies release manifests and downloaded bytes. ACME uses HTTP-01 on port 80 when configured. The controller manages certificate generations across starts and renewal. |
 | TLS and identity libraries | The controller uses Mbed TLS for outbound HTTPS and OpenSSL for the maintenance HTTPS listener. The identity service uses pinned ML-DSA and SQIsign code. Host packages can also depend on shared OpenSSL libraries delivered in the root. |
 | Status page and HTTPS maintenance responder | The keeper can hand listeners to these helpers while the Node starts, updates or recovers. The HTTPS responder may serve a narrowly eligible cached public response within its original three-second lifetime. The page and health reports show what is currently serving. |
 | OpenSSH, doas and console | SSH provides VM operator access using the first-boot key and generated host key. `doas` allows the operator to invoke `fortis` and recovery commands. Serial and VGA consoles remain available for diagnostics even before the Node starts. |
-| nftables and WireGuard | nftables applies the guest's policy with Linux netfilter. WireGuard is optional. The controller uses the kernel WireGuard interface, `wg`, the host's `/sbin/ip` helper and firewall rules when tunnel support is enabled. The cloud firewall or outer container remains a separate network boundary. |
 | musl, BusyBox and support libraries | musl is the runtime ABI for dynamic host programs. BusyBox supplies the shell, device setup, logging and recovery applets. OpenSSL, CA certificates, compression libraries, seccomp, Netlink and filesystem utilities supply specific host functions. The package inventory states the origin of each installed package. |
 
 [Controller and keeper code](orchestrator) · [Identity protocol](docs/fortis-did.md) ·
 [HTTPS policy](docs/https-policy.md) · [Maintenance responder](docs/maintenance-cache.md) ·
-[Firewall](docs/firewall.md) · [WireGuard](docs/wireguard.md)
+[Firewall](docs/firewall.md)
 
 ### Optional agent sandbox
 
@@ -282,7 +281,7 @@ profiles and several pinned build containers still use Alpine directly.
 | --- | --- | --- |
 | Signed reduced image | The pinned signed snapshot contains the standard and reduced BusyBox revisions. The default profile still selects the standard packages. | Qualify the selected reduced image in the hosted and provider checks before changing the default. |
 | Runtime package origins | Each direct root emits `*.sources.tsv` with package version and source. The no-APK qualification run identified 32 Alpine-built packages in the VM and 17 in each container, including the CA bundle, OpenSSL shared libraries, util-linux utilities and libraries, and VM DHCP, time and SSH support files. | Build the retained components from verified upstream sources or remove the unused ones. Verify the signed inventory and normal recovery tools on every affected profile. |
-| BusyBox and small tools | The reduced VM retains a shell and applets for startup, device setup, access and diagnostics. WireGuard currently calls `/sbin/ip`. | Migrate and test each remaining call before removing its applet. Keep working operator access and a recovery path throughout the change. |
+| BusyBox and small tools | The reduced VM retains a shell and applets for startup, device setup, access and diagnostics. | Migrate and test each remaining call before removing its applet. Keep working operator access and a recovery path throughout the change. |
 | Provider coverage | The Fortis bootstrap path handles NoCloud and DigitalOcean. QEMU checks six firmware and storage combinations and validates the NoCloud path. Earlier DigitalOcean tests qualified an earlier single-disk build. | Verify a fresh boot and recovery of the exact no-APK release on each supported provider before retiring its fallback profile. Emulator tests do not exercise the provider's actual disk importer, metadata or recovery console. |
 | Build environments and image updates | Some build tools still use pinned Alpine containers. The APK-free maintenance path uses image replacement. | Replace build inputs where needed for full Alpine independence. A signed in-place A/B OS update system would be a separate maintenance path. |
 

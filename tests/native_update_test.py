@@ -185,11 +185,6 @@ while True:
 '''
 
 
-# The host's own service row. It is always listed, so the first page can link
-# to its dashboard, and it is off unless the operator enables it.
-WIREGUARD_ROW = {'name': 'WireGuard Protocol', 'enabled': False, 'id': 'wireguard', 'page': '/wireguard', 'api': ''}
-
-
 @unittest.skipUnless(os.uname().sysname == 'Linux', 'Linux host controller; runs in make verify')
 class NativeUpdateTest(unittest.TestCase):
     @classmethod
@@ -949,7 +944,7 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertEqual(json.loads(self.published('node.json'))['services'], [
             {'name': 'Network catalog', 'enabled': True, 'id': 'networks', 'page': '/networks', 'api': ''},
             {'name': 'Price discovery', 'enabled': True, 'id': 'prices',
-             'page': '/prices', 'api': '/api/v1/prices'}, WIREGUARD_ROW])
+             'page': '/prices', 'api': '/api/v1/prices'}])
         self.assertIn('<a class="service" href="/prices">', page)
         self.assertIn('<a class="service" href="/networks"><span class="dot ok" aria-hidden="true"></span>'
                       '<div><strong>Network catalog</strong>', page)
@@ -974,7 +969,7 @@ FORTIS_NATIVE_RELEASE_STORE=
         page = self.published('index.html')
         self.assertIn('The node is stopped', page)
         self.assertIn('Service report unavailable.', page)
-        self.assertEqual(json.loads(self.published('node.json'))['services'], [WIREGUARD_ROW])
+        self.assertEqual(json.loads(self.published('node.json'))['services'], [])
 
     def test_pages_show_the_public_identity(self):
         # The key service publishes the public part of the identity; the pages show it.
@@ -1019,17 +1014,28 @@ FORTIS_NATIVE_RELEASE_STORE=
             # Only the page's own script: nothing from the file gets in.
             self.assertEqual(self.published('index.html').count('<script'), 1)
 
+    def test_retired_tunnel_cannot_be_reactivated(self):
+        self.env_file.write_text('NODE_ENV=development\nFORTIS_WIREGUARD_SOCKET=/run/legacy.sock\n')
+        self.run_action('update', self.release)
+        config = self.launched()['config']
+        self.assertFalse(any(item.startswith('FORTIS_WIREGUARD_SOCKET=') for item in config['process']['env']))
+        self.assertFalse(any('wireguard' in mount['destination'] for mount in config['mounts']))
+        self.run_action('wireguard', 'on', success=False)
+        self.run_action('service', 'on', local='wireguard', success=False)
+        self.assertNotIn('wireguard', self.published('node.json').lower())
+        self.assertFalse((self.root / 'deployment/public/wireguard.json').exists())
+
     def test_pages_list_the_node_services(self):
         # The host's environment deliberately disagrees with the node's report.
         self.env_file.write_text('NODE_ENV=development\nFORTIS_NATIVE_NEWS_CANARY=1\nFORTIS_NATIVE_AI_CANARY=0\n'
                                  'FORTIS_NATIVE_PRICE_ROUTE_CANARY=0\nPROVIDER_API_KEY=secret-provider-key-123\n')
         self.run_action('tick')
-        self.assertEqual(json.loads(self.published('node.json'))['services'], [WIREGUARD_ROW])
+        self.assertEqual(json.loads(self.published('node.json'))['services'], [])
         self.assertIn('Service report unavailable.', self.published('index.html'))
         self.run_action('update', self.release)
         services = {s['name']: s['enabled'] for s in json.loads(self.published('node.json'))['services']}
-        self.assertEqual(services, {'Price discovery': True, 'Network catalog': True, 'WireGuard Protocol': False})
-        self.assertIn('2 OF 3 ENABLED', self.published('index.html'))
+        self.assertEqual(services, {'Price discovery': True, 'Network catalog': True})
+        self.assertIn('2 OF 2 ENABLED', self.published('index.html'))
         for name in ('index.html', 'health.html', 'health.json', 'node.json'):
             self.assertNotIn('secret-provider-key-123', self.published(name))
             self.assertNotIn('FORTIS_NATIVE_NEWS_CANARY', self.published(name))
@@ -1329,19 +1335,17 @@ FORTIS_NATIVE_RELEASE_STORE=
             expect(b'> [on ] Network catalog')
             # Left from Overview wraps to IPs. The zero shortcut also opens it.
             os.write(master, b'\x1b[D\x1b[D')
-            expect(b'[0 IPs]')
+            expect(b'[9 IPs]')
             expect(b'Additional')
             os.write(master, b'1')
             expect(b'[1 Overview]')
             os.write(master, b'0')
-            expect(b'[0 IPs]')
+            expect(b'[9 IPs]')
             if os.geteuid() == 0:
                 os.write(master, b'\r')
                 expect(b'fortis ip ')
                 os.write(master, b'\n')
-                expect(b'[0 IPs]')
-            os.write(master, b'\x1b[D')
-            expect(b'[9 WireGuard]')
+                expect(b'[9 IPs]')
             os.write(master, b'\x1b[D')
             expect(b'[8 Firewall]')
             if os.geteuid() == 0:
@@ -2678,6 +2682,12 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertEqual(get('/firewall.json', 'HEAD'), (200, ''))
         self.assertEqual(get('/firewall-kernel.json'), (200, '{"available":false}\n'))
         self.assertNotEqual(get('/firewall-private.json')[0], 200)
+        # A retained data volume may still contain reports from an older image.
+        for route, file in (('/wireguard', 'wireguard.html'), ('/wireguard.json', 'wireguard.json'),
+                            ('/wireguard-history.json', 'wireguard-history.json')):
+            (pages / file).write_text('old tunnel statistics')
+            self.assertNotEqual(get(route)[0], 200)
+            self.assertNotEqual(get(route, 'HEAD')[0], 200)
 
         self.assertEqual(get('/', 'HEAD'), (200, ''))
         self.assertEqual(get('/health'), (200, '<!DOCTYPE html><title>health</title>'))

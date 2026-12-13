@@ -54,8 +54,7 @@ open its input prompt. Press **Q** to quit.
 | `6` | **Log**: the end of the orchestrator's log |
 | `7` | **Actions**: select an operator command and press **Enter**, or use the letter beside it. Update accepts a version, `commit:SHA` with the full 40-character SHA, or an absolute signed release folder. Install, stop, restore and recovery actions ask for confirmation |
 | `8` | **Firewall**: inspect recent requests by source IP |
-| `9` | **WireGuard**: inspect or manage the host tunnel |
-| `0` | **IPs**: show configured HTTPS addresses. Press **Enter** to run an IP command as an administrator |
+| `9` (also `0`) | **IPs**: show configured HTTPS addresses. Press **Enter** to run an IP command as an administrator |
 | `q` | Quit |
 
 It refreshes every two seconds, works without colour (`NO_COLOR`, or a plain
@@ -75,7 +74,6 @@ On a VM, run `doas fortis COMMAND` after logging in. For a container, run
 | `fortis` | The console, above |
 | `fortis status` | The full health report and the running release, as JSON |
 | `fortis firewall [IP [BEFORE]]` | Show administrator-only source statistics and request history. The public page at `/firewall` uses rotating source hashes. [Firewall guide](firewall.md) |
-| `fortis wireguard on\|off\|status\|counters\|peers` | Manage the optional WireGuard service, inspect its peers and view its traffic history. The interactive console has a WireGuard tab. [WireGuard commands and dashboard](wireguard.md#administrator-commands) |
 | `fortis sandbox [status\|jobs\|job ID\|output ID\|stop ID\|remove ID\|doctor\|recover]` | Inspect and manage the sandbox that runs agent applications. The public page at `/sandbox` shows limits and totals without naming a job. [Sandbox](sandbox.md) |
 | `fortis releases` | The releases the store offers, and which this host can run |
 | `fortis fetch VERSION` | Download and verify a release, without installing it |

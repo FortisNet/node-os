@@ -408,7 +408,7 @@ docker run --rm ${privileged:+--privileged} --network none \
     : > none
     python3 /image/trim_packages.py /mnt/root/lib/apk/db/installed /mnt/root/etc/apk/world none why plan >/dev/null
     cp plan/packages.tsv "/out/$OUTPUT_NAME.packages.tsv"
-    for path in /usr/bin/ssh /usr/bin/sgdisk /usr/share/zoneinfo/UTC; do
+    for path in /usr/bin/wg /usr/bin/wg-quick /usr/bin/ssh /usr/bin/sgdisk /usr/share/zoneinfo/UTC; do
       [ ! -e "/mnt/root$path" ] || { echo "$path is still in the image" >&2; exit 1; }
     done
 
