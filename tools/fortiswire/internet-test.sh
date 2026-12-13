@@ -1,0 +1,108 @@
+#!/bin/sh
+# Run the Node OS userspace itself with the Docker host kernel.
+# No published ports or changes to the host's routing/firewall/resolver.
+set -eu
+test "$#" = 2 || { echo 'usage: internet-test.sh STATIC_PACKAGE NODE_OS_IMAGE' >&2; exit 2; }
+pkg=$(cd "$1" && pwd)
+os=$2
+cd "$(dirname "$0")/../.."
+vpn=$(cd ../node/vpn && pwd)
+image=${BUILDER:-fortis-kernel-toolchain-qualification:20261202}
+docker image inspect "$os" >/dev/null
+docker run --rm --network none --cap-drop ALL --entrypoint /bin/busybox "$os" sh -ec 'grep -qx ID=fortis-node-os /etc/os-release && ! command -v wg'
+docker run --rm --network none --cap-drop ALL -v "$pkg:/pkg:ro" -w /pkg "$image" sha256sum -c SHA256SUMS
+tmp=$(mktemp -d)
+client= server= front=
+cleanup() {
+  if test -n "$client"; then docker rm -f "$client" >/dev/null || true; fi
+  if test -n "$server"; then docker rm -f "$server" >/dev/null || true; fi
+  if test -n "$front"; then docker network rm "$front" >/dev/null || true; fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+(cd "$tmp"; sh "$vpn/tests/credentials.sh")
+front=$(docker network create --internal "fw-exit-$(basename "$tmp" | tr . -)")
+printf 'nameserver 1.1.1.1\noptions timeout:2 attempts:2\n' >"$tmp/resolv.conf"
+start() {
+  docker run -d --network "$front" --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges \
+    --device /dev/net/tun:/dev/net/tun:rw --sysctl net.ipv6.conf.all.disable_ipv6=1 \
+    --tmpfs /run/fw:rw,exec,nosuid,mode=0700 -w /run/fw -e FORTIS_DISPOSABLE_LAB=yes "$@"
+}
+client=$(start -v "$tmp/resolv.conf:/etc/resolv.conf:ro" -v "$vpn/point:/point:ro" "$image" sleep 1800)
+server=$(start -e FORTIS_DOCKER_RX_OFFLOAD=yes --sysctl net.ipv4.ip_forward=1 --entrypoint /bin/busybox "$os" sleep 1800)
+docker network connect bridge "$server"
+addr() {
+  docker network inspect --format "{{(index .Containers \"$2\").IPv4Address}}" "$1" | cut -d/ -f1
+}
+local=$(addr "$front" "$client")
+peer=$(addr "$front" "$server")
+uplink=$(docker exec "$server" ip route show default | awk 'NR==1 {print $5}')
+for ip in "$local" "$peer"; do case "$ip" in ''|*[!0-9.]*) exit 1;; esac; done
+case "$uplink" in eth[0-9]) ;; *) echo "Expected a private gateway with one default route" >&2; exit 1;; esac
+install_file() {
+  docker exec -i "$1" sh -ec 'umask 077; cat > "$1"' sh "$3" <"$2"
+}
+for id in "$client" "$server"; do
+  install_file "$id" "$tmp/ca.pem" ca.pem
+  install_file "$id" "$tmp/server.pem" server.pem
+done
+install_file "$server" "$tmp/server.key" server.key
+install_file "$server" "$tmp/client.pem" client-1.pem
+install_file "$server" "$pkg/fortiswired" fortiswired
+install_file "$client" "$tmp/client.pem" client.pem
+install_file "$client" "$tmp/client.key" client.key
+install_file "$client" "$pkg/fortis-link" fortis-link
+docker exec "$client" chmod 700 fortis-link
+docker exec "$server" chmod 700 fortiswired
+sed '/^include /d' image/files/nftables.nft >"$tmp/exit.nft"
+cat >>"$tmp/exit.nft" <<RULES
+add counter inet fortis outbound_tcp
+add counter inet fortis outbound_dns
+insert rule inet fortis input iifname "fwpoint0" drop
+add rule inet fortis input ip saddr $local ip daddr $peer udp dport 41202 accept
+add rule inet fortis forward iifname "fwpoint0" ip daddr { 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/3 } drop
+add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 ip daddr 1.1.1.1 udp dport 53 counter name outbound_dns accept
+add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 tcp dport { 80, 443 } counter name outbound_tcp accept
+add rule inet fortis forward iifname "$uplink" oifname "fwpoint0" ip daddr 192.0.2.1 ct state established accept
+table ip fw_exit {
+  chain post {
+    type nat hook postrouting priority srcnat; policy accept;
+    iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 masquerade
+  }
+}
+RULES
+docker exec -i "$server" nft -f - <"$tmp/exit.nft"
+docker exec -d "$server" sh -ec 'exec ./fortiswired --exit "$1" 41202 "$2" 2>server.log' sh "$peer" "$local"
+docker exec -d "$client" sh -ec 'exec python3 -B /point/agent.py client --internet --binary ./fortis-link --credentials . --local "$1" 41207 --peer "$2" 41202 --tun --control /run/fw/control 2>agent.log' sh "$local" "$peer"
+docker exec "$client" python3 -B /point/exit_check.py || {
+  docker exec "$server" cat server.log
+  docker exec "$server" ip route
+  docker exec "$server" nft list counter inet fortis outbound_dns
+  docker exec "$server" nft list counter inet fortis outbound_tcp
+  docker exec "$client" cat agent.log
+  docker exec "$client" cat /proc/net/route
+  exit 1
+}
+for counter in outbound_dns outbound_tcp; do
+  docker exec "$server" nft list counter inet fortis "$counter" | grep -E 'packets [1-9][0-9]* '
+done
+echo "Node OS forwarded public DNS and verified HTTPS. No fallback route remains."
+case "${FW_FLUTTER_TEST:-0}" in
+  1) FORTISWIRE_INTERNET=yes python3 -B "$vpn/point/relay.py" "$client" "$PWD/../app-vpn" ;;
+  run) FORTISWIRE_INTERNET=yes python3 -B "$vpn/point/relay.py" "$client" "$PWD/../app-vpn" run ;;
+esac
+if test "${FW_FLUTTER_TEST:-0}" != run; then
+  docker exec -d "$client" sh -ec 'exec python3 -B /point/exit_check.py loss 2>loss.log'
+  wait_marker() {
+    for n in $(seq 1 60); do
+      if docker exec "$client" test -e "$1"; then return; fi
+      sleep .4
+    done
+    docker exec "$client" cat agent.log loss.log
+    exit 1
+  }
+  wait_marker exit-live
+  docker kill "$server" >/dev/null
+  wait_marker exit-closed
+  echo 'Peer loss removed the TUN and left no internet route.'
+fi
