@@ -23,6 +23,7 @@ export FORTIS_DISPOSABLE_LAB=yes
 cd /test
 ./supervisor normal
 ./group
+./point_guest
 cd /test/keys
 ../segmented
 nft -f /etc/nftables.nft
