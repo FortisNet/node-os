@@ -44,3 +44,17 @@ The kernel comparison uses the earlier cached r0 build with the same source pin 
 ## Release preparation
 
 Follow the [kernel rebuild procedure](kernel.md#build-twice-in-clean-trees). Run `python3 tools/ci_build.py verify-kernel DIRECTORY` on the four kernel artifacts. The [offline snapshot builder](../tools/build_apk_snapshot.py) checks the artifact set and configuration before signing. The previous kernel fails that check. A new [signed snapshot and index pin](sources.md#signed-apk-repository) is required for the r1 VM kernel. Keep the signed release path intact.
+
+## Repeating the supervised worker checks
+
+Use an isolated development machine with the sibling Node checkout, a trusted disposable x86_64 VM root tarball, the verified OpenSSL 3.5.10 source archive in `.deps` and cached images `fortis-node-native-build:local-x86_64`, `fortis-disk-tools:qa-arm64` and `fortis-compat-qemu-boot:latest`. Run from this checkout.
+
+```sh
+sh tools/fortiswire/check.sh build/fortiswire-kernel /absolute/path/to/vm.tar
+```
+
+The [runner](../tools/fortiswire/check.sh) checks kernel provenance and compiles temporary static fixtures from the sibling source. It builds a disposable ext4 disk with ephemeral credentials. QEMU boots the same kernel without a NIC using snapshot-backed virtio block, virtio SCSI and NVMe devices. The [guest init](../tools/fortiswire/guest-init) checks TUN and driver configuration, runs the local supervisor, renewal and segmentation tests, then loads the forwarding policy. Each boot must report success. The firewall check confirms that the policy loads after the tests. It provides no evidence of live exit traffic or external leak protection.
+
+The script never installs a VPN daemon into the release image. It tests direct kernel boot. Firmware boot and cloud-provider qualification are separate checks.
+
+On 13 December 2026 the full runner passed all three disk configurations with Node revision `5629768` and the kernel above. Each guest exercised three bidirectional handovers with an independent local producer. The first SCSI experiment exposed a test-channel failure. The producer now reads the pause command before sending its final count and exiting. The corrected fixture passed the repeat boots and a clean rebuild.

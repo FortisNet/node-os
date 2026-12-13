@@ -1,0 +1,32 @@
+#!/bin/sh
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+exec >/dev/console 2>&1
+set -eu
+trap 'echo GUEST-FAILED; /bin/busybox poweroff -f' EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -o remount,rw /
+
+echo "Kernel $(uname -r)"
+test -c /dev/net/tun
+test ! -e /usr/bin/wg
+test ! -e /sys/module/wireguard
+busybox zcat /proc/config.gz > /tmp/config
+grep '^# CONFIG_WIREGUARD is not set$' /tmp/config
+for i in TUN NET_NS NET_UDP_TUNNEL INET IPV6; do grep "^CONFIG_$i=y" /tmp/config; done
+ip link set lo up
+echo 1 >/proc/sys/net/ipv4/conf/all/accept_local
+echo 0 >/proc/sys/net/ipv4/conf/all/rp_filter
+echo 0 >/proc/sys/net/ipv4/conf/default/rp_filter
+echo 1 >/proc/sys/net/ipv6/conf/default/disable_ipv6
+export FORTIS_DISPOSABLE_LAB=yes
+cd /test
+./supervisor normal
+./group
+cd /test/keys
+../segmented
+nft -f /etc/nftables.nft
+nft list chain inet fortis forward
+echo GUEST-PASSED
+trap - EXIT
+busybox poweroff -f
