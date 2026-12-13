@@ -15,6 +15,7 @@ on:
       - 'image/kernel/Dockerfile.disk'
       - 'tests/signed_apk_repository_test.py'
       - 'tests/stage_apk_snapshot_test.py'
+      - 'tests/sources_test.py'
       - 'tools/stage_apk_snapshot.py'
       - 'tools/build_apk_snapshot.py'
       - 'tools/stage_runtime_snapshot.py'
@@ -36,6 +37,8 @@ on:
       - 'tools/fetch_sources.py'
 permissions:
   contents: read
+env:
+  FORTIS_SOURCE_ARCHIVE_MIRROR: https://packages.fortisnet.io/node-os/sources/
 jobs:
   signed-apk-repository:
     name: Signed APK repository
@@ -43,8 +46,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Check HTTPS snapshot staging on loopback
-        run: python3 tests/stage_apk_snapshot_test.py
+      - name: Check source verification and HTTPS snapshot staging
+        run: |
+          python3 tests/sources_test.py
+          python3 tests/stage_apk_snapshot_test.py
       - name: Check package installation with networking disabled
         run: python3 tests/signed_apk_repository_test.py
   rebuild:
@@ -70,7 +75,8 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           export FORTIS_SOURCE_JOBS=$(nproc)
-          ./image/check-source.sh "$COMPONENT" "$PLATFORM" dist/source-check | tee -a "$GITHUB_STEP_SUMMARY"
+          ./image/check-source.sh "$COMPONENT" "$PLATFORM" dist/source-check
+          cat dist/source-check/first/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - name: Compare BusyBox APKs from both builds
         if: matrix.component == 'busybox'
         env:

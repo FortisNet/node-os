@@ -16,8 +16,9 @@ the VM and container candidates that replace the inherited packages.
 | `status` | An entry marked `planned` documents a candidate release. A `null` checksum means it has yet to be authenticated. The fetcher refuses planned entries. Remove `status` only when the pin is complete. |
 
 The `references` map points to [the gVisor runtime pin](../sandbox/gvisor_runtime.json)
-and [the Mbed TLS archive pin](../tools/fetch-mbedtls.sh). Keep the version
-and digest in the files that already control those inputs.
+and [the Mbed TLS fetch entry point](../tools/fetch-mbedtls.sh). The catalog
+pins the Mbed TLS archive. gVisor's separate runtime manifest pins the
+prebuilt sandbox runtime.
 
 ## Fetching a pinned archive
 
@@ -37,6 +38,16 @@ by the process leaves no partial file. Redirects must use HTTPS. The
 [offline tests](../tests/sources_test.py) substitute a local download and
 check these rules. Upstream authentication occurs when making the pin.
 Subsequent downloads are checked against that authenticated digest.
+
+Hosted builds set `FORTIS_SOURCE_ARCHIVE_MIRROR` to
+`https://packages.fortisnet.io/node-os/sources/`. FortisNet Packages stores
+the original upstream archives by SHA-256 alongside the published signed
+runtime snapshots. The fetcher checks mirrored and upstream downloads
+against the same repository pin. The mirror is the first network source
+when configured. Without it, fetch directly from the recorded upstream URL.
+
+Stage a verified archive on FortisNet Packages before using the new pin in
+hosted builds. See the [archive staging procedure](https://github.com/FortisNet/packages#mirror-pinned-upstream-archives).
 
 ## Updating a pin
 
