@@ -1,0 +1,84 @@
+Architecture,Package,Locked version,VM,Container,Installed bytes (reference),Direct consumers in VM or container (APK or ELF)
+x86_64,alpine-keys,2.6-r0,APK only,APK only,12961,
+x86_64,apk-tools,3.0.11-r0,APK only,APK only,115096,
+x86_64,busybox,1.37.0_p1-r0,yes,yes,850709,busybox-binsh busybox-suid
+x86_64,busybox-binsh,1.37.0_p1-r0,yes,yes,1,chrony chrony-common dhcpcd doas e2fsprogs-extra openssh-server
+x86_64,busybox-suid,1.37.0_p1-r0,yes,yes,14152,
+x86_64,ca-certificates-bundle,20261020-r0,yes,yes,178791,apk-tools
+x86_64,chrony,4.8-r7,yes,no,299256,
+x86_64,chrony-common,4.8-r7,yes,no,1698,chrony
+x86_64,crun,1.31-r100,yes,yes,725801,
+x86_64,dhcpcd,10.5.2-r1,yes,no,354997,
+x86_64,doas,6.8.2-r8,yes,yes,35037,
+x86_64,dosfstools,4.2-r2,yes,no,166128,
+x86_64,e2fsprogs,1.47.4-r100,yes,no,2230435,e2fsprogs-extra
+x86_64,e2fsprogs-extra,1.47.4-r100,yes,no,2781340,
+x86_64,e2fsprogs-libs,1.47.4-r100,yes,no,2393441,e2fsprogs e2fsprogs-extra
+x86_64,fortis-limine,12.11.3-r100,yes,no,885893,
+x86_64,fortis-linux,6.18.66-r0,yes,no,26613230,
+x86_64,gmp,6.3.0-r4,yes,yes,423880,nftables
+x86_64,jansson,2.15.0-r0,yes,yes,87832,
+x86_64,json-c,0.18-r1,yes,yes,63576,crun libnvme nvme-cli
+x86_64,libapk,3.0.11-r0,APK only,APK only,289608,apk-tools
+x86_64,libblkid,2.42.3-r1,yes,yes,203600,e2fsprogs e2fsprogs-extra libfdisk libmount partx
+x86_64,libcap2,2.78-r0,yes,yes,48616,chrony crun
+x86_64,libcom_err,1.47.4-r100,yes,no,39209,e2fsprogs e2fsprogs-extra e2fsprogs-libs
+x86_64,libcrypto3,3.5.10-r0,yes,yes,5226070,apk-tools libapk libnvme libssl3 openssh-keygen openssh-server ssl_client
+x86_64,libeconf,0.8.3-r0,yes,yes,65672,libblkid
+x86_64,libfdisk,2.42.3-r1,yes,no,276496,sfdisk
+x86_64,libmnl,1.0.5-r100,yes,yes,33346,libnftnl nftables
+x86_64,libmount,2.42.3-r1,yes,yes,293368,mount
+x86_64,libncursesw,6.6_p20260516-r0,yes,yes,342888,readline sfdisk
+x86_64,libnftnl,1.3.1-r100,yes,yes,275410,nftables
+x86_64,libnvme,1.16.2-r0,yes,no,178104,nvme-cli
+x86_64,libnvmemi,1.16.2-r0,yes,no,34664,nvme-cli
+x86_64,libseccomp,2.6.1-r0,yes,yes,171680,chrony crun
+x86_64,libsmartcols,2.42.3-r1,yes,no,120664,partx sfdisk
+x86_64,libssl3,3.5.10-r0,yes,yes,851832,libapk ssl_client
+x86_64,libuuid,2.42.3-r1,yes,no,30624,e2fsprogs e2fsprogs-extra libfdisk
+x86_64,mount,2.42.3-r1,yes,yes,38960,
+x86_64,musl,1.2.6-r100,yes,yes,798568,apk-tools busybox busybox-suid chrony crun dhcpcd doas dosfstools e2fsprogs e2fsprogs-extra e2fsprogs-libs fortis-limine gmp jansson json-c libapk libblkid libcap2 libcom_err libcrypto3 libeconf libfdisk libmnl libmount libncursesw libnftnl libnvme libnvmemi libseccomp libsmartcols libssl3 libuuid mount musl-utils nftables nvme-cli openssh-keygen openssh-server partx readline scanelf sfdisk ssl_client wireguard-tools-wg zlib
+x86_64,musl-utils,1.2.6-r3,yes,no,55421,
+x86_64,ncurses-terminfo-base,6.6_p20260516-r0,yes,yes,103017,libncursesw
+x86_64,nftables,1.1.6-r100,yes,yes,3486075,
+x86_64,nvme-cli,2.16-r1,yes,no,1259963,
+x86_64,openssh-keygen,10.3_p1-r100,yes,no,444790,openssh-server
+x86_64,openssh-server,10.3_p1-r100,yes,no,2372086,
+x86_64,openssh-server-common,10.3_p1-r2,yes,no,3542,openssh-server
+x86_64,partx,2.42.3-r1,yes,no,51248,
+x86_64,readline,8.3.3-r1,yes,yes,299476,nftables
+x86_64,scanelf,1.3.9-r1,yes,no,67504,musl-utils
+x86_64,sfdisk,2.42.3-r1,yes,no,84016,
+x86_64,ssl_client,1.37.0_p1-r0,yes,yes,14304,
+x86_64,wireguard-tools-wg,1.0.20260223-r100,yes,yes,105473,
+x86_64,zlib,1.4-r0,yes,yes,108376,apk-tools libapk openssh-server
+aarch64,alpine-keys,2.6-r0,no,APK only,12510,
+aarch64,apk-tools,3.0.11-r0,no,APK only,135248,
+aarch64,busybox,1.37.0_p1-r0,no,yes,928469,busybox-binsh busybox-suid
+aarch64,busybox-binsh,1.37.0_p1-r0,no,yes,1,doas
+aarch64,busybox-suid,1.37.0_p1-r0,no,yes,67320,
+aarch64,ca-certificates-bundle,20261020-r0,no,yes,178791,apk-tools
+aarch64,crun,1.31-r100,no,yes,733513,
+aarch64,doas,6.8.2-r8,no,yes,67693,
+aarch64,gmp,6.3.0-r4,no,yes,460616,nftables
+aarch64,jansson,2.15.0-r0,no,yes,132944,
+aarch64,json-c,0.18-r1,no,yes,67704,crun
+aarch64,libapk,3.0.11-r0,no,APK only,330488,apk-tools
+aarch64,libblkid,2.42.3-r1,no,yes,265064,libmount
+aarch64,libcap2,2.78-r0,no,yes,134744,crun
+aarch64,libcrypto3,3.5.10-r0,no,yes,4961766,apk-tools libapk libssl3 ssl_client
+aarch64,libeconf,0.8.3-r0,no,yes,135168,libblkid
+aarch64,libmnl,1.0.5-r100,no,yes,75490,libnftnl nftables
+aarch64,libmount,2.42.3-r1,no,yes,330248,mount
+aarch64,libncursesw,6.6_p20260516-r0,no,yes,396160,readline
+aarch64,libnftnl,1.3.1-r100,no,yes,324834,nftables
+aarch64,libseccomp,2.6.1-r0,no,yes,265760,crun
+aarch64,libssl3,3.5.10-r0,no,yes,868240,libapk ssl_client
+aarch64,mount,2.42.3-r1,no,yes,67544,
+aarch64,musl,1.2.6-r100,no,yes,914376,apk-tools busybox busybox-suid crun doas gmp jansson json-c libapk libblkid libcap2 libcrypto3 libeconf libmnl libmount libncursesw libnftnl libseccomp libssl3 mount nftables readline ssl_client wireguard-tools-wg zlib
+aarch64,ncurses-terminfo-base,6.6_p20260516-r0,no,yes,103017,libncursesw
+aarch64,nftables,1.1.6-r100,no,yes,3500051,
+aarch64,readline,8.3.3-r1,no,yes,352692,nftables
+aarch64,ssl_client,1.37.0_p1-r0,no,yes,67392,
+aarch64,wireguard-tools-wg,1.0.20260223-r100,no,yes,134065,
+aarch64,zlib,1.4-r0,no,yes,133008,apk-tools libapk
