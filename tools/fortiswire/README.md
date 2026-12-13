@@ -10,3 +10,23 @@ FW_FLUTTER_TEST=1 ../app-vpn/tool/fortiswire-internet.command
 The image includes the package root, base layout and BusyBox links. It uses Docker's kernel. This test covers userspace, the repository firewall with temporary rules, and transient static workers. It does not boot the cloud image or install a service. The test loads the firewall only inside a new gateway container. Never load this ruleset into the host namespace. There are no published ports. The client has only an internal network, while the gateway has a second network for internet traffic.
 
 For Linux-only checks, run `sh tools/fortiswire/internet-test.sh STATIC_PACKAGE LOCAL_IMAGE` using the matching architecture and the output from `sh vpn/point/build-static.sh aarch64 NEW_DIRECTORY` in Node. The script checks DNS and web forwarding counters, disconnect, reconnection and peer loss. The interactive launcher skips forced peer loss. Disposable sessions expire after four minutes and containers after 30 minutes.
+
+## Temporary cloud test
+
+Use only on an approved, dedicated x86-64 Node OS test droplet with the standard drop-policy firewall, no active forwarding, an idle UDP port 41202, TUN, nftables NAT, and passwordless doas for the alpine operator. Verify the host key independently before recording it. The operator needs a stable public IPv4 address shared by SSH and the Docker client. Use trusted builds from the same Node revision for both architectures. The local client uses the Docker image described above to set routes in its own namespace.
+
+From the Node checkout, build both packages into new directories with the cached native build images, then switch to Node OS.
+
+```sh
+sh vpn/point/build-static.sh aarch64 "$PWD/build/exit-client"
+sh vpn/point/build-static.sh x86_64 "$PWD/build/exit-server"
+cd ../node-os
+sh tools/fortiswire/staging-test.sh "$DROPLET_IP" "$PINNED_HOSTS" "$SSH_IDENTITY" \
+  ../node/build/exit-client ../node/build/exit-server
+```
+
+The script verifies package manifests, transfers only the server binary, gateway script and disposable server credentials with the public client pin over strict SSH, and checks the uploaded hashes. The CA private key and client private key stay local. The Linux client allows only the droplet's UDP endpoint on its outer interface. All inner DNS and HTTPS traffic goes through FortisWire. The gateway permits UDP DNS to 1.1.1.1 and public IPv4 TCP 443. The test uses an example.com HTTPS request. It leaves the existing host services and persistent firewall configuration alone.
+
+The automated run exercises the Flutter dashboard and checks positive gateway counters for DNS, HTTPS, established returns and masquerade. It then stops the temporary gateway during an active connection and checks removal of the Linux client route. Set `FW_FLUTTER_TEST=run` to use the interactive Flutter Debug app instead of automated tests. Connect promptly and quit the app when finished. The gateway loop expires after roughly three minutes, even with an open app.
+
+The remote helper enables forwarding on eth0 and the transient TUN only. It restores eth0 forwarding to zero and deletes only its tagged rules and NAT table on exit. The local launcher checks for residual state and removes the temporary directory. After a hard interruption, verify the UDP socket, forwarding settings, tagged rules and /run/fwtest directory on the test host before retrying. Never flush the host ruleset. This is a disposable staging check, with no service installation or automatic renewal.
