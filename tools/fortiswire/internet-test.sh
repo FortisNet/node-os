@@ -12,8 +12,12 @@ docker image inspect "$os" >/dev/null
 docker run --rm --network none --cap-drop ALL --entrypoint /bin/busybox "$os" sh -ec 'grep -qx ID=fortis-node-os /etc/os-release && ! command -v wg'
 docker run --rm --network none --cap-drop ALL -v "$pkg:/pkg:ro" -w /pkg "$image" sha256sum -c SHA256SUMS
 tmp=$(mktemp -d)
-client= server= front=
+client= server= front= relay=
 cleanup() {
+  if test -n "$relay"; then
+    kill "$relay" 2>/dev/null || true
+    wait "$relay" 2>/dev/null || true
+  fi
   if test -n "$client"; then docker rm -f "$client" >/dev/null || true; fi
   if test -n "$server"; then docker rm -f "$server" >/dev/null || true; fi
   if test -n "$front"; then docker network rm "$front" >/dev/null || true; fi
@@ -48,7 +52,16 @@ for id in "$client" "$server"; do
 done
 install_file "$server" "$tmp/server.key" server.key
 install_file "$server" "$tmp/client.pem" client-1.pem
-install_file "$server" "$pkg/fortiswired" fortiswired
+gateway=$pkg
+web_ports='{ 80, 443 }'
+if test "${FW_FLUTTER_TEST:-0}" = emulator; then
+  web_ports=443
+  if test -n "${FW_LAB_GATEWAY:-}"; then
+    gateway=$(cd "$FW_LAB_GATEWAY" && pwd)
+    (cd "$gateway"; grep -Eq '^[0-9a-f]{64}  fortiswired$' SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+  fi
+fi
+install_file "$server" "$gateway/fortiswired" fortiswired
 install_file "$client" "$tmp/client.pem" client.pem
 install_file "$client" "$tmp/client.key" client.key
 install_file "$client" "$pkg/fortis-link" fortis-link
@@ -62,7 +75,7 @@ insert rule inet fortis input iifname "fwpoint0" drop
 add rule inet fortis input ip saddr $local ip daddr $peer udp dport 41202 accept
 add rule inet fortis forward iifname "fwpoint0" ip daddr { 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/3 } drop
 add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 ip daddr 1.1.1.1 udp dport 53 counter name outbound_dns accept
-add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 tcp dport { 80, 443 } counter name outbound_tcp accept
+add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 tcp dport $web_ports counter name outbound_tcp accept
 add rule inet fortis forward iifname "$uplink" oifname "fwpoint0" ip daddr 192.0.2.1 ct state established accept
 table ip fw_exit {
   chain post {
@@ -73,6 +86,48 @@ table ip fw_exit {
 RULES
 docker exec -i "$server" nft -f - <"$tmp/exit.nft"
 docker exec -d "$server" sh -ec 'exec ./fortiswired --exit "$1" 41202 "$2" 2>server.log' sh "$peer" "$local"
+if test "${FW_FLUTTER_TEST:-0}" = emulator; then
+  test "${FW_EMULATOR:-}" = emulator-5584
+  device() { adb -s "$FW_EMULATOR" "$@"; }
+  device emu avd name | tr -d '\r' | grep -qx FortisLab
+  test "$(device shell getprop ro.hardware | tr -d '\r')" = ranchu
+  package=io.fortisnet.fortis_vpn
+  install_file "$client" tools/fortiswire/android_relay.py relay.py
+  python3 -B tools/fortiswire/android_relay.py "$client" "$peer" &
+  relay=$!
+  echo device >"$tmp/scope"
+  echo 10.0.2.2 >"$tmp/endpoint"
+  device shell run-as "$package" mkdir -p no_backup/wire
+  for file in ca.pem server.pem client.pem client.key endpoint scope; do
+    device shell -T "run-as $package sh -c 'umask 077; cat > no_backup/wire/$file'" <"$tmp/$file"
+  done
+  kill -0 "$relay"
+  device shell am start -W -n "$package/.MainActivity"
+  echo 'Connect in FortisLab. Type status, sample, revoke or restore. Press Enter to finish.'
+  while read -r action; do
+    case "$action" in
+      "") break ;;
+      revoke) docker exec "$server" touch revoked-1 ;;
+      restore) docker exec "$server" rm -f revoked-1 ;;
+      status)
+        docker exec "$server" cat server.log
+        docker exec "$server" nft list counter inet fortis outbound_tcp
+        docker exec "$server" nft list counter inet fortis outbound_dns
+        device shell ip addr show tun0 | head -1
+        docker exec -i "$server" sh -s fwpoint0 "$uplink" <tools/fortiswire/link-snapshot.sh || echo 'No active gateway tunnel' ;;
+      sample) docker exec -i "$server" sh -s 10 <tools/fortiswire/gateway-sample.sh || echo 'No stable 10-second interval' ;;
+      *) echo 'Choose status, sample, revoke, restore or Enter' ;;
+    esac
+  done
+  device shell am force-stop "$package"
+  device shell run-as "$package" rm -rf no_backup/wire
+  docker exec "$server" cat server.log
+  docker exec "$server" grep -q '^Private point active$' server.log
+  for counter in outbound_dns outbound_tcp; do
+    docker exec "$server" nft list counter inet fortis "$counter" | grep -E 'packets [1-9][0-9]* '
+  done
+  exit
+fi
 docker exec -d "$client" sh -ec 'exec python3 -B /point/agent.py client --internet --binary ./fortis-link --credentials . --local "$1" 41207 --peer "$2" 41202 --tun --control /run/fw/control 2>agent.log' sh "$local" "$peer"
 docker exec "$client" python3 -B /point/exit_check.py || {
   docker exec "$server" cat server.log

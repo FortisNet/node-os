@@ -40,3 +40,19 @@ Type `steady` to run five independent checks at least six seconds apart. The hel
 Type `outage` to check the exit, pause only the temporary FortisWire gateway, wait for the probe to time out and restart the worker with the same pins. The helper checks the exit address again and verifies that Android kept the same TUN interface index. It exits on a failed assertion and cleans up. The original staging timeout continues during the pause. An isolated timeout does not establish absence of leaks on every network or after process death.
 
 The Android launcher defaults to full-emulator mode. `FW_ANDROID_SCOPE=app` selects the original single-app mode. When using the staging script directly the default is app-only. The full test relies on Android's ranchu emulator hardware profile. Only the test Android user changes routing. Full-emulator traffic includes background services and counts against cloud bandwidth.
+
+### Android without a cloud deployment
+
+On Apple Silicon, use the same local ARM64 Node OS image and Android SDK as above. Run from Node OS with the sibling checkouts available.
+
+```sh
+sh ../app-vpn/tool/fortiswire-android.sh --local
+```
+
+This creates a fresh FortisLab emulator. Only this emulator receives the disposable certificate and key. Press **Connect** and accept the Android test VPN request. The Android app reports the negotiated cipher and its HTTPS result. A UDP relay bound to Mac loopback port 41202 carries encrypted datagrams between the emulator and an isolated Docker client namespace. The gateway still checks the pinned certificate and source. Only DNS to 1.1.1.1 and public TCP 443 can be forwarded from the emulator. A desktop and local gateway can share a public IP. Inspect gateway counters when verifying the route.
+
+In the launch terminal, enter **status** for the session log, firewall counters and queue information. Enter **revoke** to suspend slot 1, then **restore** within a few seconds to exercise automatic recovery. Check that the Android TUN index holds while the gateway creates a new authenticated session. After retry exhaustion, disconnect and reconnect manually. Press Enter on an empty line to terminate and remove the lab.
+
+**sample** takes two readings ten seconds apart inside the disposable gateway. The [sampler](gateway-sample.sh) reads cgroup v2 CPU microseconds and current memory bytes for the whole container, including helpers. Divide the CPU delta by elapsed microseconds for the average fraction of one core. Memory readings are snapshots. TUN counters cover inner packets. Discard rows on error or a changed interface index. The [link snapshot](link-snapshot.sh) reports MTU, queue counts and drops without modifying the NIC, kernel or host routing. These virtual devices use Docker's kernel. Measure each provider before changing queue or IRQ settings.
+
+To test the fallback cipher, run `FW_LAB_ARCH=aarch64 sh vpn/point/build-cipher-lab.sh NEW_DIRECTORY` in Node and set `FW_LAB_GATEWAY` to the absolute path of the generated `chacha` subdirectory when starting the local emulator. Use only a trusted local build. The checksum detects file changes and does not authenticate the builder.
