@@ -480,7 +480,7 @@ docker run --rm --platform "$tool_platform" --network none \
     : > none
     python3 /image/trim_packages.py /mnt/root/lib/apk/db/installed /mnt/root/etc/apk/world none why plan >/dev/null
     cp plan/packages.tsv "/out/$OUTPUT_NAME.packages.tsv"
-    for path in /usr/bin/ssh /usr/bin/sgdisk /usr/share/zoneinfo/UTC; do
+    for path in /usr/bin/wg /usr/bin/wg-quick /usr/bin/ssh /usr/bin/sgdisk /usr/share/zoneinfo/UTC; do
       [ ! -e "/mnt/root$path" ] || { echo "$path is still in the image" >&2; exit 1; }
     done
 
@@ -520,7 +520,7 @@ docker run --rm --platform "$tool_platform" --network none \
       printf "container_os_updates=image-replacement\n" >> /mnt/root/etc/fortis-image
     fi
     chmod 644 /mnt/root/etc/fortis-image
-    for path in /usr/bin/crun /usr/bin/wg /usr/sbin/nft /usr/libexec/fortis/native-controller \
+    for path in /usr/bin/crun /usr/sbin/nft /usr/libexec/fortis/native-controller \
       /usr/libexec/fortis/fortis-keyd /usr/sbin/fortis \
       /usr/share/fortis/node-release/fortis-node; do
       [ -e "/mnt/root$path" ] || [ -L "/mnt/root$path" ] || { echo "Missing $path in image" >&2; exit 1; }

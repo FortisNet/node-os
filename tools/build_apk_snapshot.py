@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
+from tools.ci_build import verify_kernel
 from tools.fetch_sources import ROOT, verify_archive
 from tools.package_userspace import write_packages
 from tools.stage_apk_snapshot import ARCHITECTURES, package_filenames
@@ -24,6 +25,9 @@ def apk(*args):
 def build_snapshot(architecture, inputs, vendor, aports, vendor_keys, signing_key, public_key, output,
                    vm_busybox=None):
     locks = package_filenames(LOCKS / f"{architecture}.tsv")
+    if architecture == "x86_64":
+        # Reject a stale kernel before signing any package for this snapshot.
+        verify_kernel(ROOT, inputs / "linux")
     if vm_busybox is not None and architecture != "x86_64":
         raise ValueError("the reduced BusyBox package is for the x86_64 VM")
     vendor_keys = vendor_keys.resolve()
@@ -65,7 +69,7 @@ def build_snapshot(architecture, inputs, vendor, aports, vendor_keys, signing_ke
             limine.unlink()
         else:
             subprocess.run([ROOT / "image/kernel/package-kernel.sh",
-                            inputs / "linux", "0", repo, signing_key], check=True)
+                            inputs / "linux", "1", repo, signing_key], check=True)
         for directory in new:
             for package in directory.glob("*.apk"):
                 with package.open("rb") as source, (repo / package.name).open("xb") as target:

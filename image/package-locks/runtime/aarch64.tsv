@@ -23,5 +23,4 @@ ncurses-terminfo-base	6.6_p20260516-r100
 nftables	1.1.6-r101
 readline	8.3.3-r100
 ssl_client	1.37.0_p1-r100
-wireguard-tools-wg	1.0.20260223-r101
 zlib	1.4-r100

@@ -66,13 +66,13 @@ MLDSA_SOURCES := $(addprefix $(MLDSA)/,sign.c packing.c polyvec.c poly.c ntt.c r
 MLDSA_DEFINES := -DDILITHIUM_MODE=5 -Drandombytes=fortis_mldsa_randombytes
 CRYPTO_LIBS := $(BUILD)/libfortis_sqisign.a $(BUILD)/libfortis_mldsa.a
 
-ORCHESTRATOR_SOURCES := $(addprefix orchestrator/,native_update.cpp node_keeper.cpp acme_client.cpp page_server.cpp release_ledger.cpp backup.cpp release_fetch.cpp update_plan.cpp pages.cpp first_boot.cpp cloud_metadata.cpp console.cpp firewall.cpp maintenance_cache.cpp cache_https.cpp wireguard.cpp wireguard_leases.cpp wireguard_stats.cpp sandbox_report.cpp)
+ORCHESTRATOR_SOURCES := $(addprefix orchestrator/,native_update.cpp node_keeper.cpp acme_client.cpp page_server.cpp release_ledger.cpp backup.cpp release_fetch.cpp update_plan.cpp pages.cpp first_boot.cpp cloud_metadata.cpp console.cpp firewall.cpp maintenance_cache.cpp cache_https.cpp sandbox_report.cpp)
 SANDBOX_SOURCES := sandbox/sandbox_spec.cpp sandbox/sandbox_manager.cpp
 LIB_SOURCES := lib/bounded_json.cpp lib/outbound_https.cpp lib/sandbox_socket.cpp
 # What the node copies (docs/fortis-did.md, section 12), and the key service.
 KEYS_CLIENT_SOURCES := $(addprefix keys/client/,key_algorithms.cpp randomness.cpp mldsa87.cpp sqisign_v.cpp secp256k1.cpp key_client.cpp socket_io.cpp key_log.cpp)
 KEYS_SOURCES := $(addprefix keys/,key_service.cpp key_store.cpp secret_memory.cpp signing_log.cpp)
-TEST_SOURCES := tests/cloud_metadata_test.cpp tests/firewall_test.cpp tests/release_ledger_test.cpp tests/update_plan_test.cpp tests/maintenance_cache_test.cpp tests/wireguard_stats_test.cpp tests/wireguard_leases_test.cpp tests/sandbox_spec_test.cpp tests/parser_fuzz.cpp tests/keys_test.cpp tests/key_client_tool.cpp
+TEST_SOURCES := tests/cloud_metadata_test.cpp tests/firewall_test.cpp tests/release_ledger_test.cpp tests/update_plan_test.cpp tests/maintenance_cache_test.cpp tests/sandbox_spec_test.cpp tests/parser_fuzz.cpp tests/keys_test.cpp tests/key_client_tool.cpp
 # How long `make fuzz` runs.
 FUZZ_SECONDS ?= 60
 SOURCES := $(ORCHESTRATOR_SOURCES) $(SANDBOX_SOURCES) $(LIB_SOURCES) $(KEYS_CLIENT_SOURCES) $(KEYS_SOURCES) $(TEST_SOURCES)
@@ -152,10 +152,6 @@ $(BUILD)/update_plan_test: $(call object,tests/update_plan_test.cpp orchestrator
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS_LIBS) -pthread -o $@
 $(BUILD)/maintenance_cache_test: $(call object,tests/maintenance_cache_test.cpp orchestrator/maintenance_cache.cpp)
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) -pthread -o $@
-$(BUILD)/wireguard_stats_test: $(call object,tests/wireguard_stats_test.cpp orchestrator/wireguard_stats.cpp)
-	$(CXX) $(CXXFLAGS) $(filter %.o,$^) -pthread -o $@
-$(BUILD)/wireguard_leases_test: $(call object,tests/wireguard_leases_test.cpp orchestrator/wireguard_leases.cpp orchestrator/wireguard_stats.cpp) $(MBEDTLS_LIBS)
-	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS)/library/libmbedcrypto.a -pthread -o $@
 $(BUILD)/fortis-keyd: $(call object,$(KEYS_SOURCES) $(KEYS_CLIENT_SOURCES)) $(CRYPTO_LIBS) $(MBEDTLS_LIBS)
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(CRYPTO_LIBS) $(MBEDTLS)/library/libmbedcrypto.a -pthread -o $@
 # A node stand-in for the service test: it uses the client library as the node does.
@@ -176,14 +172,12 @@ fuzz: $(BUILD)/parser_fuzz
 $(BUILD)/cloud_metadata_test: $(call object,tests/cloud_metadata_test.cpp orchestrator/cloud_metadata.cpp orchestrator/first_boot.cpp lib/outbound_https.cpp) $(MBEDTLS_LIBS)
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS_LIBS) -pthread -o $@
 
-unit-tests: $(BUILD)/cloud_metadata_test $(BUILD)/firewall_test $(BUILD)/release_ledger_test $(BUILD)/update_plan_test $(BUILD)/maintenance_cache_test $(BUILD)/wireguard_stats_test $(BUILD)/wireguard_leases_test $(BUILD)/sandbox_spec_test $(BUILD)/keys_test
+unit-tests: $(BUILD)/cloud_metadata_test $(BUILD)/firewall_test $(BUILD)/release_ledger_test $(BUILD)/update_plan_test $(BUILD)/maintenance_cache_test $(BUILD)/sandbox_spec_test $(BUILD)/keys_test
 	$(BUILD)/cloud_metadata_test
 	$(BUILD)/firewall_test
 	$(BUILD)/release_ledger_test
 	$(BUILD)/update_plan_test
 	$(BUILD)/maintenance_cache_test
-	$(BUILD)/wireguard_stats_test
-	$(BUILD)/wireguard_leases_test
 	$(BUILD)/sandbox_spec_test
 	$(BUILD)/keys_test
 	python3 tests/crypto_vectors_test.py $(BUILD)/keys_test
@@ -213,7 +207,7 @@ tool-tests: all $(BUILD)/key_client_tool $(BUILD)/fortis-provision
 	python3 tests/backup_plan_test.py
 	shellcheck tools/run-backup-plan.sh image/migrate-vm-state.sh image/files/vm-sandbox.sh
 	shellcheck tools/build-musl-toolchain.sh tools/build-runtime-candidates.sh image/stage-runtime-library.sh image/ca-certificates-bundle/compile.sh image/openssl/compile.sh image/util-linux/compile.sh image/zlib/compile.sh image/chrony/compile.sh image/dhcpcd/compile.sh image/doas/compile.sh image/dosfstools/compile.sh image/gmp/compile.sh image/jansson/compile.sh image/json-c/compile.sh image/libcap/compile.sh image/libeconf/compile.sh image/libseccomp/compile.sh image/ncurses/compile.sh image/nvme-cli/compile.sh
-	shellcheck image/build-source.sh image/check-source.sh image/install-signed-root.sh image/select-package-lock.sh image/apply-snapshot-root.sh image/link-busybox-applets.sh image/prepare-image-root.sh image/prepare-fortis-layout.sh image/assemble-snapshot-candidate.sh image/busybox/compile.sh image/busybox/package-busybox.sh image/crun/compile.sh image/e2fsprogs/compile.sh image/limine/compile.sh image/musl/compile.sh image/nftables/compile.sh image/openssh/compile.sh image/wireguard-tools/compile.sh image/kernel/build-kernel.sh image/kernel/compile-x86.sh image/kernel/install-kernel.sh image/kernel/create-disk.sh image/kernel/prepare-vm-root.sh image/kernel/package-kernel.sh image/test-boot.sh image/test-vm-replacement.sh tools/fetch-mbedtls.sh tools/fetch-openssl.sh tools/pin-node-release.sh image/build-dev-image.sh image/build-image.sh image/fetch-node-release.sh image/test-container.sh image/files/fortis image/files/container-start.sh image/files/manage-native-node.sh image/files/run-native-service.sh image/files/fortis-native.openrc image/files/fortis-grow-root.openrc image/files/grow-root.sh image/files/vm-start.sh image/files/vm-provision.sh image/files/mount-state-volume.sh build-release.sh sign-release.sh tools/sign-apk-snapshot.sh tools/sign-runtime-snapshot.sh sandbox/test-linux-sandboxes.sh
+	shellcheck image/build-source.sh image/check-source.sh image/install-signed-root.sh image/select-package-lock.sh image/apply-snapshot-root.sh image/link-busybox-applets.sh image/prepare-image-root.sh image/prepare-fortis-layout.sh image/assemble-snapshot-candidate.sh image/busybox/compile.sh image/busybox/package-busybox.sh image/crun/compile.sh image/e2fsprogs/compile.sh image/limine/compile.sh image/musl/compile.sh image/nftables/compile.sh image/openssh/compile.sh image/kernel/build-kernel.sh image/kernel/compile-x86.sh image/kernel/install-kernel.sh image/kernel/create-disk.sh image/kernel/prepare-vm-root.sh image/kernel/package-kernel.sh image/test-boot.sh image/test-vm-replacement.sh tools/fetch-mbedtls.sh tools/fetch-openssl.sh tools/pin-node-release.sh image/build-dev-image.sh image/build-image.sh image/fetch-node-release.sh image/test-container.sh image/files/fortis image/files/container-start.sh image/files/manage-native-node.sh image/files/run-native-service.sh image/files/fortis-native.openrc image/files/fortis-grow-root.openrc image/files/grow-root.sh image/files/vm-start.sh image/files/vm-provision.sh image/files/mount-state-volume.sh build-release.sh sign-release.sh tools/sign-apk-snapshot.sh tools/sign-runtime-snapshot.sh sandbox/test-linux-sandboxes.sh
 test: unit-tests tool-tests
 
 # For the gate: what to lint and analyse, and with which flags.

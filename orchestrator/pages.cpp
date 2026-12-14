@@ -236,11 +236,9 @@ std::string NodeServices(const HostFacts& facts) {
   std::string items;
   for (const auto& service : facts.services) {
     if (service.enabled) ++on;
-    const bool answering = service.id == "wireguard" ? facts.wireguard_ready : serving;
-    const char* dot = !service.enabled ? "off" : answering ? "ok" : "idle";
+    const char* dot = !service.enabled ? "off" : serving ? "ok" : "idle";
     // Current nodes serve service information pages even when a service is off.
-    const bool linked =
-        service.id == "wireguard" || (serving && !service.link.empty() && (service.enabled || !service.id.empty()));
+    const bool linked = serving && !service.link.empty() && (service.enabled || !service.id.empty());
     const std::string open =
         linked ? "<a class=\"service\" href=\"" + Escape(service.link) + "\">" : std::string("<div class=\"service\">");
     items += std::string("<li class=\"") + (service.enabled ? "on" : "off") + "\">" + open + "<span class=\"dot " +
@@ -249,11 +247,6 @@ std::string NodeServices(const HostFacts& facts) {
              (linked ? "</a>" : "</div>") + "</li>";
   }
   std::string body = "<ul class=\"services\">" + items + "</ul>";
-  // WireGuard is the host's own row and is always listed. The other rows come
-  // from the node's report, so say when that report is missing.
-  if (std::none_of(facts.services.begin(), facts.services.end(),
-                   [](const auto& service) { return service.id != "wireguard"; }))
-    body = "<p class=\"note\">Service report unavailable.</p>" + body;
   return Section("services", "Node services",
                  std::to_string(on) + " OF " + std::to_string(facts.services.size()) + " ENABLED", body);
 }
@@ -433,8 +426,7 @@ std::string RenderNodeJson(const HostFacts& facts) {
   for (const auto& service : facts.services) {
     if (out.back() != '[') out += ',';
     out += "{\"name\":" + Quote(service.name) + ",\"enabled\":" + (service.enabled ? "true" : "false");
-    if (!service.description.empty() && service.id != "wireguard")
-      out += ",\"description\":" + Quote(service.description);
+    if (!service.description.empty()) out += ",\"description\":" + Quote(service.description);
     if (!service.id.empty())
       out += ",\"id\":" + Quote(service.id) + ",\"page\":" + Quote(service.link) + ",\"api\":" + Quote(service.api);
     out += '}';

@@ -66,6 +66,12 @@ class KernelConfigTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, option):
                 check_config(self.config, self.root)
 
+    def test_userspace_tunnel_support(self):
+        config = parse_config(KERNEL_DIR / "config.x86_64")
+        self.assertEqual(config["CONFIG_WIREGUARD"], "n")
+        for option in ("INET", "IPV6", "NET_NS", "TUN", "NET_UDP_TUNNEL"):
+            self.assertEqual(config["CONFIG_" + option], "y", option)
+
     def test_committed_config_satisfies_all_reason_files(self):
         self.assertEqual(check_config(KERNEL_DIR / "config.x86_64", KERNEL_DIR), [])
 

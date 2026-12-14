@@ -61,7 +61,8 @@ printf 'image=fortis-node-os\narchitecture=%s\ncommit=%s\nmodified=%s\nbuilt=%s\
   "$(digest "$out/native-controller")" "$(digest "$out/fortis-keyd")" > "$out/build-info"
 cat > "$out/Dockerfile" <<EOF
 FROM $base
-RUN apk add --no-cache wireguard-tools-wg=1.0.20260223-r0 '!ifupdown-ng-wireguard'
+# Older published bases may still include the retired CLI.
+RUN if apk info -e wireguard-tools-wg >/dev/null; then apk --no-network del wireguard-tools-wg; fi && test ! -e /usr/bin/wg && test ! -e /usr/bin/wg-quick
 COPY --chmod=644 nftables.nft /etc/nftables.nft
 COPY --chmod=755 native-controller /usr/libexec/fortis/native-controller
 COPY --chmod=755 fortis-keyd /usr/libexec/fortis/fortis-keyd

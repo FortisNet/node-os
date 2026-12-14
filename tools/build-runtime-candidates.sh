@@ -24,7 +24,7 @@ output=$(CDPATH='' cd -- "$2" && pwd)
 export FORTIS_RUNTIME_ARTIFACTS="$output"
 export FORTIS_BUSYBOX_PROFILE=default
 
-for component in ca-certificates-bundle gmp jansson json-c libcap libeconf   libseccomp musl util-linux zlib openssl doas ncurses busybox crun nftables wireguard-tools; do
+for component in ca-certificates-bundle gmp jansson json-c libcap libeconf   libseccomp musl util-linux zlib openssl doas ncurses busybox crun nftables; do
   "$root/image/build-source.sh" "$component" "$toolchain" "$output/$component"
 done
 if [ "$architecture" = x86_64 ]; then

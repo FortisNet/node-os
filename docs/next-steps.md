@@ -30,7 +30,7 @@ The release pipeline now uses the immutable snapshot introduced in Step 2.
 
 Keep Alpine's layout and tools for now, but stop taking binaries from Alpine's servers at build time.
 
-1. List what stays in the image and where each comes from: the kernel, the C library (musl), the bootloader, OpenSSH, `crun`, `nftables` and its libraries, the WireGuard tool, `e2fsprogs`, and gVisor for the sandbox.
+1. List what stays in the image and where each comes from: the kernel, the C library (musl), the bootloader, OpenSSH, `crun`, `nftables` and its libraries, `e2fsprogs`, and gVisor for the sandbox.
 2. For each, pin a source release by hash in the repository, as [gvisor_runtime.json](../sandbox/gvisor_runtime.json) and the Mbed TLS archive already are.
 3. Build them in a container whose own image is pinned, and keep the results in a package repository that we publish and sign. An image build installs from that repository only.
 4. Build the kernel from our own configuration, with only the drivers and features a host uses.
@@ -65,7 +65,7 @@ Do not replace:
 
 - **Cryptography and TLS.** Use upstream cryptography. OpenSSL handles inbound server TLS; Mbed TLS handles outbound HTTPS.
 - **SSH.** If operators log in remotely, keep OpenSSH or another audited server.
-- **The kernel, the C library, the bootloader, `crun`, gVisor, `nftables`, WireGuard's kernel side.** Built from pinned sources in step 2, not rewritten.
+- **The kernel, the C library, the bootloader, `crun`, gVisor, `nftables`.** Built from pinned sources in step 2, not rewritten.
 
 Done when: an image boots to a healthy node with our init as process 1 and no OpenRC, on every provider the images support, in the same disposable-machine tests the images pass today.
 

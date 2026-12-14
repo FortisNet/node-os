@@ -10,6 +10,15 @@ their own history in the node repository.
 
 ## Unreleased
 
+### Removed
+
+- Removed the optional WireGuard service, dashboard, CLI, firewall hooks,
+  userspace tools and x86_64 VM driver. Operators must migrate clients,
+  revoke outstanding leases and disable the old service before upgrading.
+  Existing data volumes and keys are not erased. The IPs tab is now 9,
+  with 0 retained as a shortcut. No replacement VPN is enabled.
+  [Kernel checks and upgrade scope](docs/fortiswire-kernel-check.md)
+
 ## [0.9.0] - 2026-12-13
 
 Node OS images bundle signed FortisNet Node `0.0.9`.
@@ -143,7 +152,7 @@ Node OS images bundle signed FortisNet Node `0.0.1`.
 
 - Managed WireGuard peer leases, renewal, traffic limits, and a host dashboard.
   The pilot starts disabled. Mobile enrollment requires a compatible node
-  release. [WireGuard operator guide](docs/wireguard.md)
+  release.
 - The `fortis` operator console and service controls for compatible node
   releases. The console shows the running release, identity, services, and
   host health. [Operator guide](docs/operating.md)

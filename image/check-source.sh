@@ -9,7 +9,7 @@ component=$1 platform=$2 output=$3
 case "$platform" in linux/amd64|linux/arm64) ;; *) exit 2 ;; esac
 case "$component" in
   ca-certificates-bundle) dockerfile=$here/kernel/Dockerfile.disk ;;
-  busybox|chrony|crun|dhcpcd|doas|dosfstools|e2fsprogs|gmp|jansson|json-c|libcap|libeconf|libseccomp|musl|ncurses|nftables|nvme-cli|openssh|openssl|util-linux|wireguard-tools|zlib) toolchain=$("$here/../tools/build-musl-toolchain.sh" "${platform#linux/}") ;;
+  busybox|chrony|crun|dhcpcd|doas|dosfstools|e2fsprogs|gmp|jansson|json-c|libcap|libeconf|libseccomp|musl|ncurses|nftables|nvme-cli|openssh|openssl|util-linux|zlib) toolchain=$("$here/../tools/build-musl-toolchain.sh" "${platform#linux/}") ;;
   limine)
     compiler=$("$here/../tools/build-musl-toolchain.sh" "${platform#linux/}")
     compiler_tag=fortis-source-toolchain:${compiler#sha256:}

@@ -13,7 +13,6 @@
 #include "release_ledger.h"
 #include "sandbox_report.h"
 #include "update_plan.h"
-#include "wireguard.h"
 #include <arpa/inet.h>
 #include <fstream>
 #include <iostream>
@@ -152,7 +151,6 @@ struct Settings {
   // from it by itself.
   std::string channel = "stable";
   bool allow_unsigned_local = false;
-  bool wireguard_enabled = false;
   bool auto_update = true, maintenance_cache = MaintenanceCache::kDefaultEnabled;
   unsigned update_check_seconds = 600, update_delay_seconds = 300;
   fs::path readiness_token;
@@ -483,7 +481,6 @@ Settings Configure(const fs::path& path, bool stopping) {
     SafePath(c.readiness_token);
     Require(c.https, "authenticated readiness requires HTTPS");
   }
-  c.wireguard_enabled = Integer(c.Value("FORTIS_NATIVE_WIREGUARD", "0"), 1) != 0;
   c.require_mount = Integer(c.Value("FORTIS_NATIVE_REQUIRE_MOUNT", "1"), 1) != 0;
   Require(!c.require_mount || c.runtime_state == "/run/fortis-node",
           "production container state must use its dedicated runtime directory");
@@ -655,12 +652,8 @@ NodeContainer NodeRuntime(const Settings& c) {
   environment.erase("FORTIS_DATA_BACKUP_FD");
   environment.erase("FORTIS_FIREWALL_AUDIT_FD");
   environment.erase("FORTIS_FIREWALL_AUDIT_STATS");
+  // Never forward a legacy helper path from a persisted environment.
   environment.erase("FORTIS_WIREGUARD_SOCKET");
-  // The helper behind the socket needs root, and so does its directory under
-  // /run. A controller without root (a development run, the tests) has no
-  // helper to offer, and the node then leaves its WireGuard routes out.
-  const bool wireguard_socket = c.https && geteuid() == 0;
-  if (wireguard_socket) environment["FORTIS_WIREGUARD_SOCKET"] = wireguard::kSocketPath;
   environment["FORTIS_KV_DIR"] = "/data";
   environment["FORTIS_KV_LOCK_MODE"] = "native";
   environment.try_emplace("FORTIS_CA_BUNDLE_PATH", "/etc/ssl/certs/ca-certificates.crt");
@@ -687,10 +680,6 @@ NodeContainer NodeRuntime(const Settings& c) {
     node.mounts.push_back(std::move(control));
   }
   if (!c.sandbox_spool.empty()) node.mounts.push_back(Bound("/var/lib/fortis-sandbox-spool", c.sandbox_spool, true));
-  if (wireguard_socket) {
-    wireguard::PrepareSocketDirectory();
-    node.mounts.push_back(Bound(wireguard::kSocketDirectory, wireguard::kSocketDirectory, false));
-  }
   if (c.https) {
     node.mounts.push_back(Bound("/certificates", c.Value("FORTIS_NATIVE_CERTIFICATES"), false));
     node.mounts.push_back(Bound("/acme", c.Value("FORTIS_NATIVE_ACME_CHALLENGES"), false));
@@ -1667,12 +1656,6 @@ HostFacts Controller::Facts(std::string_view state) {
   RefreshDashboard(dashboard, selected, worker.value_or(""), running);
   const auto& details = *dashboard.details;
   facts.services = dashboard.services;
-  const auto wireguard_kernel = c_.root / "wireguard/kernel-available";
-  const bool unsupported = fs::is_regular_file(wireguard_kernel) && Read(wireguard_kernel, 8) == "false";
-  facts.wireguard_ready = fs::is_socket(wireguard::kSocketPath) && !unsupported;
-  facts.services.push_back({"WireGuard Protocol",
-                            unsupported ? "Linux kernel support unavailable" : "Private tunnel and traffic statistics",
-                            "/wireguard", c_.https && c_.wireguard_enabled, "wireguard", ""});
   facts.history = details.history;
   facts.staged = details.staged;
   facts.newest_release = details.newest_release;
@@ -1799,9 +1782,6 @@ void Controller::PublishHealth(std::string_view state) {
   } catch (const std::exception& error) {
     std::cerr << "Kernel firewall counters not updated: " << error.what() << '\n';
   }
-  try {
-    wireguard::PublishDashboard(c_.root / "wireguard", ledger_->PublicDirectory(), c_.https && c_.wireguard_enabled);
-  } catch (const std::exception& error) { std::cerr << "WireGuard dashboard not updated: " << error.what() << '\n'; }
   try {
     PublishSandbox(ledger_->PublicDirectory(), c_.sandbox_tool, c_.sandbox_policy, NowMs());
   } catch (const std::exception& error) { std::cerr << "Sandbox report not updated: " << error.what() << '\n'; }
@@ -3711,7 +3691,6 @@ void Controller::Action(const std::string& action, const fs::path& package, cons
 }  // namespace fortis::host::updates
 
 int main(int argc, char** argv) {
-  namespace wireguard = fortis::host::wireguard;
   using namespace fortis::host::updates;
   const rlimit no_core{0, 0};
   if (setrlimit(RLIMIT_CORE, &no_core) != 0) return 1;
@@ -3720,68 +3699,9 @@ int main(int argc, char** argv) {
   (void)signal(SIGINT, OnSignal);
   (void)signal(SIGHUP, OnSignal);
   try {
-    if (argc == 5 && std::string_view(argv[2]) == "service" && std::string_view(argv[4]) == "wireguard") {
-      Require(geteuid() == 0, "WireGuard administration requires root");
-      const auto settings = Configure(argv[1], true);
-      const std::string_view operation = argv[3];
-      Require(operation == "on" || operation == "off", "usage: fortis service on|off wireguard");
-      Require(operation != "on" || settings.https, "WireGuard requires enabled HTTPS");
-      wireguard::SetOptions(argv[1], 1, argv + 3, settings.port);
-      std::cout << "WireGuard configuration saved. The supervisor applies it automatically.\n";
-      return 0;
-    }
     if (argc >= 3 && std::string_view(argv[2]) == "sandbox") {
       const auto settings = Configure(argv[1], true);
       return SandboxOperator(settings.sandbox_tool, settings.sandbox_policy, argc - 3, argv + 3);
-    }
-    if (argc >= 3 && std::string_view(argv[2]) == "wireguard") {
-      Require(geteuid() == 0, "WireGuard administration requires root");
-      const auto settings = Configure(argv[1], true);
-      const std::string_view command = argc >= 4 ? argv[3] : "";
-      if (command == "on" || command == "off" || command == "set") {
-        Require(command != "on" || settings.https, "WireGuard requires enabled HTTPS");
-        wireguard::SetOptions(argv[1], argc - 3, argv + 3, settings.port);
-        std::cout << "WireGuard configuration saved. The supervisor applies it automatically.\n";
-        return 0;
-      }
-      if (command == "set-server-key") {
-        Require(argc == 4 || argc == 5, "usage: fortis wireguard set-server-key [FILE]");
-        Require(!settings.wireguard_enabled && !fs::is_socket(wireguard::kSocketPath),
-                "disable WireGuard and wait for the interface to stop before changing the server key");
-        wireguard::ReplaceServerKey(settings.root / "wireguard", argc == 5 ? argv[4] : nullptr);
-        std::cout << "WireGuard server key saved. Clients need the new server public key.\n";
-        return 0;
-      }
-      const auto report = settings.root / "deployment/public/wireguard.json";
-      if (argc == 4 && (command == "status" || command == "counters")) {
-        if (command == "status" && settings.https && settings.wireguard_enabled) {
-          try {
-            return wireguard::Operator(argc - 3, argv + 3);
-          } catch (const std::exception&) {
-            if (settings.Value("FORTIS_NATIVE_WIREGUARD_EXIT_IPV4", "0") == "1") {
-              const auto failure = wireguard::LastFailure(settings.root / "wireguard");
-              std::cout << "{\"enabled\":true,\"available\":false,\"exitConfigured\":true,\"exitReady\":false,"
-                           "\"lastFailure\":"
-                        << Quote(failure) << "}\n";
-              return 0;
-            }
-            if (!fs::is_regular_file(report)) throw;
-          }
-        }
-        if (fs::is_regular_file(report)) std::cout << Read(report, 512 * 1024) << '\n';
-        else std::cout << "{\"enabled\":false,\"kernelAvailable\":null}\n";
-        // The helper is not answering. Say why it last stopped, if it did.
-        if (command == "status" && settings.https && settings.wireguard_enabled) {
-          const auto failure = wireguard::LastFailure(settings.root / "wireguard");
-          if (!failure.empty()) std::cerr << "WireGuard helper is not running. Last failure: " << failure << '\n';
-        }
-        return 0;
-      }
-      // With the service off no helper holds the leases. Ending a lease and
-      // managing the block list must still be possible then.
-      if (!settings.https || !settings.wireguard_enabled)
-        return wireguard::OfflineOperator(settings.root / "wireguard", argc - 3, argv + 3);
-      return wireguard::Operator(argc - 3, argv + 3);
     }
     Require(argc >= 3 && (argc <= 4 ||
                           (argc == 5 &&
@@ -3791,7 +3711,7 @@ int main(int argc, char** argv) {
                             std::string_view(argv[2]) == "domain" || std::string_view(argv[2]) == "ip" ||
                             (std::string_view(argv[2]) == "update" && std::string_view(argv[3]) == "--unsigned")))),
             "usage: native-controller CONFIG "
-            "start|stop|update|update-commit|auto-update|cache|service|env|prices|domain|ip|firewall|wireguard|"
+            "start|stop|update|update-commit|auto-update|cache|service|env|prices|domain|ip|firewall|"
             "sandbox|recover|status|adopt|retry|supervise|certificates|node_backup|data_backup|backup-dir|restore|"
             "releases|fetch|"
             "console|first-boot|keeper [PACKAGE|FOLDER|VERSION|SHA [FOLDER]|--unsigned /absolute/FOLDER]");
@@ -3800,13 +3720,6 @@ int main(int argc, char** argv) {
     std::error_code unresolved;
     self_path = fs::read_symlink("/proc/self/exe", unresolved).string();
     if (unresolved) self_path = fs::absolute(argv[0]).string();
-    if (action == "wireguard-service") {
-      Require(argc == 3 && geteuid() == 0, "WireGuard service requires root");
-      const auto settings = Configure(config, true);
-      Require(settings.https && settings.wireguard_enabled, "WireGuard requires enabled HTTPS");
-      return wireguard::Serve(settings.root / "wireguard", settings.root / "deployment/public", config, settings.port,
-                              HostKind() == "machine");
-    }
     if (action == "page-server") return RunPageServer(config, argc == 4 ? fs::path(argv[3]) : fs::path{});
     if (action == "cache-https") {
       Require(argc == 4, "maintenance HTTPS authority required");
@@ -3931,7 +3844,6 @@ int main(int argc, char** argv) {
     }
     std::cout << "Orchestrator supervising; runs in: " << HostKind() << '\n' << std::flush;
     KeyService keys;
-    wireguard::Service wireguard_service;
     DashboardCache dashboard;
     unsigned failures = 0, fast_restarts = 0;
     std::string restart_release;
@@ -3940,8 +3852,6 @@ int main(int argc, char** argv) {
       try {
         auto settings = Configure(config, false);
         keys.Tick(settings.keys_state);
-        wireguard_service.Tick(settings.https && settings.wireguard_enabled, self_path, config,
-                               wireguard::Profile(settings.values));
         Controller controller(std::move(settings), &dashboard);
         controller.Action("tick");
         failures = 0;

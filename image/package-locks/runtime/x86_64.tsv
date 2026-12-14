@@ -12,7 +12,7 @@ e2fsprogs	1.47.4-r101
 e2fsprogs-extra	1.47.4-r101
 e2fsprogs-libs	1.47.4-r101
 fortis-limine	12.11.3-r101
-fortis-linux	6.18.66-r0
+fortis-linux	6.18.66-r1
 gmp	6.3.0-r100
 jansson	2.15.0-r100
 json-c	0.18-r100
@@ -44,5 +44,4 @@ partx	2.42.3-r100
 readline	8.3.3-r100
 sfdisk	2.42.3-r100
 ssl_client	1.37.0_p1-r100
-wireguard-tools-wg	1.0.20260223-r101
 zlib	1.4-r100

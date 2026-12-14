@@ -137,7 +137,8 @@ printf 'root_tail_sectors=%s\n' "$(($(cat "$volume/size") - $(cat "$partition/st
 printf 'root_partuuid=%s\n' "$(printf '%s' "$partuuid" | tr A-F a-f)"
 printf 'root_argument=%s\n' "$(tr ' ' '\n' </proc/cmdline | sed -n 's/^root=//p')"
 printf 'fstab_root=%s\n' "$(awk '$2 == "/" { print $1 }' /etc/fstab)"
-gzip -dc /proc/config.gz | grep -Ex '# CONFIG_(MODULES|BLK_DEV_INITRD) is not set'
+gzip -dc /proc/config.gz | grep -Ex '# CONFIG_(MODULES|BLK_DEV_INITRD|WIREGUARD) is not set|CONFIG_(TUN|NET_UDP_TUNNEL)=y'
+if [ -c /dev/net/tun ]; then printf 'tun_device=available\n'; fi
 if [ ! -e /proc/modules ]; then printf 'proc_modules=absent\n'; fi
 if [ -r /boot/limine/limine.conf ] && [ -f /boot/vmlinuz-fortis ] &&
    ! grep -Eq '^[[:space:]]*module_path:' /boot/limine/limine.conf &&
@@ -286,6 +287,10 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     grep -Fxq "fstab_root=PARTUUID=$partuuid" "$report/health.txt" || fail "fstab did not use root PARTUUID"
     grep -Fxq "kernel_root_partuuid=$partuuid" "$report/health.txt" || fail "root PARTUUID did not match image metadata"
     grep -Fxq '# CONFIG_MODULES is not set' "$report/health.txt" || fail "running kernel supports modules"
+    grep -Fxq '# CONFIG_WIREGUARD is not set' "$report/health.txt" || fail "unexpected VPN driver"
+    grep -Fxq 'CONFIG_TUN=y' "$report/health.txt" || fail "missing TUN support"
+    grep -Fxq 'CONFIG_NET_UDP_TUNNEL=y' "$report/health.txt" || fail "missing UDP tunnel support"
+    grep -Fxq 'tun_device=available' "$report/health.txt" || fail "missing TUN device"
     grep -Fxq 'proc_modules=absent' "$report/health.txt" || fail "/proc/modules exists"
     grep -Fxq '# CONFIG_BLK_DEV_INITRD is not set' "$report/health.txt" || fail "running kernel supports an initramfs"
     grep -Fxq 'boot_initramfs=absent' "$report/health.txt" || fail "expected the installed boot files without an initramfs"

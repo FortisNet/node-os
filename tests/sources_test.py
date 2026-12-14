@@ -15,7 +15,7 @@ from urllib.request import Request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import fetch_sources
+from tools import build_apk_snapshot, fetch_sources
 
 
 class SourcesTest(unittest.TestCase):
@@ -82,11 +82,39 @@ class SourcesTest(unittest.TestCase):
             download.assert_not_called()
         self.assertFalse(self.cache.exists())
 
+    def test_retired_vpn_is_absent_from_image_inputs(self):
+        image = ROOT / "image"
+        for arch in ("x86_64", "aarch64"):
+            lock = image / "package-locks" / (arch + ".tsv")
+            runtime = lock.parent / "runtime" / lock.name
+            for inventory in (lock, runtime):
+                self.assertNotIn("wireguard", inventory.read_text().lower())
+            if arch == "x86_64":
+                for inventory in (lock, runtime):
+                    self.assertIn("fortis-linux\t6.18.66-r1", inventory.read_text().splitlines())
+            subprocess.run([image / "select-package-lock.sh", image / "packages.container", lock],
+                           check=True, capture_output=True)
+        policy = (image / "files/nftables.nft").read_text()
+        for name in ("wireguard", "fortis-wg0", "51820"):
+            self.assertNotIn(name, policy)
+        self.assertIn("hook forward priority filter; policy drop;", policy)
+        self.assertIn("hook input priority filter; policy drop;", policy)
+
+    def test_snapshot_rejects_stale_kernel_before_signing(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "linux").mkdir()
+            with mock.patch.object(build_apk_snapshot, "apk") as apk:
+                with self.assertRaisesRegex(ValueError, "kernel artifact layout"):
+                    build_apk_snapshot.build_snapshot("x86_64", root, root, root, root,
+                                                      root / "key", root / "pub", root / "out")
+                apk.assert_not_called()
+
     def test_real_manifest_validates(self):
         entries = fetch_sources.load_sources(ROOT / "image/sources.json")
         self.assertEqual(set(entries), {
             "linux", "musl", "limine", "openssh", "crun", "nftables",
-            "libnftnl", "libmnl", "wireguard-tools", "e2fsprogs", "busybox", "alpine-aports",
+            "libnftnl", "libmnl", "e2fsprogs", "busybox", "alpine-aports",
             "musl-cross-make", "gcc", "binutils", "openssl", "zlib", "ca-certificates-bundle", "util-linux",
             "gmp", "jansson", "json-c", "libcap", "libeconf", "libseccomp",
             "doas", "ncurses", "readline", "readline-patch-001", "readline-patch-002", "readline-patch-003",

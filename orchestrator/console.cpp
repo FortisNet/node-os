@@ -4,7 +4,6 @@
 #include "pages.h"
 #include "firewall.h"
 #include "node_keeper.h"
-#include "wireguard.h"
 
 #include <algorithm>
 #include <array>
@@ -384,8 +383,7 @@ void Actions(std::vector<std::string>& out, unsigned width) {
 const std::pair<Screen, const char*> kScreens[] = {
     {Screen::kOverview, "Overview"}, {Screen::kServices, "Services"}, {Screen::kReleases, "Releases"},
     {Screen::kHealth, "Health"},     {Screen::kIdentity, "Identity"}, {Screen::kLog, "Log"},
-    {Screen::kActions, "Actions"},   {Screen::kFirewall, "Firewall"}, {Screen::kWireGuard, "WireGuard"},
-    {Screen::kIps, "IPs"},
+    {Screen::kActions, "Actions"},   {Screen::kFirewall, "Firewall"}, {Screen::kIps, "IPs"},
 };
 
 // ---- the terminal ------------------------------------------------------------------------------
@@ -514,13 +512,12 @@ std::string Frame(const Report& report, Screen screen, unsigned cols, unsigned r
   while (through_selected > inner) through_selected -= Visible(tabs[first++]);
   std::string tab_bar;
   for (size_t i = first; i < tabs.size() && Visible(tab_bar) + Visible(tabs[i]) <= inner; ++i) tab_bar += tabs[i];
-  std::vector<std::string> lines =
-      report.readable || screen == Screen::kActions || screen == Screen::kFirewall || screen == Screen::kWireGuard
-          ? Render(report, screen, inner, color, log)
-          : std::vector<std::string>{
-                "The orchestrator has not published its reports yet, or "
-                "they cannot be read.",
-                "They are written every few seconds while it runs."};
+  std::vector<std::string> lines = report.readable || screen == Screen::kActions || screen == Screen::kFirewall
+                                       ? Render(report, screen, inner, color, log)
+                                       : std::vector<std::string>{
+                                             "The orchestrator has not published its reports yet, or "
+                                             "they cannot be read.",
+                                             "They are written every few seconds while it runs."};
   const size_t room = rows > 7 ? rows - 7 : 1;
   const auto menu = MenuSize(report, screen);
   if (menu) {
@@ -534,15 +531,14 @@ std::string Frame(const Report& report, Screen screen, unsigned cols, unsigned r
   const size_t start = screen == Screen::kLog ? end - view.offset : view.offset;
   std::string out = "\x1b[H\x1b[2J" + rule + "\r\n" + boxed(title) + "\r\n" + boxed(tab_bar) + "\r\n" + rule + "\r\n";
   for (size_t i = start; i < lines.size() && i - start < room; ++i) out += boxed(lines[i]) + "\r\n";
-  const std::string foot =
-      notice.empty()
-          ? (screen == Screen::kActions                                      ? "< > tabs  ^ v pick  Enter run  q"
-             : screen == Screen::kFirewall && report.firewall_detail.empty() ? "< > tabs  ^ v pick  Enter open  q"
-             : screen == Screen::kFirewall                                   ? "^ v scroll  n/p pages  b back"
-             : screen == Screen::kWireGuard || screen == Screen::kIps        ? "< > tabs  ^ v scroll  Enter command  q"
-             : screen == Screen::kServices                                   ? "< > tabs  ^ v pick  Space toggle"
-                                                                             : "< > tabs  ^ v scroll  q quit")
-          : notice;
+  const std::string foot = notice.empty() ? (screen == Screen::kActions ? "< > tabs  ^ v pick  Enter run  q"
+                                             : screen == Screen::kFirewall && report.firewall_detail.empty()
+                                                 ? "< > tabs  ^ v pick  Enter open  q"
+                                             : screen == Screen::kFirewall ? "^ v scroll  n/p pages  b back"
+                                             : screen == Screen::kIps      ? "< > tabs  ^ v scroll  Enter command  q"
+                                             : screen == Screen::kServices ? "< > tabs  ^ v pick  Space toggle"
+                                                                           : "< > tabs  ^ v scroll  q quit")
+                                          : notice;
   out += boxed(foot) + "\r\n" + rule;
   return out;
 }
@@ -614,38 +610,6 @@ int RunAction(const std::string& self, const std::filesystem::path& config, cons
   return RunInvocation(self, config, std::move(arguments));
 }
 
-void LoadWireGuard(const std::filesystem::path& published, Report& report) {
-  auto& lines = report.wireguard;
-  std::ifstream source(published / "wireguard.json", std::ios::binary);
-  if (source) {
-    std::array<char, 128> prefix{};
-    source.read(prefix.data(), prefix.size());
-    const std::string_view state(prefix.data(), static_cast<size_t>(source.gcount()));
-    if (state.find("\"kernelAvailable\":false") != std::string_view::npos)
-      lines.emplace_back("Linux WireGuard support is unavailable.");
-    else if (state.starts_with("{\"enabled\":false")) lines.emplace_back("WireGuard Protocol is off.");
-    else if (state.find("\"available\":true") != std::string_view::npos)
-      lines.emplace_back("WireGuard Protocol is on.");
-    else lines.emplace_back("WireGuard statistics are unavailable.");
-  }
-  if (geteuid() != 0) {
-    lines.emplace_back("Peer details and commands require a host administrator.");
-    return;
-  }
-  lines.emplace_back("Commands: on, off, status, counters, peers, peer DEVICE [PAGE], show FIELD, reload");
-  lines.emplace_back("approve DEVICE KEY, revoke DEVICE, block DEVICE, unblock DEVICE, blocked");
-  lines.emplace_back("keepalive DEVICE SECONDS, set OPTION VALUE");
-  lines.emplace_back("peer-endpoint DEVICE IP:PORT, preshared-key DEVICE FILE|off, set-server-key [FILE]");
-  try {
-    Json peers;
-    if (!peers.LoadText(wireguard::Request("peers-cached"), 96 * 1024, 8192)) return;
-    for (const auto row : peers.Items(peers.Root()))
-      lines.push_back(peers.Text(peers.Get(row, "deviceId")) + "  " + peers.Text(peers.Get(row, "address")) + "  RX " +
-                      std::to_string(peers.Number(peers.Get(row, "rxBytes"))) + " · TX " +
-                      std::to_string(peers.Number(peers.Get(row, "txBytes"))) + " · last handshake " +
-                      std::to_string(peers.Number(peers.Get(row, "lastHandshake"))));
-  } catch (const std::exception&) { lines.emplace_back("Peer details are unavailable."); }
-}
 void LoadFirewall(const std::filesystem::path& root, Report& report) {
   if (::geteuid() != 0) {
     report.firewall_message = "Firewall details require a host administrator.";
@@ -763,9 +727,6 @@ std::vector<std::string> Render(const Report& report, Screen screen, unsigned wi
       out.emplace_back();
       Paragraph(out, "Commands: list, add ADDRESS, remove ADDRESS. Changes may restart the node.", width);
       break;
-    case Screen::kWireGuard:
-      for (const auto& line : report.wireguard) out.push_back(Clip(line, width));
-      break;
     case Screen::kFirewall:
       if (!report.firewall_detail.empty()) return report.firewall_detail;
       for (const auto& [address, count] : report.firewall_sources)
@@ -781,9 +742,7 @@ std::string Snapshot(const Report& report, unsigned width) {
   if (!report.readable) return "The orchestrator's reports are not published yet, or cannot be read.\n";
   std::string out;
   for (const auto& [screen, name] : kScreens) {
-    if (screen == Screen::kLog || screen == Screen::kActions || screen == Screen::kFirewall ||
-        screen == Screen::kWireGuard)
-      continue;
+    if (screen == Screen::kLog || screen == Screen::kActions || screen == Screen::kFirewall) continue;
     out += "== " + std::string(name) + " ==\n";
     for (const auto& line : Render(report, screen, width, false)) out += line + "\n";
     out += "\n";
@@ -825,7 +784,6 @@ int Run(const std::filesystem::path& published, const std::string& self, const s
     auto& view = views[tab];
     const auto [cols, rows] = TerminalSize();
     auto report = Load(published);
-    if (screen == Screen::kWireGuard) LoadWireGuard(published, report);
     if (screen == Screen::kFirewall) {
       if (firewall_detail.empty()) LoadFirewall(keeper_root, report);
       else report.firewall_detail = firewall_detail;
@@ -856,8 +814,8 @@ int Run(const std::filesystem::path& published, const std::string& self, const s
       continue;
     }
 
-    if ((screen == Screen::kWireGuard || screen == Screen::kIps) && (key == '\r' || key == '\n') && geteuid() == 0) {
-      const char* command = screen == Screen::kIps ? "ip" : "wireguard";
+    if (screen == Screen::kIps && (key == '\r' || key == '\n') && geteuid() == 0) {
+      const char* command = "ip";
       terminal.Cooked();
       std::cout << "\nfortis " << command << ' ' << std::flush;
       std::string line;
@@ -896,13 +854,6 @@ int Run(const std::filesystem::path& published, const std::string& self, const s
     const ActionItem* item = nullptr;
     if (screen == Screen::kServices && key == ' ' && !report.services.empty()) {
       const auto& selected = report.services[view.selection];
-      if (selected.id == "wireguard") {
-        terminal.Cooked();
-        const int status = RunAction(self, config, "wireguard", selected.enabled ? "off" : "on");
-        terminal.Raw();
-        notice = status == 0 ? "WireGuard preference saved" : "WireGuard setting refused";
-        continue;
-      }
       if (selected.id.empty()) {
         notice = "No operator switch for " + selected.name;
         continue;

@@ -1,0 +1,98 @@
+# Local FortisWire internet test
+
+Use a trusted Node OS package archive without wireguard-tools, the sibling Node and Flutter checkouts, Docker Desktop with Linux TUN, and the existing local build images `fortis-kernel-toolchain-qualification:20261202` and `fortis-node-native-build:local-aarch64`. The Node checkout needs its pinned OpenSSL 3.5.10 source archive. From the Node OS checkout on Apple Silicon run
+
+```sh
+sh tools/fortiswire/build-test-root.sh /path/to/aarch64.container-root.tar fortis-node-os:fortiswire-exit-aarch64
+FW_FLUTTER_TEST=1 ../vpn/tool/fortiswire-internet.command
+```
+
+The image includes the package root, base layout and BusyBox links. It uses Docker's kernel. This test covers userspace, the repository firewall with temporary rules, and transient static workers. It does not boot the cloud image or install a service. The test loads the firewall only inside a new gateway container. Never load this ruleset into the host namespace. There are no published ports. The client has only an internal network, while the gateway has a second network for internet traffic.
+
+For Linux-only checks, run `sh tools/fortiswire/internet-test.sh STATIC_PACKAGE LOCAL_IMAGE` using the matching architecture and the output from `sh vpn/point/build-static.sh aarch64 NEW_DIRECTORY` in Node. The script checks DNS and web forwarding counters, disconnect, reconnection and peer loss. The interactive launcher skips forced peer loss. Disposable sessions expire after four minutes and containers after 30 minutes.
+
+## Temporary cloud test
+
+Use only on an approved, dedicated x86-64 Node OS test droplet with the standard drop-policy firewall, no active forwarding, an idle UDP port 41202, TUN, nftables NAT, and passwordless doas for the alpine operator. Verify the host key independently before recording it. The operator needs a stable public IPv4 address shared by SSH and the Docker client. Use trusted builds from the same Node revision for both architectures. The local client uses the Docker image described above to set routes in its own namespace.
+
+From the Node checkout, build both packages into new directories with the cached native build images, then switch to Node OS.
+
+```sh
+sh vpn/point/build-static.sh aarch64 "$PWD/build/exit-client"
+sh vpn/point/build-static.sh x86_64 "$PWD/build/exit-server"
+cd ../node-os
+sh tools/fortiswire/staging-test.sh "$DROPLET_IP" "$PINNED_HOSTS" "$SSH_IDENTITY" \
+  ../node/build/exit-client ../node/build/exit-server
+```
+
+The script verifies package manifests, transfers only the server binary, gateway script and disposable server credentials with the public client pin over strict SSH, and checks the uploaded hashes. The CA private key and client private key stay local. The Linux client allows only the droplet's UDP endpoint on its outer interface. All inner DNS and HTTPS traffic goes through FortisWire. The gateway permits UDP DNS to 1.1.1.1 and public IPv4 TCP 443. The test uses an example.com HTTPS request. It leaves the existing host services and persistent firewall configuration alone.
+
+The automated run exercises the Flutter dashboard and checks positive gateway counters for DNS, HTTPS, established returns and masquerade. It then stops the temporary gateway during an active connection and checks removal of the Linux client route. Set `FW_FLUTTER_TEST=run` to use the interactive Flutter Debug app instead of automated tests. Connect promptly and quit the app when finished. The gateway loop expires after roughly three minutes, even with an open app.
+
+The remote helper enables forwarding on eth0 and the transient TUN only. It restores eth0 forwarding to zero and deletes only its tagged rules and NAT table on exit. The local launcher checks for residual state and removes the temporary directory. After a hard interruption, verify the UDP socket, forwarding settings, tagged rules and /run/fwtest directory on the test host before retrying. Never flush the host ruleset. This is a disposable staging check, with no service installation or automatic renewal.
+
+### Android client
+
+Use the sibling Flutter launch script `tool/fortiswire-android.sh` with the droplet IP, verified known-hosts file, identity path and x86-64 server package. It sets the Android emulator serial and selects `android` as the client argument. The staging helper restricts provisioning to the disposable FortisLab emulator, installs test files into the Debug app's private directory and waits for terminal input. No Docker client or desktop relay participates in this path. Check the printed gateway counters for forwarded DNS, TCP 443, replies and masquerade after testing. Full-emulator mode also installs the independent probe APK. Type `check` after connecting to compare its public IPv4 address with the droplet's through a fixed TLS request to 1.1.1.1. The APK checks for a VPN transport before sending the request. A mismatch fails the test. The probe reports its last stage, elapsed milliseconds from app creation through connection setup and total elapsed milliseconds. A value of -1 for connect_ms means connection setup had not completed. These figures include Android scheduling and TLS work. They are not tunnel round-trip measurements. The app receives no credentials.
+
+Type `steady` to run five independent checks at least six seconds apart. The helper compares authenticated session counts in the gateway log to catch silent reconnects, even if Android retained the same interface. This tests continuity over the sample window and cannot establish long-term reliability.
+
+Type `outage` to check the exit, pause only the temporary FortisWire gateway, wait for the probe to time out and restart the worker with the same pins. The helper checks the exit address again and verifies that Android kept the same TUN interface index. It exits on a failed assertion and cleans up. The original staging timeout continues during the pause. An isolated timeout does not establish absence of leaks on every network or after process death.
+
+The Android launcher defaults to full-emulator mode. `FW_ANDROID_SCOPE=app` selects the original single-app mode. When using the staging script directly the default is app-only. The full test relies on Android's ranchu emulator hardware profile. Only the test Android user changes routing. Full-emulator traffic includes background services and counts against cloud bandwidth.
+
+### Android without a cloud deployment
+
+On Apple Silicon, use the same local ARM64 Node OS image and Android SDK as above. Run from Node OS with the sibling checkouts available.
+
+```sh
+sh ../vpn/tool/fortiswire-android.sh --local
+```
+
+This creates a fresh FortisLab emulator. The emulator generates its own signing key and receives a disposable certificate. Press **Connect** and accept the Android test VPN request. The Android app reports the negotiated cipher and its HTTPS result. A UDP relay bound to Mac loopback port 41202 carries encrypted datagrams between the emulator and an isolated Docker client namespace. The gateway still checks the pinned certificate and source. By default only DNS to 1.1.1.1 and public TCP 443 can be forwarded from the emulator. A desktop and local gateway can share a public IP. Inspect gateway counters when verifying the route.
+
+In the launch terminal, enter **status** for the session log, firewall counters and queue information. Enter **revoke** to suspend slot 1, then **restore** within a few seconds to exercise automatic recovery. Check that the Android TUN index holds while the gateway creates a new authenticated session. After retry exhaustion, disconnect and reconnect manually. Press Enter on an empty line to terminate and remove the lab.
+
+**sample** takes two readings ten seconds apart inside the disposable gateway. The [sampler](gateway-sample.sh) reads cgroup v2 CPU microseconds and current memory bytes for the whole container, including helpers. Divide the CPU delta by elapsed microseconds for the average fraction of one core. Memory readings are snapshots. TUN counters cover inner packets. Discard rows on error or a changed interface index. The [link snapshot](link-snapshot.sh) reports MTU, queue counts and drops without modifying the NIC, kernel or host routing. These virtual devices use Docker's kernel. Measure each provider before changing queue or IRQ settings.
+
+To test the fallback cipher, run `FW_LAB_ARCH=aarch64 sh vpn/point/build-cipher-lab.sh NEW_DIRECTORY` in Node and set `FW_LAB_GATEWAY` to the absolute path of the generated `chacha` subdirectory when starting the local emulator. Use only a trusted local build. The checksum detects file changes and does not authenticate the builder.
+
+### Shared gateway and routed IPv6
+
+The local Android emulator uses a shared gateway and provisions the handover marker with both the normal build and the cipher fixtures. The loopback relay preserves two independent UDP sources during replacement. Rebuild both cipher fixtures with the matching Node checkout before testing the shared gateway. Keep the staging launcher and the production firewall independent of these local options.
+
+For a three-namespace forwarding test, use the same trusted static ARM64 package and Node OS image as the local gateway check.
+
+```sh
+FW_ROUTED_V6=1 sh tools/fortiswire/gateway-test.sh "$PACKAGE" fortis-node-os:fortiswire-exit-aarch64
+```
+
+The client, shared gateway and backend run on two internal bridges without a public uplink. The backend owns a simulated public IPv6 destination on loopback. Only the gateway routes between bridges. A separate nft process applies the Node OS policy and two temporary service grants in that namespace. Require full-size UDP, a 128 KiB TCP echo, counters in both directions and client route cleanup. The server routes a private /64 per slot. A real deployment needs a provider prefix or another explicit uplink policy and independent leak checks.
+
+For the Linux internet test, `FW_SHARED_GATEWAY=yes` selects shared admission, `FW_DUAL_STACK=yes` selects the version 2 exit on both peers and `FW_PUBLIC_TRANSPORT=yes` permits general public IPv4 TCP and UDP behind the existing address restrictions. Classic DNS stays limited to 1.1.1.1 on port 53. These flags do not add a public IPv6 uplink. The local Android launcher accepts public transport alone or both flags together for its isolated dual-stack fixture. Neither test changes the cloud image.
+
+### Device issuance and direct Linux client checks
+
+Run `sh tools/fortiswire/test-issue-device.sh` with OpenSSL 3. The local Android issuer takes a fresh 32-byte challenge from the host, a P-256 public key and a signature from the emulator. It consumes the challenge file before signature verification and issues a one-day client certificate with a fixed identity. Only this certificate is pinned for the device. Keep each issuer directory private and single-use. The test covers issuance, replay, changed challenges, wrong signatures and malformed input. This is local authorization through the disposable harness. A public registration endpoint would need separate account authentication, device registration, limits and revocation.
+
+Run `FW_DESKTOP_TEST=yes FW_SHARED_GATEWAY=yes FW_PUBLIC_TRANSPORT=yes sh tools/fortiswire/internet-test.sh "$PACKAGE" "$NODE_OS_IMAGE"` with the static package and ARM64 image. The client container gets CHOWN to set socket ownership plus SETUID and SETGID to run the caller unprivileged. The gateway gets none of those extra capabilities. This exercises the Linux control path with a Python caller. The Flutter window needs a separate Linux environment.
+
+### Android IPv6 and uninterrupted TCP
+
+In the sibling Flutter checkout run `FW_DUAL_STACK=yes FW_PUBLIC_TRANSPORT=yes sh tool/fortiswire-android.sh --local`. This option adds a second private bridge and one disposable echo backend, separate from public IPv4 egress. The simulated IPv6 destination has a specific /128 route on the gateway. The firewall accepts only UDP 15353 and TCP 18443 to that destination from the slot-one lease, and established replies. Do not enable this fixture on a live gateway.
+
+With the VPN connected, enter `stream6`. The [check](check-mobile-v6.sh) takes about four minutes and requires a fresh authenticated association while one TCP socket stays open. The launcher stops on a failed assertion. The `status` command shows gateway sessions, packet counters, backend connections and interface indices. Disconnect and press Enter to remove the namespaces. The Linux-only `FW_ROUTED_V6=1` fixture shares the same routing and firewall helpers. The public IPv6 internet remains outside both tests.
+
+## Android device identity
+
+Both Android harnesses source [android-enroll.sh](android-enroll.sh). Use a fresh FortisLab emulator. The debug app generates a P-256 key in Android Keystore and sends a signed one-time challenge and public key to the disposable issuer. The gateway pins the resulting client certificate. The launcher writes only public profile data and requests one activation. It waits for the local authentication tag and checks that neither a client private key nor a legacy envelope is present. Recreate the emulator after a failed activation. The desktop fixture still uses temporary key files.
+
+For a forced ChaCha20-Poly1305 test on ARM64, run `FW_LAB_ARCH=aarch64 sh vpn/point/build-cipher-lab.sh "$NEW_DIRECTORY"` in Node with an unused absolute path. In the Flutter checkout run `FW_LAB_GATEWAY="$NEW_DIRECTORY/chacha" FW_DUAL_STACK=yes FW_PUBLIC_TRANSPORT=yes sh tool/fortiswire-android.sh --local`. Connect, confirm the cipher and HTTPS result, then enter `stream6`. The automatic selection fixture is in `$NEW_DIRECTORY/auto`. Keep the instrumented gateways out of release images.
+
+### Verify resolver restrictions
+
+The Linux exit check in `internet-test.sh` now requires the paired Node checkout's `vpn/point/exit_check.py`. Run it with `FW_SHARED_GATEWAY=yes` and each value of `FW_PUBLIC_TRANSPORT` (`no` and `yes`). The client sends a UDP datagram and tries a TCP connection on port 53 to an alternate destination. Both counters at the end of the forward chain must advance. A second chain at priority 10 traps any accidental accept and must count zero packets. The normal DNS and HTTPS checks must still succeed. The additional chain exists only in the disposable Linux test. This checks plain DNS forwarding. Encrypted DNS over permitted HTTPS and platform resolver fallback require separate checks.
+
+### Check Android traffic during temporary suspension
+
+On a connected local emulator with `FW_PUBLIC_TRANSPORT=yes`, enter `recovery` after any continuous stream has finished. The [recovery check](check-mobile-recovery.sh) uses the separate probe app. It requires the VPN transport, expected default routes and configured DNS, then tests an IPv4 TCP connection to port 80 without sending HTTP data. The check suspends the disposable slot, waits for gateway interface removal, requires a failed TCP connection and restores the slot. It requires a fresh gateway admission, another successful TCP connection and the same Android interface index throughout. A timeout without the routing and admission checks would be inconclusive. This test does not cover physical-network changes or the app process being killed.

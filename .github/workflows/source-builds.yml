@@ -12,6 +12,8 @@ on:
       - 'image/assemble-snapshot-candidate.sh'
       - 'image/package-locks/**'
       - 'image/kernel/package-kernel.sh'
+      - 'image/kernel/config.x86_64'
+      - 'tools/ci_build.py'
       - 'image/kernel/Dockerfile.disk'
       - 'tests/signed_apk_repository_test.py'
       - 'tests/stage_apk_snapshot_test.py'
@@ -59,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [musl, busybox, crun, nftables, wireguard-tools, e2fsprogs, openssh, limine]
+        component: [musl, busybox, crun, nftables, e2fsprogs, openssh, limine]
         platform: [linux/amd64, linux/arm64]
         include:
           - platform: linux/amd64
