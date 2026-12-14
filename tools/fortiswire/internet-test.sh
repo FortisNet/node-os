@@ -30,8 +30,8 @@ printf 'nameserver 1.1.1.1\noptions timeout:2 attempts:2\n' >"$tmp/resolv.conf"
 dual=${FW_DUAL_STACK:-no}
 public=${FW_PUBLIC_TRANSPORT:-no}
 case "$dual:$public" in yes:yes|yes:no|no:yes|no:no) ;; *) exit 2 ;; esac
-# The Android fixture has a separate, fixed egress contract.
-if test "${FW_FLUTTER_TEST:-0}" = emulator; then test "$dual:$public" = no:no; fi
+# The Android fixture is IPv4 only.
+if test "${FW_FLUTTER_TEST:-0}" = emulator; then test "$dual" = no; fi
 disable6=1
 if test "$dual" = yes; then disable6=0; fi
 start() {
@@ -40,7 +40,12 @@ start() {
     --sysctl net.ipv6.conf.default.disable_ipv6="$disable6" -e FW_DUAL_STACK="$dual" \
     --tmpfs /run/fw:rw,exec,nosuid,mode=0700 -w /run/fw -e FORTIS_DISPOSABLE_LAB=yes "$@"
 }
-client=$(start -v "$tmp/resolv.conf:/etc/resolv.conf:ro" -v "$vpn/point:/point:ro" "$image" sleep 1800)
+# Only the desktop test creates a user-owned socket and drops the test caller's UID.
+desktop_caps=
+if test "${FW_DESKTOP_TEST:-no}" = yes; then
+  desktop_caps='--cap-add CHOWN --cap-add SETUID --cap-add SETGID'
+fi
+client=$(start $desktop_caps -v "$tmp/resolv.conf:/etc/resolv.conf:ro" -v "$vpn/point:/point:ro" "$image" sleep 1800)
 shared=${FW_SHARED_GATEWAY:-no}
 if test "${FW_FLUTTER_TEST:-0}" = emulator && test -z "${FW_LAB_GATEWAY:-}"; then shared=yes; fi
 server=$(start -e FW_SHARED_GATEWAY="$shared" -e FORTIS_DOCKER_RX_OFFLOAD=yes --sysctl net.ipv4.ip_forward=1 --entrypoint /bin/busybox "$os" sleep 1800)
@@ -61,7 +66,33 @@ for id in "$client" "$server"; do
   install_file "$id" "$tmp/server.pem" server.pem
 done
 install_file "$server" "$tmp/server.key" server.key
-install_file "$server" "$tmp/client.pem" client-1.pem
+if test "${FW_FLUTTER_TEST:-0}" = emulator; then
+  test "${FW_EMULATOR:-}" = emulator-5584
+  device() { adb -s "$FW_EMULATOR" "$@"; }
+  device emu avd name | tr -d '\r' | grep -qx FortisLab
+  test "$(device shell getprop ro.hardware | tr -d '\r')" = ranchu
+  package=io.fortisnet.fortis_vpn
+  device shell run-as "$package" mkdir -p no_backup/wire
+  openssl rand -out "$tmp/challenge" 32
+  device shell -T "run-as $package sh -c 'umask 077; cat > no_backup/wire/challenge'" <"$tmp/challenge"
+  device shell am start -W -n "$package/.MainActivity"
+  for n in $(seq 1 40); do
+    if device shell run-as "$package" test -s no_backup/wire/proof; then break; fi
+    sleep .25
+  done
+  for file in proof device.der; do
+    device exec-out run-as "$package" cat "no_backup/wire/$file" >"$tmp/$file"
+  done
+  device shell am force-stop "$package"
+  issuer=$PWD/tools/fortiswire/issue-device.sh
+  (cd "$tmp"; sh "$issuer")
+  install_file "$server" "$tmp/device.pem" client-1.pem
+  cp "$tmp/device.pem" "$tmp/client.pem"
+else
+  install_file "$server" "$tmp/client.pem" client-1.pem
+  install_file "$client" "$tmp/client.pem" client.pem
+  install_file "$client" "$tmp/client.key" client.key
+fi
 gateway=$pkg
 web_ports='{ 80, 443 }'
 if test "${FW_FLUTTER_TEST:-0}" = emulator; then
@@ -72,8 +103,6 @@ if test "${FW_FLUTTER_TEST:-0}" = emulator; then
   fi
 fi
 install_file "$server" "$gateway/fortiswired" fortiswired
-install_file "$client" "$tmp/client.pem" client.pem
-install_file "$client" "$tmp/client.key" client.key
 install_file "$client" "$pkg/fortis-link" fortis-link
 docker exec "$client" chmod 700 fortis-link
 docker exec "$server" chmod 700 fortiswired
@@ -106,18 +135,13 @@ fi
 docker exec -i "$server" nft -f - <"$tmp/exit.nft"
 docker exec -d "$server" sh -ec 'exec ./fortiswired --exit "$1" 41202 "$2" 2>server.log' sh "$peer" "$local"
 if test "${FW_FLUTTER_TEST:-0}" = emulator; then
-  test "${FW_EMULATOR:-}" = emulator-5584
-  device() { adb -s "$FW_EMULATOR" "$@"; }
-  device emu avd name | tr -d '\r' | grep -qx FortisLab
-  test "$(device shell getprop ro.hardware | tr -d '\r')" = ranchu
-  package=io.fortisnet.fortis_vpn
   install_file "$client" tools/fortiswire/android_relay.py relay.py
   python3 -B tools/fortiswire/android_relay.py "$client" "$peer" &
   relay=$!
   echo device >"$tmp/scope"
   echo 10.0.2.2 >"$tmp/endpoint"
-  device shell run-as "$package" mkdir -p no_backup/wire
-  for file in ca.pem server.pem client.pem client.key endpoint scope; do
+  if test "$public" = yes; then device shell run-as "$package" touch no_backup/wire/public; fi
+  for file in ca.pem server.pem client.pem endpoint scope; do
     device shell -T "run-as $package sh -c 'umask 077; cat > no_backup/wire/$file'" <"$tmp/$file"
   done
   if test "$shared" = yes; then
@@ -148,6 +172,15 @@ if test "${FW_FLUTTER_TEST:-0}" = emulator; then
   for counter in outbound_dns outbound_tcp; do
     docker exec "$server" nft list counter inet fortis "$counter" | grep -E 'packets [1-9][0-9]* '
   done
+  exit
+fi
+if test "${FW_DESKTOP_TEST:-no}" = yes; then
+  docker exec "$client" mkdir -m 0711 /run/fortiswire
+  docker exec -d "$client" sh -ec 'exec python3 -B /point/agent.py client --internet --binary ./fortis-link --credentials . --local "$1" 41207 --peer "$2" 41202 --tun --control /run/fortiswire/control --desktop-uid 10001 2>desktop.log' sh "$local" "$peer"
+  docker exec "$client" python3 -B /point/desktop_check.py || {
+    docker exec "$client" cat desktop.log
+    exit 1
+  }
   exit
 fi
 docker exec -d "$client" sh -ec 'exec python3 -B /point/agent.py client --internet --binary ./fortis-link --credentials . --local "$1" 41207 --peer "$2" 41202 --tun --control /run/fw/control 2>agent.log' sh "$local" "$peer"
