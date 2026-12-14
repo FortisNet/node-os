@@ -193,6 +193,7 @@ tool-tests: all $(BUILD)/key_client_tool $(BUILD)/fortis-provision
 	FORTIS_NATIVE_CONTROLLER=$(abspath $(BUILD)/native-controller) python3 tests/native_update_test.py
 	python3 tests/verify_test.py
 	python3 tests/sources_test.py
+	python3 tests/musl_vex_test.py
 	python3 tests/release_artifacts_test.py
 	python3 tests/stage_apk_snapshot_test.py
 	python3 tests/vm_provision_test.py $(BUILD)/fortis-provision

@@ -98,10 +98,11 @@ def unpack_component(component, inputs, work, pins):
                            for name in patch_names}
         source_digest = pins[component]["sha256"]
         legacy_digest = pins["alpine-aports"]["sha256"]
-        legacy = ({f"{source_digest}  source.tar", f"{legacy_digest}  aports.tar.gz"}
-                  if component == "openssh" else {f"aports_sha256={legacy_digest}"})
+        legacy_openssh = component == "openssh" and {
+            f"{source_digest}  source.tar", f"{legacy_digest}  aports.tar.gz"
+        }.issubset(evidence)
         current = patch_checksums | {f"source_sha256={source_digest}"}
-        if not current.issubset(evidence) and not legacy.issubset(evidence):
+        if not current.issubset(evidence) and not legacy_openssh:
             raise ValueError(f"{component}: provenance does not match the pinned patch series")
 
     unpacked = work / component

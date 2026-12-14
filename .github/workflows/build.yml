@@ -296,8 +296,22 @@ jobs:
           output-file: dist/image/fortis-node-os-x86_64-${{ steps.build.outputs.commit }}.spdx.json
           upload-artifact: false
           upload-release-assets: false
+      - name: Verify x86_64 musl backports against the image inventory
+        id: vex-x86_64
+        env:
+          BUILD: ${{ steps.build.outputs.commit }}
+        run: |
+          report="$RUNNER_TEMP/musl-x86_64.json"
+          if python3 tools/musl_vex.py x86_64 "dist/image/fortis-node-os-x86_64-$BUILD.spdx.json" > "$report"; then
+            echo "path=$report" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Unverified musl build. Scanning x86_64 without VEX."
+          fi
       - name: Look for known vulnerabilities in the x86_64 image
         id: scan-x86_64
+        env:
+          GRYPE_VEX_DOCUMENTS: ${{ steps.vex-x86_64.outputs.path }}
+          GRYPE_SHOW_SUPPRESSED: 'true'
         continue-on-error: true
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
@@ -312,6 +326,9 @@ jobs:
         run: sleep 30
       - name: Look for known vulnerabilities in the x86_64 image, second try
         id: scan-x86_64-again
+        env:
+          GRYPE_VEX_DOCUMENTS: ${{ steps.vex-x86_64.outputs.path }}
+          GRYPE_SHOW_SUPPRESSED: 'true'
         if: steps.scan-x86_64.outcome == 'failure'
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
@@ -343,8 +360,22 @@ jobs:
           output-file: dist/image/fortis-node-os-aarch64-${{ steps.build.outputs.commit }}.spdx.json
           upload-artifact: false
           upload-release-assets: false
+      - name: Verify aarch64 musl backports against the image inventory
+        id: vex-aarch64
+        env:
+          BUILD: ${{ steps.build.outputs.commit }}
+        run: |
+          report="$RUNNER_TEMP/musl-aarch64.json"
+          if python3 tools/musl_vex.py aarch64 "dist/image/fortis-node-os-aarch64-$BUILD.spdx.json" > "$report"; then
+            echo "path=$report" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Unverified musl build. Scanning aarch64 without VEX."
+          fi
       - name: Look for known vulnerabilities in the aarch64 image
         id: scan-aarch64
+        env:
+          GRYPE_VEX_DOCUMENTS: ${{ steps.vex-aarch64.outputs.path }}
+          GRYPE_SHOW_SUPPRESSED: 'true'
         continue-on-error: true
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
@@ -359,6 +390,9 @@ jobs:
         run: sleep 30
       - name: Look for known vulnerabilities in the aarch64 image, second try
         id: scan-aarch64-again
+        env:
+          GRYPE_VEX_DOCUMENTS: ${{ steps.vex-aarch64.outputs.path }}
+          GRYPE_SHOW_SUPPRESSED: 'true'
         if: steps.scan-aarch64.outcome == 'failure'
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
