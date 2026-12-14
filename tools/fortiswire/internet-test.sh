@@ -200,15 +200,17 @@ if test "${FW_FLUTTER_TEST:-0}" = emulator; then
   activate_android
   echo 'Connect in FortisLab. Type status, sample, revoke or restore. Press Enter to finish.'
   if test "$mobile6" = yes; then echo 'Type stream6 to check TCP continuity over 235 seconds.'; fi
-  if test "$public" = yes; then echo 'Type recovery to test suspension and automatic reconnect.'; fi
+  if test "$public" = yes; then echo 'Type recovery for gateway suspension or outage for 50 seconds in airplane mode.'; fi
   while read -r action; do
     case "$action" in
       "") break ;;
       revoke) docker exec "$server" touch revoked-1 ;;
       restore) docker exec "$server" rm -f revoked-1 ;;
-      recovery)
+      recovery|outage)
         if test "$public" = yes; then
-          sh tools/fortiswire/check-mobile-recovery.sh "$server"
+          radio=no
+          if test "$action" = outage; then radio=yes; fi
+          FW_RADIO_OUTAGE=$radio sh tools/fortiswire/check-mobile-recovery.sh "$server"
         else
           echo 'Use the public IPv4 emulator profile for this check.'
         fi ;;

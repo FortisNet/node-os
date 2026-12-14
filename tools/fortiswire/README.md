@@ -104,3 +104,7 @@ On a connected local emulator with `FW_PUBLIC_TRANSPORT=yes`, enter `recovery` a
 Run the [isolated HTTPS and SSH stack](../../docs/fortiswire-mobile-enrollment.md#isolated-service-qualification) and [offline PID 1 reboot test](../../docs/fortiswire-managed-gateway.md#optional-vm-packaging-and-reboot-test) separately.
 
 For an authorized, dedicated staging droplet only, set `FW_MANAGED_TEST=1` on the five-argument staging-test.sh command with Linux client and server packages. The harness creates a temporary chroot, registry, TUN and source-restricted forwarding rules. A local test issuer advances its clock, replaces the pinned client and tests public DNS and HTTPS through the gateway. Revocation must remove the route while UDP 41202 remains bound. Verify the final cleanup message. This test uses privileged staging SSH, leaves the installed OS in place and does not deploy a public enrollment origin.
+
+### Android offline recovery
+
+Start the sibling VPN launcher with `FW_PUBLIC_TRANSPORT=yes sh tool/fortiswire-android.sh --local` from the VPN checkout. Once the emulator verifies HTTPS, enter **outage** for 50 seconds in airplane mode or **recovery** for a gateway suspension. Both require a successful independent TCP probe before and after, a failed probe during the interruption, the original VPN interface index and fresh gateway admission. Only use the disposable FortisLab emulator. The local relay keeps the source address stable.
