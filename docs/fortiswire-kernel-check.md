@@ -10,7 +10,7 @@ Commit `6212ed4` changed the [release config](../image/kernel/config.x86_64). Th
 |---|---|---|
 | Kernel driver | `CONFIG_WIREGUARD=y` became unset. Its debug option disappeared. | The VM image no longer provides the WireGuard driver. |
 | Kernel crypto | Kconfig dropped `CONFIG_CRYPTO_LIB_CHACHA20POLY1305`, `CONFIG_CRYPTO_LIB_CURVE25519`, `CONFIG_CRYPTO_LIB_CURVE25519_ARCH` and `CONFIG_CRYPTO_LIB_CURVE25519_GENERIC`. | Those kernel selections were dependencies of the retired driver. OpenSSL supplies FortisWire cryptography independently in userspace. |
-| Virtual interface | Kept `CONFIG_TUN=y`, `CONFIG_INET=y`, `CONFIG_IPV6=y` and `CONFIG_NET_NS=y`. | The gateway can create a temporary IP interface. The current tunnel transports IPv4. Node OS retains host IPv6 support. |
+| Virtual interface | Kept `CONFIG_TUN=y`, `CONFIG_INET=y`, `CONFIG_IPV6=y` and `CONFIG_NET_NS=y`. | The gateway can create a temporary IP interface. The default exit carries IPv4. The optional exit/2 also carries IPv6 inside IPv4 DTLS. |
 | UDP | Kept normal UDP sockets and `CONFIG_NET_UDP_TUNNEL=y`. | FortisWire uses a normal UDP socket. The supervised benchmark can also use UDP segmentation and receive aggregation. The exit client sends individual records. |
 | Forwarding | Kept `CONFIG_NETFILTER`, `CONFIG_NF_TABLES`, `CONFIG_NF_CONNTRACK`, `CONFIG_NF_NAT`, `CONFIG_NFT_NAT` and `CONFIG_NFT_MASQ` built in. | The test gateway can permit selected traffic and translate client addresses. Building support does not switch on forwarding or grant access. |
 | Cloud hardware | The removal diff changed no network or storage driver. | VirtIO, ENA, gVNIC, Hyper-V networking and NVMe remain available. See [hardware rationale](../image/kernel/hardware.why) and the [provider matrix](../CLOUD_PROVIDERS_REQUIREMENTS.md). |
@@ -123,3 +123,10 @@ On 13 December 2026 all three guest boots passed with Node `416f1b3`. The separa
 ### Shared gateway qualification, 14 December 2026
 
 The optional [routed IPv6 check](../tools/fortiswire/routed-v6.sh) exercises forwarding, return routing and nftables in Docker namespaces using the Node OS firewall tools. Both counters advanced. It does not boot the candidate kernel. No driver, boot configuration, IRQ affinity, queue setting or host route changes were required. Production networking still needs actual candidate boots and NIC tests on the supported providers.
+
+
+### Local kernel and mobile rerun, 14 December 2026
+
+The direct kernel runner passed virtio block, virtio SCSI and NVMe with Linux 6.18.66-fortis, kernel SHA-256 `1aa0c79916476d2babe3b518070e043eb07c0019b7e6d3ac88abe535e7f2fa8b`. The original VM root archive was unavailable. The temporary disk used a container export of the cached x86_64 Node OS test root `fortis-node-os:fortiswire-exit-x86_64` (image ID `sha256:663b23950f345ea7d12c8ea2f0f738c25f3686359ca35f460fa858d35b751a70`) plus the runner's own init, credentials and fresh x86-64 test binaries. These were offline kernel boots without a NIC. The guest checked the absence of WireGuard and exercised TUN and local packet fixtures. The release VM package set, normal initialization, provider hardware, firmware boot and release signatures were outside this run.
+
+The [Android stream test](../tools/fortiswire/README.md#android-ipv6-and-uninterrupted-tcp) ran separately with the Docker host kernel. The Android client kept one TCP connection through scheduled renewal using a routed IPv6 endpoint behind the gateway. The QEMU guest did not carry this traffic. No kernel configuration was changed.

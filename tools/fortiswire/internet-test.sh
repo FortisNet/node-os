@@ -12,7 +12,7 @@ docker image inspect "$os" >/dev/null
 docker run --rm --network none --cap-drop ALL --entrypoint /bin/busybox "$os" sh -ec 'grep -qx ID=fortis-node-os /etc/os-release && ! command -v wg'
 docker run --rm --network none --cap-drop ALL -v "$pkg:/pkg:ro" -w /pkg "$image" sha256sum -c SHA256SUMS
 tmp=$(mktemp -d)
-client= server= front= relay=
+client= server= front= relay= back= c=
 cleanup() {
   if test -n "$relay"; then
     kill "$relay" 2>/dev/null || true
@@ -20,6 +20,8 @@ cleanup() {
   fi
   if test -n "$client"; then docker rm -f "$client" >/dev/null || true; fi
   if test -n "$server"; then docker rm -f "$server" >/dev/null || true; fi
+  if test -n "$c"; then docker rm -f "$c" >/dev/null || true; fi
+  if test -n "$back"; then docker network rm "$back" >/dev/null || true; fi
   if test -n "$front"; then docker network rm "$front" >/dev/null || true; fi
   rm -rf "$tmp"
 }
@@ -30,8 +32,11 @@ printf 'nameserver 1.1.1.1\noptions timeout:2 attempts:2\n' >"$tmp/resolv.conf"
 dual=${FW_DUAL_STACK:-no}
 public=${FW_PUBLIC_TRANSPORT:-no}
 case "$dual:$public" in yes:yes|yes:no|no:yes|no:no) ;; *) exit 2 ;; esac
-# The Android fixture is IPv4 only.
-if test "${FW_FLUTTER_TEST:-0}" = emulator; then test "$dual" = no; fi
+mobile6=no
+if test "${FW_FLUTTER_TEST:-0}" = emulator && test "$dual" = yes; then
+  test "$public" = yes && test -z "${FW_LAB_GATEWAY:-}" || exit 2
+  mobile6=yes
+fi
 disable6=1
 if test "$dual" = yes; then disable6=0; fi
 start() {
@@ -48,7 +53,7 @@ fi
 client=$(start $desktop_caps -v "$tmp/resolv.conf:/etc/resolv.conf:ro" -v "$vpn/point:/point:ro" "$image" sleep 1800)
 shared=${FW_SHARED_GATEWAY:-no}
 if test "${FW_FLUTTER_TEST:-0}" = emulator && test -z "${FW_LAB_GATEWAY:-}"; then shared=yes; fi
-server=$(start -e FW_SHARED_GATEWAY="$shared" -e FORTIS_DOCKER_RX_OFFLOAD=yes --sysctl net.ipv4.ip_forward=1 --entrypoint /bin/busybox "$os" sleep 1800)
+server=$(start --sysctl net.ipv6.conf.all.forwarding="$((1-disable6))" -e FW_SHARED_GATEWAY="$shared" -e FORTIS_DOCKER_RX_OFFLOAD=yes --sysctl net.ipv4.ip_forward=1 --entrypoint /bin/busybox "$os" sleep 1800)
 docker network connect bridge "$server"
 addr() {
   docker network inspect --format "{{(index .Containers \"$2\").IPv4Address}}" "$1" | cut -d/ -f1
@@ -132,12 +137,24 @@ add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0
 add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 udp dport != 53 counter accept
 RULES
 fi
+if test "$mobile6" = yes; then
+  back=$(docker network create --internal --ipv6 "fw-back-$(basename "$tmp" | tr . -)")
+  c=$(docker run -d --network "$back" --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges \
+    -v "$vpn/point:/point:ro" -e FORTIS_DISPOSABLE_LAB=yes "$image" sleep 1800)
+  docker network connect "$back" "$server"
+  b=$server
+  os_image=$os
+  rules_file=$tmp/exit.nft
+  . tools/fortiswire/v6-backend.sh
+  docker exec -d "$c" sh -ec 'exec python3 -B /point/dual_check.py mobile > /tmp/echo.log 2>&1'
+fi
 docker exec -i "$server" nft -f - <"$tmp/exit.nft"
 docker exec -d "$server" sh -ec 'exec ./fortiswired --exit "$1" 41202 "$2" 2>server.log' sh "$peer" "$local"
 if test "${FW_FLUTTER_TEST:-0}" = emulator; then
   install_file "$client" tools/fortiswire/android_relay.py relay.py
   python3 -B tools/fortiswire/android_relay.py "$client" "$peer" &
   relay=$!
+  if test "$mobile6" = yes; then device shell run-as "$package" touch no_backup/wire/dual; fi
   echo device >"$tmp/scope"
   echo 10.0.2.2 >"$tmp/endpoint"
   if test "$public" = yes; then device shell run-as "$package" touch no_backup/wire/public; fi
@@ -150,15 +167,27 @@ if test "${FW_FLUTTER_TEST:-0}" = emulator; then
   kill -0 "$relay"
   device shell am start -W -n "$package/.MainActivity"
   echo 'Connect in FortisLab. Type status, sample, revoke or restore. Press Enter to finish.'
+  if test "$mobile6" = yes; then echo 'Type stream6 to check TCP continuity over 235 seconds.'; fi
   while read -r action; do
     case "$action" in
       "") break ;;
       revoke) docker exec "$server" touch revoked-1 ;;
       restore) docker exec "$server" rm -f revoked-1 ;;
+      stream6)
+        if test "$mobile6" = yes; then
+          sh tools/fortiswire/check-mobile-v6.sh "$server" "$c"
+        else
+          echo 'Use the dual-stack emulator profile for this check.'
+        fi ;;
       status)
         docker exec "$server" cat server.log
         docker exec "$server" nft list counter inet fortis outbound_tcp
         docker exec "$server" nft list counter inet fortis outbound_dns
+        if test "$mobile6" = yes; then
+          docker exec "$server" nft list counter inet fortis ipv6_out
+          docker exec "$server" nft list counter inet fortis ipv6_in
+          docker exec "$c" cat /tmp/echo.log
+        fi
         device shell ip addr show tun0 | head -1
         docker exec -i "$server" sh -s fwpoint0 "$uplink" <tools/fortiswire/link-snapshot.sh || echo 'No active gateway tunnel' ;;
       sample) docker exec -i "$server" sh -s 10 <tools/fortiswire/gateway-sample.sh || echo 'No stable 10-second interval' ;;
