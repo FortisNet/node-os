@@ -98,3 +98,9 @@ The Linux exit check in `internet-test.sh` now requires the paired Node checkout
 ### Check Android traffic during temporary suspension
 
 On a connected local emulator with `FW_PUBLIC_TRANSPORT=yes`, enter `recovery` after any continuous stream has finished. The [recovery check](check-mobile-recovery.sh) uses the separate probe app. It requires the VPN transport, expected default routes and configured DNS, then tests an IPv4 TCP connection to port 80 without sending HTTP data. The check suspends the disposable slot, waits for gateway interface removal, requires a failed TCP connection and restores the slot. It requires a fresh gateway admission, another successful TCP connection and the same Android interface index throughout. A timeout without the routing and admission checks would be inconclusive. This test does not cover physical-network changes or the app process being killed.
+
+### Managed qualification paths
+
+Run the [isolated HTTPS and SSH stack](../../docs/fortiswire-mobile-enrollment.md#isolated-service-qualification) and [offline PID 1 reboot test](../../docs/fortiswire-managed-gateway.md#optional-vm-packaging-and-reboot-test) separately.
+
+For an authorized, dedicated staging droplet only, set `FW_MANAGED_TEST=1` on the five-argument staging-test.sh command with Linux client and server packages. The harness creates a temporary chroot, registry, TUN and source-restricted forwarding rules. A local test issuer advances its clock, replaces the pinned client and tests public DNS and HTTPS through the gateway. Revocation must remove the route while UDP 41202 remains bound. Verify the final cleanup message. This test uses privileged staging SSH, leaves the installed OS in place and does not deploy a public enrollment origin.

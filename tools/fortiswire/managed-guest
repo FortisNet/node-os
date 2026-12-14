@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+exec >/dev/console 2>&1
+trap 'echo MANAGED-FAILED; busybox poweroff -f' EXIT
+gateway=/usr/libexec/fortis/fortiswired
+state=/var/lib/fortis/fortiswire
+test -c /dev/net/tun
+test ! -e /sys/module/wireguard
+test ! -e /usr/bin/wg
+nft list chain inet fortis forward | grep -q 'policy drop'
+listen() { grep -qi ':A0F2 ' /proc/net/udp; }
+wait_listener() {
+  for _ in $(seq 1 20); do
+    if listen; then return; fi
+    sleep 1
+  done
+  cat /var/log/fortiswire.log
+  exit 1
+}
+id=$(cat /test/id)
+if test ! -f /test/reboot; then
+  sleep 2
+  if listen; then exit 1; fi
+  "$gateway" --manage </test/grant
+  touch /etc/fortis/fortiswire.enabled
+  wait_listener
+  printf 'revoke 1 %s\n' "$id" | "$gateway" --manage
+  test -s "$state/deny-$id"
+  touch /test/reboot
+  echo MANAGED-REVOKED
+else
+  wait_listener
+  if "$gateway" --manage </test/grant; then exit 1; fi
+  test -s "$state/deny-$id"
+  "$gateway" --manage </test/replacement
+  test "$(cat "$state/slot-1")" != "$id"
+  rm /etc/fortis/fortiswire.enabled
+  sleep 3
+  if listen; then exit 1; fi
+  echo MANAGED-RECOVERED
+fi
+trap - EXIT
+sync
+busybox poweroff -f

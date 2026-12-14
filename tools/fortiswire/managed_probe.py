@@ -1,5 +1,7 @@
 """Disposable internet-test client. Renew before connecting with the replacement pin."""
 import json
+import ipaddress
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -8,8 +10,17 @@ import sys
 from enrollment import Authority, decoded, deliver as ssh, encoded, openssl, require
 
 
-def main(server, gateway, action):
+def main(server, gateway, action, *staging):
     def deliver(payload):
+        if server == "staging":
+            known, identity, tag = staging
+            require(re.fullmatch("fwtest[a-zA-Z0-9]{8}", tag))
+            peer = str(ipaddress.IPv4Address(gateway))
+            return subprocess.run(["ssh", "-T", "-i", identity, "-oStrictHostKeyChecking=yes",
+                                   "-oUserKnownHostsFile=" + known, "-oIdentitiesOnly=yes",
+                                   "-oBatchMode=yes", "-oConnectTimeout=8", "alpine@" + peer,
+                                   "doas", "-n", "chroot", "/." + tag, "/fortiswired", "--manage"],
+                                  input=payload, check=True, stdout=subprocess.PIPE, timeout=20).stdout
         return subprocess.run(["docker", "exec", "-i", server, "./fortiswired", "--manage"],
                               input=payload, check=True, capture_output=True, timeout=15).stdout
 

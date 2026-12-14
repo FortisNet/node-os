@@ -2,6 +2,8 @@
 # Temporary test on a dedicated disposable Node OS droplet only.
 set -eu
 test "$#" = 5 || { echo 'usage: staging-test.sh IPV4 KNOWN_HOSTS IDENTITY CLIENT_PACKAGE SERVER_PACKAGE' >&2; exit 2; }
+managed=${FW_MANAGED_TEST:-0}
+case "$managed" in 0) ;; 1) test "$4" != android && test "${FW_FLUTTER_TEST:-1}" != run || exit 2 ;; *) exit 2 ;; esac
 peer=$1
 known=$2
 identity=$3
@@ -17,6 +19,7 @@ remote() {
     -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 \
     -o ServerAliveCountMax=2 "alpine@$peer" "$@"
 }
+# shellcheck disable=SC2016 # SSH_CONNECTION belongs to the remote shell.
 source_ip=$(remote 'test "$(uname -m)" = x86_64 && grep -qx ID=fortis-node-os /etc/os-release && doas -n true && echo "${SSH_CONNECTION%% *}"')
 python3 -c 'import sys,ipaddress; sys.exit(not ipaddress.IPv4Address(sys.argv[1]).is_global)' "$source_ip"
 (cd "$server_pkg"; shasum -a 256 -c SHA256SUMS)
@@ -32,7 +35,7 @@ else
   (cd "$client_pkg"; shasum -a 256 -c SHA256SUMS)
 fi
 tmp=$(mktemp -d)
-client= dir= session=
+client='' dir='' session=''
 cleanup() {
   trap - EXIT
   set +e
@@ -48,7 +51,7 @@ cleanup() {
   fi
   rm -rf "$tmp"
   if test -n "$dir"; then
-    remote "doas -n sh -ec 'test ! -e /sys/class/net/fwpoint0; test \"\$(cat /proc/sys/net/ipv4/conf/eth0/forwarding)\" = 0; nft list ruleset >$dir/after; if grep -qi :A0F2 /proc/net/udp || grep -q ${dir##*/} $dir/after; then exit 1; fi; rm -rf $dir'" || { echo "Check cleanup in $dir" >&2; exit 1; }
+    remote "doas -n sh -ec 'test ! -e /sys/class/net/fwpoint0; test ! -e /.${dir##*/}; test \"\$(cat /proc/sys/net/ipv4/conf/eth0/forwarding)\" = 0; nft list ruleset >$dir/after; if grep -qi :A0F2 /proc/net/udp || grep -q ${dir##*/} $dir/after; then exit 1; fi; rm -rf $dir'" || { echo "Check cleanup in $dir" >&2; exit 1; }
     echo "Verified gateway cleanup"
   fi
 }
@@ -98,21 +101,28 @@ docker exec "$client" chmod 700 fortis-link
 fi
 mkdir "$tmp/stage"
 cp "$server_pkg/fortiswired" "$tools/staging-gateway.sh" "$tmp/ca.pem" "$tmp/server.pem" "$tmp/server.key" "$tmp/stage/"
-cp "$tmp/client.pem" "$tmp/stage/client-1.pem"
+if test "$managed" = 0; then cp "$tmp/client.pem" "$tmp/stage/client-1.pem"; fi
 (cd "$tmp/stage"; shasum -a 256 ./* >SHA256SUMS; COPYFILE_DISABLE=1 tar cf "$tmp/upload.tar" ./*)
 path=$(remote 'doas -n mktemp -d /run/fwtestXXXXXXXX')
 test "${#path}" = 19
 echo "$path" | grep -Eq '^/run/fwtest[a-zA-Z0-9]{8}$'
 dir=$path
 remote "doas -n sh -ec 'cd $dir; tar xf -; chown 0:0 . ./*; chmod 700 .; chmod 600 server.key; sha256sum -c SHA256SUMS; chmod 700 fortiswired'" <"$tmp/upload.tar"
-remote "doas -n sh -ec 'cd $dir; exec sh staging-gateway.sh $peer $source_ip'" </dev/null >"$tmp/server.log" 2>&1 &
+remote "doas -n sh -ec 'cd $dir; exec sh staging-gateway.sh $peer $source_ip $managed'" </dev/null >"$tmp/server.log" 2>&1 &
 session=$!
-for i in $(seq 1 12); do
+for _ in $(seq 1 12); do
   if remote "doas -n test -e $dir/ready"; then break; fi
   kill -0 "$session"
   sleep .5
 done
 remote "doas -n test -e $dir/ready"
+manage_device() {
+  (cd "$tmp"; python3 -B "$tools/managed_probe.py" staging "$peer" "$1" "$known" "$identity" "${dir##*/}")
+}
+if test "$managed" = 1; then
+  manage_device grant
+  docker exec -i "$client" sh -ec 'cat >client.pem' <"$tmp/managed.pem"
+fi
 if test -n "$android"; then
   device shell am start -W -n "$package/.MainActivity"
   if test "$scope" = device; then
@@ -143,7 +153,7 @@ fi
 python3 -B "$vpn/point/relay.py" "$client" "$vpn/../../vpn"
 docker exec -d "$client" sh -ec 'exec python3 -B /point/exit_check.py loss 2>loss.log'
 wait_marker() {
-  for i in $(seq 1 60); do
+  for _ in $(seq 1 60); do
     if docker exec "$client" test -e "$1"; then return; fi
     sleep .4
   done
@@ -151,6 +161,12 @@ wait_marker() {
   exit 1
 }
 wait_marker exit-live
+if test "$managed" = 1; then
+  manage_device revoke
+  wait_marker exit-closed
+  remote "doas -n sh -ec 'test ! -e /sys/class/net/fwpoint0; grep -qi :A0F2 /proc/net/udp'"
+  echo "Revocation removed the route with the gateway still listening."
+fi
 remote "doas -n touch $dir/stop"
 wait "$session"
 session=

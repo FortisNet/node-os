@@ -66,3 +66,15 @@ FW_MANAGED_TEST=1 FW_PUBLIC_TRANSPORT=yes FW_FLUTTER_TEST=1 sh tools/fortiswire/
 ```
 
 SSH uses disposable host and client keys over Docker stdin. The supervisor test runs real PID 1 with a stub boot job. The internet check uses the host Linux VM kernel and a Docker management transport. These checks do not qualify a signed cloud image, a live management network or a physical phone. Release still requires protected issuer key handling, physical-device renewal, account recovery, mobile address changes, two independent exits, reboot and rollback drills, long-running device tests and independent review.
+
+## Optional VM packaging and reboot test
+
+For an x86_64 direct-init disk build set `FORTIS_VM_INIT=1`, `FORTISWIRE_PACKAGE` to the static package directory and `FORTISWIRE_MANIFEST_SHA256` to the independently approved SHA-256 of SHA256SUMS. Supply the detached SHA256SUMS.sig from offline signing. [Staging](../image/stage-fortiswire.py) checks the release signature, all three package digests and the gateway ELF headers. The disk includes the server, license and signed manifest. It excludes the client. The filename carries the first twelve digest characters and /etc/fortis-image records the full digest. The package supplies neither credentials nor an enable marker.
+
+Run the [offline reboot test](../tools/fortiswire/managed-boot.sh) from Node OS with a verified kernel directory, signed x86_64 VM reduced root archive with adjacent .sig and matching static package.
+
+```sh
+sh tools/fortiswire/managed-boot.sh "$KERNEL_DIR" "$ROOT_ARCHIVE" "$X86_PACKAGE"
+```
+
+The test uses a disposable signing key for the package and rejects a modified binary. Two offline QEMU boots share one temporary filesystem. The first verifies disabled startup, enables the supervised listener and revokes a grant. The second checks that the old grant stays denied, accepts a replacement and stops the listener when disabled. Expect MANAGED-REVOKED and MANAGED-RECOVERED. This exercises PID 1 with a test startup job. A signed cloud disk still needs boot, upgrade and rollback qualification with preserved denial records.

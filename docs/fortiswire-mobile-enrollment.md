@@ -51,3 +51,29 @@ Android routes the renewal HTTPS request over a validated underlying network dur
 ## Evidence still required
 
 Run the issuer tests with `python3 -B -m unittest discover -s tools/fortiswire -p 'test_*.py'`. The SSH and internet probes advance the issuer test clock to exercise renewal. The Flutter project's Apple loopback and Android JVM tests use disposable software signing keys. The WSGI test sends an HTTPS request over loopback with a disposable CA and verifies the server identity. It drives the actual forced-command parser with simulated SSH. These checks leave live TLS deployment, a real 24-hour rotation, hardware-backed keys, routing through network changes, abuse controls and independent review outstanding.
+
+## Isolated service qualification
+
+The [service images](../tools/fortiswire/service/Dockerfile) separate three roles. Only the edge accepts HTTPS. In qualification all networks are internal and no ports are published. For a deployment keep the issuer on a separate private machine. Never expose issuer SSH on the public web listener or give the web tier access to the gateway management network.
+
+| Role | Required mounts and access |
+| --- | --- |
+| Edge | nginx listens on 8443 for enroll.fortisnet.io. Supply fullchain.pem and key.pem read-only under /run/tls for UID 10001. Share /run/enrollment read-only with the API. Allow public 443 only via a trusted listener. |
+| API | Gunicorn writes web.sock under /run/enrollment (UID 10001, mode 0700 directory). Mount /run/web read-only with issuer.identity (0600) and independently verified issuer.hosts for the private alias issuer. Allow outbound SSH to that issuer only. |
+| Issuer | Mount persistent /srv/issuer (UID 10002, 0700) with the issuer configuration, CA and gateway identity from the gateway guide. Supply a root-owned /run/issuer directory (0711) with host (0600) and authorized_keys (0644). The SSH daemon forces the device command even if key options are wrong. Keep operator access on a separate administrative channel. |
+
+The [nginx policy](../tools/fortiswire/service/nginx.conf) bounds body size and request rates and rejects query strings. Use tmpfs for temporary files, preserve the issuer database across restarts and monitor aggregate failures without recording invitations, bodies or tokens. The images are test inputs. Pin and scan deployment images and qualify backup restore and key rotation before release.
+
+From the Node OS checkout with Docker and the [SSH test prerequisites](../tools/fortiswire/README.md), run
+
+```sh
+(
+  cd tools/fortiswire
+  for role in edge api issuer; do
+    docker build --target "$role" -f service/Dockerfile -t "fortiswire-${role}:qualification" . || exit 1
+  done
+)
+FW_STACK_TEST=1 sh tools/fortiswire/ssh-test.sh "$ARM64_PACKAGE" "$ARM64_ROOT" "$ARM64_IMAGE"
+```
+
+The integrated check exercises nginx, Gunicorn, both real restricted SSH hops and the Node OS registry. It tests grant, identical retry, administrative request rejection, body limits, revocation and replay denial. It uses disposable keys. It does not use public DNS, run a mobile client or forward data packets.

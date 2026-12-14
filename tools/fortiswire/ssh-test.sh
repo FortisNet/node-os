@@ -13,7 +13,8 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-probe=$PWD/tools/fortiswire/managed_probe.py
+tools=$PWD/tools/fortiswire
+probe=$tools/managed_probe.py
 issuer=$PWD/../node/vpn/tests/credentials.sh
 cd "$tmp"
 sh "$issuer"
@@ -52,6 +53,10 @@ EOF
   echo "exit 127.0.0.1 127.0.0.2" > "$d/gateway.conf"
   /usr/sbin/sshd -t
 '
+if test "${FW_STACK_TEST:-0}" = 1; then
+  python3 -B "$tools/service/check.py" "$id"
+  exit
+fi
 # Inject only the transport for the test. Keep the issuer's pinned hosts file,
 # SSH identity, account, remote command and response checks unchanged.
 SSH_BIN=$(command -v ssh)
