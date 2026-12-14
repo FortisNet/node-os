@@ -1,0 +1,53 @@
+# Mobile enrollment and renewal
+
+This is a qualification service. No public DNS record, HTTPS service or signing infrastructure is provisioned by the repository. Use the [managed gateway guide](fortiswire-managed-gateway.md) first. Existing manual invites continue to require an operator to issue a profile and do not renew automatically.
+
+## Authentication
+
+The operator signs in to the issuer with an SSH key bound to a fixed account. The operator must verify the recipient before handing over an invitation. The app authenticates with the invitation and proves possession of its own P-256 signing key. This is invitation-based access. There is no end-user password, SSO or account recovery service.
+
+The app invitation is a bearer credential until first use. Deliver it privately through an authenticated channel. Someone who steals an unused invitation can claim the slot. Do not include it in URLs, logs or support tickets. The app trusts the CA public key in the invitation and uses system TLS trust for the fixed enrollment origin. The issuer verifies the proof, authorizes the slot and requires a gateway acknowledgement before releasing the signed profile.
+
+1. On the issuer, add `"enrollmentHost":"enroll.fortisnet.io"` alongside the existing gateway and slots in accounts.json. Both mobile clients require this exact host.
+2. Use the existing account-specific forced command to submit `{"action":"app-invite","slot":1}`. Transfer its entire JSON response to the intended device within ten minutes.
+3. Open **Device enrollment**, paste the invitation and choose **Enroll this device**. A connection still requires explicit user action and OS permission. The app generates the proof internally. The signing key stays on the device.
+4. If a reply is lost, retry the same invitation with the same device key. A fresh proof over the same challenge recovers the signed result. A wrong key or revoked record fails. Check operator status before deleting device keys.
+5. For a lost device, retrieve the current certificate fingerprint using the operator status command. It changes on renewal. Revoke that fingerprint and verify termination. If a rotation raced the request, check the current fingerprint and device ownership again. A stale fingerprint cannot revoke a replacement.
+
+## Isolate the web tier
+
+Use [device_api.py](../tools/fortiswire/device_api.py) as a WSGI application named `application` behind a trusted TLS reverse proxy. Only expose POST /v1/device. Set the WSGI scheme from trusted server configuration. Reject plaintext, body sizes above 2048 bytes, redirects and untrusted forwarding headers at the edge. Bound request rates, worker count, timeouts and connection queues. Disable body logging, caching and error traces. Do not put issuer secrets, operator credentials or a gateway management identity on this host.
+
+The web service identity needs a dedicated SSH key. Restrict it on the issuer to this forced command, replacing paths for the installation. The key must never be authorized for an operator account command.
+
+```text
+restrict,command="/usr/bin/python3 -I /opt/fortis/enrollment.py /srv/issuer --device" ssh-ed25519 <web-tier-public-key>
+```
+
+Configure the SSH alias in root-controlled `/etc/fortis/enrollment_ssh_config` on the web host. Pin the independently verified issuer host key. Use a dedicated service user without an agent. For example,
+
+```text
+Host issuer
+    HostName issuer.internal
+    User enrollment
+    IdentityFile /srv/web/issuer.identity
+    UserKnownHostsFile /etc/fortis/issuer.hosts
+    GlobalKnownHostsFile /dev/null
+    IdentityAgent none
+    ClearAllForwardings yes
+    StrictHostKeyChecking yes
+```
+
+The device command accepts only slot, challenge, device public key and proof. It cannot select the account, invoke administrator actions or supply a gateway address. Both mobile clients verify the original signed byte format, including the historical iOS signature domain on Android.
+
+## Rotation and failure behavior
+
+The one-day certificate has a signed renewal time 18 hours after the issuer timestamp and a new random challenge. The tunnel checks at startup and on session reconnection, including the scheduled short-session refresh. This is separate from DTLS session renewal. There is no periodic job while the VPN is off.
+
+The issuer checks the active certificate, same device key, account policy, timing, proof and pinned server. A conditional database update prevents a stale signer from publishing after revocation. The pending rotation records the old fingerprint until the gateway acknowledges its durable denial. Then the issuer installs the replacement. This order causes a reconnect gap. Lost acknowledgements are retriable. A concurrent operator revoke retires both generations. Keep the monitored revocation retry job described in the gateway guide.
+
+Android routes the renewal HTTPS request over a validated underlying network during reconnect. iOS uses an ephemeral URL session in the packet tunnel extension. Verify reachability during full-tunnel reconnect on signed devices. If the issuer is offline a valid old pin can still work until revoked or expired. If the old pin was retired but the response was lost, retry before expiration. After expiry, revoke the server record, forget the local profile and issue a fresh invitation. Changing CA, gateway or server pin requires a new enrollment.
+
+## Evidence still required
+
+Run the issuer tests with `python3 -B -m unittest discover -s tools/fortiswire -p 'test_*.py'`. The SSH and internet probes advance the issuer test clock to exercise renewal. The Flutter project's Apple loopback and Android JVM tests use disposable software signing keys. The WSGI test sends an HTTPS request over loopback with a disposable CA and verifies the server identity. It drives the actual forced-command parser with simulated SSH. These checks leave live TLS deployment, a real 24-hour rotation, hardware-backed keys, routing through network changes, abuse controls and independent review outstanding.

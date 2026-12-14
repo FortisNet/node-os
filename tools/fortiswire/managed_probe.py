@@ -1,4 +1,4 @@
-"""Disposable internet-test client. Only replace the SSH transport with Docker stdin."""
+"""Disposable internet-test client. Renew before connecting with the replacement pin."""
 import json
 from pathlib import Path
 import sqlite3
@@ -20,12 +20,20 @@ def main(server, gateway, action):
         return authority.handle("probe", dict(action=verb, slot=1, **fields))
 
     if action == "grant":
-        Path("accounts.json").write_text(json.dumps(dict(gateway=gateway, slots={"1": "probe"})))
-        invite = call("invite")
+        Path("accounts.json").write_text(json.dumps(dict(
+            gateway=gateway, slots={"1": "probe"}, enrollmentHost="enroll.fortisnet.io")))
+        invite = call("app-invite")
         point = openssl("pkey", "-in", "client.key", "-pubout", "-outform", "DER")
-        transcript = b"FortisWire enrollment v1\n" + decoded(invite["challenge"], 32) + point
-        proof = openssl("dgst", "-sha256", "-sign", "client.key", data=transcript)
-        envelope = call("issue", device=encoded(point), proof=encoded(proof))
+
+        def exchange(challenge):
+            transcript = b"FortisWire enrollment v1\n" + decoded(challenge, 32) + point
+            proof = openssl("dgst", "-sha256", "-sign", "client.key", data=transcript)
+            return authority.exchange(dict(slot=1, challenge=challenge, device=encoded(point), proof=encoded(proof)))
+
+        first = json.loads(decoded(exchange(invite["challenge"])["body"], 8192))
+        authority.clock = lambda: first["renewAfter"]
+        envelope = exchange(first["nextChallenge"])
+        require(exchange(first["nextChallenge"]) == envelope)
         body = decoded(envelope["body"], 8192)
         Path("signature").write_bytes(decoded(envelope["signature"], 72))
         Path("issuer.pub").write_bytes(openssl("pkey", "-pubin", "-inform", "DER",
@@ -33,7 +41,7 @@ def main(server, gateway, action):
         openssl("dgst", "-sha256", "-verify", "issuer.pub", "-signature", "signature",
                 data=b"FortisWire iOS profile v1\n" + body)
         profile = json.loads(body)
-        require(profile["challenge"] == invite["challenge"] and profile["gateway"] == gateway
+        require(profile["challenge"] == first["nextChallenge"] and profile["client"] != first["client"] and profile["gateway"] == gateway
                 and profile["slot"] == 1 and call("status")["state"] == "active")
         Path("managed.pem").write_bytes(openssl("x509", "-inform", "DER",
                                                 data=decoded(profile["client"], 4096)))

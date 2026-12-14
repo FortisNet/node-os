@@ -1,10 +1,10 @@
 # Managed FortisWire gateway
 
-**Qualification only, disabled by default.** This path supports an operator enrolling one iOS device per assigned slot on one IPv4 gateway. It requires fixed outer addresses. Changing Wi-Fi or cellular networks can require an operator to change the allowed source address. The issuer signs one-day certificates. Renewal and replacement currently require operator action. The stock image does not package or enable this service.
+**Qualification only, disabled by default.** This path supports one iOS or Android device per assigned slot on one IPv4 gateway. It requires fixed outer addresses. Changing Wi-Fi or cellular networks can require an operator to change the allowed source address. The issuer signs one-day certificates. See [mobile enrollment and renewal](fortiswire-mobile-enrollment.md) for the app invitation flow. Manual profiles require operator renewal. The stock image does not package or enable this service.
 
 ## Trust boundaries
 
-- The iOS app creates a signing key locally. The operator transfers a one-use invitation to the device over an authenticated channel. The invitation contains the issuer public key, so anyone able to substitute it can select another issuer. Treat the proof and profile as private.
+- The mobile app creates a signing key locally. The operator transfers a one-use invitation to the device over an authenticated channel. The invitation contains the issuer public key, so anyone able to substitute it can select another issuer. Treat the proof and profile as private.
 - A dedicated issuer machine holds the VPN CA and a restricted SSH identity for one gateway. Keep the OS release signing keys entirely separate. The issuer checks account ownership, proof of possession and gateway credentials before requesting a grant.
 - The gateway receives a client certificate and its SHA-256 digest. It checks the certificate against the CA, client purpose and exact DNS identity. The worker requires the specific pinned certificate at handshake. A privileged broker creates the Linux TUN after admission. The worker loads the server key, then drops supplementary groups, switches to UID and GID 65533 and clears capabilities. Reserve that identity for the worker.
 - The administration channel is restricted SSH. There is no public enrollment listener, shared test password or anonymous admission.
@@ -65,4 +65,4 @@ sh tools/fortiswire/supervisor-test.sh "$PKG"
 FW_MANAGED_TEST=1 FW_PUBLIC_TRANSPORT=yes FW_FLUTTER_TEST=1 sh tools/fortiswire/internet-test.sh "$PKG" "$IMAGE"
 ```
 
-SSH uses disposable host and client keys over Docker stdin. The supervisor test runs real PID 1 with a stub boot job. The internet check uses the host Linux VM kernel and a Docker management transport. These checks do not qualify a signed cloud image, a live management network or a physical phone. Release still requires protected issuer key handling, automatic renewal, account recovery, mobile address changes, two independent exits, reboot and rollback drills, long-running device tests and independent review.
+SSH uses disposable host and client keys over Docker stdin. The supervisor test runs real PID 1 with a stub boot job. The internet check uses the host Linux VM kernel and a Docker management transport. These checks do not qualify a signed cloud image, a live management network or a physical phone. Release still requires protected issuer key handling, physical-device renewal, account recovery, mobile address changes, two independent exits, reboot and rollback drills, long-running device tests and independent review.

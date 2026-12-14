@@ -16,6 +16,7 @@ import time
 
 ISSUE = Path(__file__).resolve().with_name("issue-device.sh")
 TTL = 600
+RENEW_AFTER = 18 * 3600
 
 
 def require(condition):
@@ -61,6 +62,9 @@ class Authority:
               account TEXT NOT NULL, challenge BLOB UNIQUE NOT NULL, created INTEGER NOT NULL,
               state TEXT NOT NULL CHECK(state IN ('pending','issuing','grant','active','revoke','revoked')),
               fingerprint TEXT UNIQUE, pem BLOB, profile TEXT);
+            CREATE TABLE IF NOT EXISTS mobile(
+              slot INTEGER PRIMARY KEY, challenge BLOB UNIQUE NOT NULL,
+              successor BLOB UNIQUE NOT NULL, previous TEXT);
             CREATE TABLE IF NOT EXISTS events(
               at INTEGER NOT NULL, account TEXT NOT NULL, slot INTEGER NOT NULL,
               operation TEXT NOT NULL, fingerprint TEXT);
@@ -73,7 +77,7 @@ class Authority:
     def device(self, slot):
         return self.db.execute("SELECT * FROM devices WHERE slot=?", (slot,)).fetchone()
 
-    def handle(self, account, request):
+    def handle(self, account, request, expected=None):
         # The account comes from the key-bound forced command, never from JSON.
         require(re.fullmatch("[a-z0-9][a-z0-9-]{0,47}", account) and isinstance(request, dict))
         slot, action = request.get("slot"), request.get("action")
@@ -92,22 +96,32 @@ class Authority:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.device(slot)
-            if action == "invite":
+            if action in ("invite", "app-invite"):
                 require(not row or row["state"] == "revoked" or
                         (row["account"] == account and row["state"] in ("issuing", "pending") and
                          now >= row["created"] + TTL))
                 issuer = openssl("pkey", "-in", "ca.key", "-pubout", "-outform", "DER")
                 require(len(issuer) == 91)
                 challenge = os.urandom(32)
+                self.db.execute("DELETE FROM mobile WHERE slot=?", (slot,))
                 self.db.execute("DELETE FROM devices WHERE slot=?", (slot,))
                 self.db.execute("INSERT INTO devices(slot,account,challenge,created,state) VALUES(?,?,?,?,'pending')",
                                 (slot, account, challenge, now))
                 self.event(self.device(slot), "invite")
-                return dict(issuer=encoded(issuer), challenge=encoded(challenge))
+                invitation = dict(issuer=encoded(issuer), challenge=encoded(challenge))
+                if action == "app-invite":
+                    host = policy["enrollmentHost"]
+                    require(host == "enroll.fortisnet.io")
+                    self.db.execute("INSERT INTO mobile VALUES(?,?,?,NULL)", (slot, challenge, os.urandom(32)))
+                    invitation.update(host=host, slot=slot)
+                return invitation
             require(row and row["account"] == account)
             if action == "status":
                 return dict(state=row["state"], fingerprint=row["fingerprint"])
             if action == "issue":
+                mobile = self.mobile(slot)
+                require((expected is None and mobile is None) or
+                        (mobile and expected == row["challenge"] == mobile["challenge"]))
                 require(row["state"] == "pending" and 0 <= now - row["created"] < TTL)
                 self.db.execute("UPDATE devices SET state='issuing' WHERE slot=?", (slot,))
                 self.event(row, "claim")
@@ -121,16 +135,67 @@ class Authority:
                 require(action == "retry" and row["state"] in ("grant", "revoke", "active"))
         # Commit the claim before proof verification, even if the signer crashes.
         if action == "issue":
-            profile, pem, fingerprint = self.sign(row, request, str(gateway))
+            profile, pem, fingerprint = self.sign(row, request, str(gateway), mobile["successor"] if mobile else None)
             with self.db:
                 updated = self.db.execute("""UPDATE devices SET state='grant',profile=?,pem=?,fingerprint=?
                   WHERE slot=? AND challenge=? AND state='issuing'""",
                   (profile, pem, fingerprint, slot, row["challenge"]))
                 require(updated.rowcount == 1)
                 self.event(self.device(slot), "signed")
-        return self.sync(slot, account, row["challenge"])
+        return self.sync(slot, account, row["challenge"], device_only=expected is not None)
 
-    def sync(self, slot, account, challenge):
+    def mobile(self, slot):
+        return self.db.execute("SELECT * FROM mobile WHERE slot=?", (slot,)).fetchone()
+
+    def exchange(self, request):
+        """Device-only capability. No account, administrative action or target address from the web."""
+        require(isinstance(request, dict) and set(request) == {"slot", "challenge", "device", "proof"})
+        slot = request["slot"]
+        require(type(slot) is int and 1 <= slot <= 32)
+        challenge = decoded(request["challenge"], 32)
+        row, mobile = self.device(slot), self.mobile(slot)
+        require(row and mobile and mobile["challenge"] == row["challenge"])
+        policy = json.loads(Path("accounts.json").read_bytes())
+        account = row["account"]
+        require(policy["slots"].get(str(slot)) == account)
+        now = int(self.clock())
+        if row["state"] == "pending":
+            return self.handle(account, dict(action="issue", slot=slot, device=request["device"],
+                                              proof=request["proof"]), expected=challenge)
+        require(row["state"] in ("grant", "active") and
+                challenge in (row["challenge"], mobile["successor"]))
+        # Authenticate retries against the exact public key already admitted.
+        pub = openssl("x509", "-noout", "-pubkey", data=row["pem"])
+        device = openssl("pkey", "-pubin", "-outform", "DER", data=pub)
+        require(device == decoded(request["device"], 91))
+        if challenge == row["challenge"]:
+            with tempfile.TemporaryDirectory(dir=".") as tmp:
+                key, sig = Path(tmp) / "key", Path(tmp) / "proof"
+                key.write_bytes(pub)
+                sig.write_bytes(decoded(request["proof"], 72))
+                openssl("dgst", "-sha256", "-verify", str(key), "-signature", str(sig),
+                        data=b"FortisWire enrollment v1\n" + challenge + device)
+            return self.sync(slot, account, challenge, device_only=True)
+        require(row["state"] == "active" and RENEW_AFTER <= now - row["created"] < 86400)
+        openssl("verify", "-CAfile", "ca.pem", "-purpose", "sslclient", data=row["pem"])
+        old = json.loads(decoded(json.loads(row["profile"])["body"], 49152))
+        require(policy["gateway"] == old["gateway"] and
+                encoded(openssl("x509", "-in", "server.pem", "-outform", "DER")) == old["server"])
+        successor = os.urandom(32)
+        profile, pem, fingerprint = self.sign({"slot": slot, "challenge": challenge, "created": now},
+                                               request, old["gateway"], successor)
+        # Sign outside the lock. Only the still-active generation may publish.
+        with self.db:
+            changed = self.db.execute("""UPDATE devices SET challenge=?,created=?,state='grant',
+                profile=?,pem=?,fingerprint=? WHERE slot=? AND state='active' AND fingerprint=?""",
+                (challenge, now, profile, pem, fingerprint, slot, row["fingerprint"]))
+            require(changed.rowcount == 1)
+            self.db.execute("UPDATE mobile SET challenge=?,successor=?,previous=? WHERE slot=?",
+                            (challenge, successor, row["fingerprint"], slot))
+            self.event(self.device(slot), "renew")
+        return self.sync(slot, account, challenge, device_only=True)
+
+    def sync(self, slot, account, challenge, device_only=False):
         # Never hold the database write lock across an SSH round trip.
         # Gateway tombstones reject grants delivered after revocation. Accept
         # replies only for the same invitation and a still-current operation.
@@ -139,7 +204,16 @@ class Authority:
         verb = row["state"]
         if verb == "active":
             return json.loads(row["profile"])
-        require(verb in ("grant", "revoke"))
+        require(verb == "grant" or (verb == "revoke" and not device_only))
+        mobile = self.mobile(slot)
+        if mobile and mobile["challenge"] == challenge and mobile["previous"]:
+            # A revoke during replacement must retire BOTH generations.
+            retire = f"revoke {slot} {mobile['previous']}\n".encode("ascii")
+            require(self.send(retire) == b"ok " + retire)
+            with self.db:
+                self.db.execute("UPDATE mobile SET previous=NULL WHERE slot=? AND challenge=?", (slot, challenge))
+        current = self.device(slot)
+        require(current and current["challenge"] == challenge and current["state"] == verb)
         line = f"{verb} {slot} {row['fingerprint']}\n".encode("ascii")
         reply = self.send(line + (row["pem"] if verb == "grant" else b""))
         require(reply == b"ok " + line)
@@ -168,7 +242,7 @@ class Authority:
         return failed
 
     @staticmethod
-    def sign(row, request, gateway):
+    def sign(row, request, gateway, successor=None):
         device, proof = decoded(request["device"], 91), decoded(request["proof"], 72)
         openssl("verify", "-CAfile", "ca.pem", "-purpose", "sslserver",
                 "-verify_hostname", "server.test", "server.pem")
@@ -184,7 +258,9 @@ class Authority:
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             pem = (work / "device.pem").read_bytes()
         der = openssl("x509", "-outform", "DER", data=pem)
-        body = json.dumps(dict(challenge=encoded(row["challenge"]), gateway=gateway, slot=row["slot"],
+        refresh = {} if successor is None else dict(nextChallenge=encoded(successor),
+                                                    renewAfter=row["created"] + RENEW_AFTER)
+        body = json.dumps(dict(**refresh, challenge=encoded(row["challenge"]), gateway=gateway, slot=row["slot"],
                                dual=False, client=encoded(der),
                                ca=encoded(openssl("x509", "-in", "ca.pem", "-outform", "DER")),
                                server=encoded(openssl("x509", "-in", "server.pem", "-outform", "DER"))),
@@ -210,7 +286,9 @@ def main():
     raw = sys.stdin.buffer.read(2049)
     require(len(raw) <= 2048)
     authority = Authority(sqlite3.connect("registry.sqlite3"))
-    print(json.dumps(authority.handle(sys.argv[2], json.loads(raw))))
+    request = json.loads(raw)
+    result = authority.exchange(request) if sys.argv[2] == "--device" else authority.handle(sys.argv[2], request)
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":

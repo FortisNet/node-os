@@ -42,6 +42,86 @@ class IssuerTests(unittest.TestCase):
         signature = openssl("dgst", "-sha256", "-sign", "client.key", data=transcript)
         return dict(device=encoded(point), proof=encoded(signature))
 
+    def app_request(self, challenge=None, key="client.key"):
+        if challenge is None:
+            policy = json.loads(Path("accounts.json").read_text())
+            policy["enrollmentHost"] = "enroll.fortisnet.io"
+            Path("accounts.json").write_text(json.dumps(policy))
+            challenge = self.request("app-invite")["challenge"]
+        point = openssl("pkey", "-in", key, "-pubout", "-outform", "DER")
+        transcript = b"FortisWire enrollment v1\n" + base64.b64decode(challenge) + point
+        signature = openssl("dgst", "-sha256", "-sign", key, data=transcript)
+        return dict(slot=1, challenge=challenge, device=encoded(point), proof=encoded(signature))
+
+    def test_mobile_renew_and_recover(self):
+        exchange = self.authority.exchange
+        first = self.app_request()
+        for change in (dict(slot=2), dict(challenge=encoded(os.urandom(32))), dict(action="revoke")):
+            with self.assertRaises(ValueError):
+                exchange({**first, **change})
+        signed = exchange(first)
+        self.assertEqual(exchange(first), signed)
+        body = json.loads(base64.b64decode(signed["body"]))
+        renewal = self.app_request(body["nextChallenge"])
+        with self.assertRaises(ValueError):
+            exchange(renewal)
+        self.now = body["renewAfter"]
+        for bad in (self.app_request(body["nextChallenge"], "server.key"),
+                    dict(renewal, proof=first["proof"])):
+            with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                exchange(bad)
+        old = self.request("status")["fingerprint"]
+        self.authority.send = self.messages.append
+        with self.assertRaises(ValueError):
+            exchange(renewal)
+        self.assertEqual(self.messages[-1], f"revoke 1 {old}\n".encode())
+        self.authority.send = self.send
+        rotated = exchange(renewal)
+        self.assertNotEqual(rotated, signed)
+        self.assertEqual(rotated, exchange(renewal))
+        self.assertNotEqual(self.request("status")["fingerprint"], old)
+        with self.assertRaises(ValueError):
+            exchange(first)
+        self.request("revoke", fingerprint=self.request("status")["fingerprint"])
+        with self.assertRaises(ValueError):
+            exchange(renewal)
+
+    def test_expired_or_reassigned_mobile_cannot_rotate(self):
+        signed = self.authority.exchange(self.app_request())
+        body = json.loads(base64.b64decode(signed["body"]))
+        renewal = self.app_request(body["nextChallenge"])
+        self.now += 86400
+        with self.assertRaises(ValueError):
+            self.authority.exchange(renewal)
+        self.now = body["renewAfter"]
+        policy = json.loads(Path("accounts.json").read_text())
+        policy["slots"]["1"] = "different"
+        Path("accounts.json").write_text(json.dumps(policy))
+        with self.assertRaises(ValueError):
+            self.authority.exchange(renewal)
+        self.assertEqual(len(self.messages), 1)
+
+    def test_revocation_interrupts_rotation(self):
+        exchange = self.authority.exchange
+        signed = exchange(self.app_request())
+        body = json.loads(base64.b64decode(signed["body"]))
+        self.now = body["renewAfter"]
+        renewal = self.app_request(body["nextChallenge"])
+        old = self.request("status")["fingerprint"]
+
+        def interrupt(message):
+            self.authority.send = self.send
+            self.request("revoke", fingerprint=self.request("status")["fingerprint"])
+            return self.send(message)
+
+        self.authority.send = interrupt
+        with self.assertRaises(ValueError):
+            exchange(renewal)
+        self.assertEqual(self.request("status")["state"], "revoked")
+        self.assertEqual(sum(m.startswith(b"grant ") for m in self.messages), 1)
+        self.assertIn(f"revoke 1 {old}\n".encode(), self.messages)
+        self.assertIn(f"revoke 1 {self.request('status')['fingerprint']}\n".encode(), self.messages)
+
     def test_account_and_limit(self):
         for args in (dict(action="invite", slot=2), dict(action="invite", slot=True),
                      dict(action="invite", slot=1, account="two"), dict(action="invite", slot=33)):
