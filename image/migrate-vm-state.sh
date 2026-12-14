@@ -1,8 +1,13 @@
 #!/bin/sh
 # Copy state from a shut-down, standalone Fortis VM into a new ext4 disk.
 set -eu
+format=qcow2
+if [ "${1:-}" = --raw ]; then
+  format=raw
+  shift
+fi
 [ "$#" -eq 3 ] || {
-  echo "Usage: $0 STOPPED.qcow2 NEW_STATE.ext4 SIZE_MIB" >&2
+  echo "Usage: $0 [--raw] STOPPED_DISK NEW_STATE.ext4 SIZE_MIB" >&2
   exit 2
 }
 input=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")
@@ -20,8 +25,8 @@ trap 'find "$scratch" -depth -delete' EXIT
 trap 'exit 1' HUP INT TERM
 tools=$(docker build -q - < "$here/kernel/Dockerfile.disk")
 
-docker run --rm --privileged --network none -v "$input:/source.qcow2:ro" -v "$scratch:/work" \
-  -e "STATE_SIZE=$3" "$tools" sh -ec '
+docker run --rm --privileged --network none -v "$input:/source.disk:ro" -v "$scratch:/work" \
+  -e "SOURCE_FORMAT=$format" -e "STATE_SIZE=$3" "$tools" sh -ec '
   cd /work
   scratch=$(mktemp -d)
   loop=
@@ -32,13 +37,20 @@ docker run --rm --privileged --network none -v "$input:/source.qcow2:ro" -v "$sc
   }
   trap cleanup EXIT
   mkdir "$scratch/source" "$scratch/target"
-  qemu-img info --output=json -f qcow2 /source.qcow2 | python3 -c '"'"'
+  disk=/source.disk
+  if [ "$SOURCE_FORMAT" = qcow2 ]; then
+    qemu-img info --output=json -f qcow2 "$disk" | python3 -c '"'"'
 import json, sys
 if "backing-filename" in json.load(sys.stdin):
     sys.exit("Export a standalone QCOW2 before migrating.")
 '"'"'
-  qemu-img convert -f qcow2 -O raw /source.qcow2 "$scratch/root.raw"
-  offset=$(sfdisk --json "$scratch/root.raw" | python3 -c '"'"'
+    qemu-img convert -f qcow2 -O raw "$disk" "$scratch/root.raw"
+    disk=$scratch/root.raw
+  else
+    format=$(qemu-img info --output=json "$disk" | python3 -c '"'"'import json,sys; print(json.load(sys.stdin)["format"])'"'"')
+    [ "$format" = raw ] || { echo "--raw requires a raw disk export." >&2; exit 1; }
+  fi
+  offset=$(sfdisk --json "$disk" | python3 -c '"'"'
 import json, sys
 table = json.load(sys.stdin)["partitiontable"]
 roots = [p for p in table["partitions"] if p["type"].lower() == "0fc63daf-8483-4772-8e79-3d69d8477de4"]
@@ -47,7 +59,7 @@ if table["label"] != "gpt" or len(roots) != 1:
 print(roots[0]["start"] * table["sectorsize"])
 '"'"')
   source_loop=$(losetup -f)
-  losetup -r -o "$offset" "$source_loop" "$scratch/root.raw"
+  losetup -r -o "$offset" "$source_loop" "$disk"
   loop=$source_loop
   if dumpe2fs -h "$loop" 2>/dev/null | grep -Eq "^Filesystem features: .*needs_recovery"; then
     echo "The source needs journal recovery. Boot it and shut it down cleanly first." >&2
@@ -58,7 +70,6 @@ print(roots[0]["start"] * table["sectorsize"])
   metadata="$scratch/source/etc/fortis-image"
   state="$scratch/source/var/lib/fortis"
   grep -qx "image=fortis-node-os" "$metadata"
-  grep -qx "vm_provision=fortis" "$metadata"
   if grep -q "^vm_state_volume=" "$metadata" || [ -e "$state/.fortis-state-layout" ] ||
     [ -L "$state/.fortis-state-layout" ]; then
     echo "This image already uses a separate state volume." >&2

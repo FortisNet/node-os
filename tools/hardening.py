@@ -184,16 +184,27 @@ def main():
         raise ValueError('debug symbols do not describe artifact executable segments')
     report['executable_segment_hashes'] = executable_bytes(debug)
     report['compiler_command_log_sha256'] = hashlib.sha256(args.commands.read_bytes()).hexdigest()
-    installed = subprocess.check_output(['apk', 'info', '-v'], text=True).splitlines()
-    packages = {}
-    for name in ('musl', 'fortify-headers', 'libstdc++'):
-        versions = [line[len(name) + 1:] for line in installed if line.startswith(name + '-')
-                    and re.fullmatch(r'[0-9][^\s]*', line[len(name) + 1:])]
-        if len(versions) != 1:
-            raise ValueError('missing/ambiguous installed package version: ' + name)
-        packages[name] = versions[0]
-    report['toolchain'] = {'gcc': subprocess.check_output(['gcc', '--version'], text=True).splitlines()[0],
-                           'packages': packages}
+    source_pins = {entry['name']: entry for entry in json.loads((ROOT / 'image/sources.json').read_text())['sources']}
+    toolchain = Path('/opt/fortis-toolchain')
+    fortify = source_pins['fortify-headers']
+    fortify_digest = (toolchain / 'fortify-headers.sha256').read_text().split()[0]
+    if fortify_digest != fortify['sha256']:
+        raise ValueError('fortify headers do not match the source pin')
+    loader = f'/lib/ld-musl-{args.architecture}.so.1'
+    version_text = subprocess.run([loader], capture_output=True, text=True).stderr
+    musl = source_pins['musl']['version']
+    if f'Version {musl}' not in version_text.splitlines():
+        raise ValueError('musl loader does not match the source pin')
+    gcc = subprocess.check_output(['gcc', '-dumpfullversion'], text=True).strip()
+    if gcc != source_pins['gcc-release']['version']:
+        raise ValueError('GCC does not match the release source pin')
+    include = toolchain / 'include/fortify/string.h'
+    headers = subprocess.run(['gcc', '-E', '-H', '-x', 'c', '-'], input='#include <string.h>\n',
+                             capture_output=True, text=True, check=True).stderr
+    if f'. {include}' not in headers.splitlines():
+        raise ValueError('the release compiler did not select the fortified headers')
+    report['toolchain'] = {'gcc': gcc, 'musl': musl, 'libstdc++': gcc,
+                           'fortify_headers': {'version': fortify['version'], 'sha256': fortify_digest}}
     disassembly = subprocess.check_output(['objdump', '-d', str(args.release / (args.binary + '.debug'))], text=True)
     references = len(re.findall(r'(?:call\S*|bl)\s+[^\n]*<__stack_chk_fail(?:_local)?>', disassembly))
     if not references:

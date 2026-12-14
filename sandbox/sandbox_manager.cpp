@@ -4,6 +4,7 @@
 #include "sandbox_socket.h"
 #include "sandbox_wire.h"
 
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -1277,7 +1278,7 @@ class BrokerSocket {
     const auto text = path.string();
     Require(text.size() < sizeof(address.sun_path), "broker socket path too long");
     address.sun_family = AF_UNIX;
-    memcpy(address.sun_path, text.data(), text.size());
+    std::memcpy(address.sun_path, text.data(), text.size());
     struct stat existing {};
     if (lstat(path.c_str(), &existing) == 0) {
       Require(S_ISSOCK(existing.st_mode) && existing.st_uid == uid && (existing.st_mode & 0777) == 0600,

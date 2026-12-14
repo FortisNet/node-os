@@ -48,10 +48,10 @@ else
   '
   boot "$source" "$2" source write
 fi
-boot "$replacement" "$4" replacement verify
+boot "$replacement" "$4" replacement replace
 [ "$(image_value apk replacement)" = absent ] ||
   { echo 'The replacement image still has on-host APK.' >&2; exit 1; }
-boot "$source" "$2" rollback verify
+boot "$source" "$2" rollback rollback
 original_identity=$(identity source)
 if [ -z "$original_identity" ] || [ "$original_identity" != "$(identity replacement)" ] ||
   [ "$original_identity" != "$(identity rollback)" ]; then
@@ -67,5 +67,5 @@ fi
 
 docker run --rm --platform linux/amd64 --network none -v "$scratch:/state:ro" \
   "$disk_tools" e2fsck -fn /state/data.ext4 > "$report/state-fsck.txt"
-printf 'Replacement and rollback preserved the identity and state proof. The replacement served without APK.\n' |
+printf 'Replacement and rollback preserved the identity, migrated state, and a write made by the APK-free replacement.\n' |
   tee "$report/summary.txt"

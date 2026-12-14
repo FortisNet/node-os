@@ -18,10 +18,12 @@ on:
       image_profile:
         description: Image profile to qualify without publishing
         type: choice
-        default: fortis-provision
-        options: [seeded, direct, fortis-init, fortis-provision, state-volume, no-apk, no-apk-busybox]
+        default: no-apk-busybox
+        options: [direct, fortis-init, fortis-provision, state-volume, no-apk, no-apk-busybox]
 permissions:
   contents: read
+env:
+  FORTIS_SOURCE_ARCHIVE_MIRROR: https://packages.fortisnet.io/node-os/sources/
 concurrency:
   group: build-${{ github.ref }}
   # A newer push replaces an older run, except while publishing a release.
@@ -47,7 +49,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
-          IMAGE_PROFILE: ${{ inputs.image_profile || 'fortis-provision' }}
+          IMAGE_PROFILE: ${{ inputs.image_profile || 'no-apk-busybox' }}
         run: |
           commit=$(git rev-parse HEAD)
           short=$(printf '%.12s' "$commit")
@@ -240,7 +242,7 @@ jobs:
         with:
           name: x86-kernel
           path: dist/kernel/verified
-      - name: Build the disk and containers from the pinned signed APK snapshot
+      - name: Build the disk and containers from pinned signed runtime inputs
         id: build
         timeout-minutes: 30
         env:
@@ -249,7 +251,6 @@ jobs:
         run: |
           tag=$(git rev-parse HEAD | cut -c1-12)
           case "$IMAGE_PROFILE" in
-            seeded) export FORTIS_VM_PROVISION=0 ;;
             direct) export FORTIS_DIRECT_VM=1; tag=$tag-direct ;;
             fortis-init) export FORTIS_VM_INIT=1; tag=$tag-direct-init ;;
             fortis-provision) export FORTIS_VM_PROVISION=1; tag=$tag-direct-init-provision ;;
@@ -259,7 +260,14 @@ jobs:
             *) exit 2 ;;
           esac
           ./image/build-image.sh dist/node-release image/release-public.pem "dist/$VERSION"
-          sed -n 's/^url=/APK snapshot: /p' image/apk-snapshot.conf >> "$GITHUB_STEP_SUMMARY"
+          snapshot_pin=image/apk-snapshot.conf
+          case "$IMAGE_PROFILE" in
+            no-apk|no-apk-busybox)
+              snapshot_pin=image/apk-runtime-snapshot.conf
+              sed -n 's/^url=/Signed runtime roots: /p' image/runtime-rootfs.conf >> "$GITHUB_STEP_SUMMARY"
+              ;;
+          esac
+          sed -n 's/^url=/APK snapshot: /p' "$snapshot_pin" >> "$GITHUB_STEP_SUMMARY"
           echo "commit=$tag" >> "$GITHUB_OUTPUT"
       # The next four steps each download their tool (syft or grype) from a
       # GitHub release. That server now and then answers with an error for a

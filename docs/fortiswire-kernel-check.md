@@ -78,7 +78,7 @@ The kernel file was 64 KiB smaller (about 0.25%). This measures storage size. Me
 
 ## Release preparation
 
-Follow the [kernel rebuild procedure](kernel.md#build-twice-in-clean-trees). Run `python3 tools/ci_build.py verify-kernel DIRECTORY` on the four kernel artifacts. The [offline snapshot builder](../tools/build_apk_snapshot.py) checks the artifact set and configuration before signing. The previous kernel fails that check. A new [signed snapshot and index pin](sources.md#signed-apk-repository) is required for the r1 VM kernel. Keep the signed release path intact.
+Follow the [kernel rebuild procedure](kernel.md#build-twice-in-clean-trees). Run `python3 tools/ci_build.py verify-kernel DIRECTORY` on the four kernel artifacts. The [offline snapshot builder](../tools/build_apk_snapshot.py) checks the artifact set and configuration before signing. The previous kernel fails that check. A new [signed snapshot and index pin](sources.md#signed-apk-repository) is required for the r1 VM kernel. Regenerate the signed runtime packages and [root archives](sources.md#signed-runtime-root-archives) for both architectures without wireguard-tools-wg. Update the snapshot and root pins together. The 0.9.0 archives still contain the retired package and the old VM kernel and must fail inventory verification.
 
 ## Repeating the supervised worker checks
 

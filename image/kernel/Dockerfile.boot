@@ -1,8 +1,10 @@
-# QEMU boot checks use Alpine's emulator and Ubuntu's OVMF firmware.
+# QEMU boot checks use Debian's emulator and Ubuntu's OVMF firmware.
 FROM ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac AS firmware
 RUN apt-get update && apt-get install -y --no-install-recommends ovmf \
     && rm -rf /var/lib/apt/lists/*
 
-FROM alpine@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35
-RUN apk add --no-cache qemu-system-x86_64 qemu-img cdrkit coreutils openssh-client-default
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    genisoimage openssh-client qemu-system-x86 qemu-utils \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=firmware /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/

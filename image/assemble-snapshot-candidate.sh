@@ -60,9 +60,10 @@ if [ "$architecture" = x86_64 ]; then
     tar -xf "$native_limine/limine.tar" -C "$work/limine"
     cmp "$work/limine/usr/share/limine/BOOTX64.EFI" "$firmware/BOOTX64.EFI"
     cmp "$work/limine/usr/share/limine/limine-bios.sys" "$firmware/limine-bios.sys"
-    limine=$work/limine/usr/bin/limine
+    "$work/limine/usr/bin/limine" bios-install "$work/disk.raw" 2
+  else
+    "$work/verified/lib/ld-musl-x86_64.so.1" "$limine" bios-install "$work/disk.raw" 2
   fi
-  "$limine" bios-install "$work/disk.raw" 2
   umount "$work/seed"
   mounted=no
   e2fsck -fn "$work/root.img"

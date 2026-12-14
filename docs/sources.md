@@ -1,9 +1,10 @@
 # Pinned upstream sources
 
-[image/sources.json](../image/sources.json) records the external components in
-the first round of Node OS source builds. The x86_64 release disk uses the
-source-built kernel from the signed APK snapshot. The separate boot-check
-image uses Alpine packages for its kernel and userspace.
+[image/sources.json](../image/sources.json) records the external components used
+by Node OS. The x86-64 disk uses a source-built kernel from the signed package
+snapshot. The image builder installs a fresh root for all profiles. See
+[qualify the source-built runtime](#qualify-the-source-built-runtime) for
+the VM and container candidates that replace the inherited packages.
 
 | Field | Purpose |
 | --- | --- |
@@ -15,8 +16,9 @@ image uses Alpine packages for its kernel and userspace.
 | `status` | An entry marked `planned` documents a candidate release. A `null` checksum means it has yet to be authenticated. The fetcher refuses planned entries. Remove `status` only when the pin is complete. |
 
 The `references` map points to [the gVisor runtime pin](../sandbox/gvisor_runtime.json)
-and [the Mbed TLS archive pin](../tools/fetch-mbedtls.sh). Keep the version
-and digest in the files that already control those inputs.
+and [the Mbed TLS fetch entry point](../tools/fetch-mbedtls.sh). The catalog
+pins the Mbed TLS archive. gVisor's separate runtime manifest pins the
+prebuilt sandbox runtime.
 
 ## Fetching a pinned archive
 
@@ -36,6 +38,16 @@ by the process leaves no partial file. Redirects must use HTTPS. The
 [offline tests](../tests/sources_test.py) substitute a local download and
 check these rules. Upstream authentication occurs when making the pin.
 Subsequent downloads are checked against that authenticated digest.
+
+Hosted builds set `FORTIS_SOURCE_ARCHIVE_MIRROR` to
+`https://packages.fortisnet.io/node-os/sources/`. FortisNet Packages stores
+the original upstream archives by SHA-256 alongside the published signed
+runtime snapshots. The fetcher checks mirrored and upstream downloads
+against the same repository pin. The mirror is the first network source
+when configured. Without it, fetch directly from the recorded upstream URL.
+
+Stage a verified archive on FortisNet Packages before using the new pin in
+hosted builds. See the [archive staging procedure](https://github.com/FortisNet/packages#mirror-pinned-upstream-archives).
 
 ## Updating a pin
 
@@ -84,8 +96,8 @@ kernel.org Web Key Directory. [Kernel release list](https://www.kernel.org/) ·
 
 Build a candidate twice for one architecture. The check compares each
 artifact's SHA-256 across fresh source trees using the same toolchain image
-ID. Toolchain preparation uses Alpine 3.24 packages. Each build verifies
-the source archives and runs without networking.
+ID. The Debian-based builder bootstraps GCC, binutils and musl from pinned
+upstream sources. Each component build verifies its inputs and runs offline.
 
 ```sh
 ./image/check-source.sh musl linux/amd64 dist/source-check/musl-x86_64
@@ -97,16 +109,16 @@ every recipe for both architectures and checks the resulting manifests.
 Limine builds the x86 BIOS and UEFI payloads on either host architecture.
 [Source builds workflow](../.github/workflows/source-builds.yml)
 
-The candidates are build artifacts. The release installer still uses
-Alpine APKs. Package metadata, signatures and the release-image boot
-tests against these candidates are required before switching over.
+The release installer uses the signed snapshot pinned in the repository.
+The source-built closure can be staged separately to qualify both container
+architectures and the x86-64 VM before signing a production snapshot.
 
 ### musl 1.2.6
 
 The upstream detached signature verified over the release archive with
-fingerprint `836489290BB6B70F99FFDA0556BCDB593020450F`. The pinned Alpine
-recipe supplies the patch series used by Alpine's musl 1.2.6-r3, including
-security and compatibility fixes. The candidate uses `--prefix=/usr`
+fingerprint `836489290BB6B70F99FFDA0556BCDB593020450F`. The checked-in
+patch series carries forward the security and compatibility fixes from the
+Alpine musl 1.2.6-r3 recipe. The candidate uses `--prefix=/usr`
 for the existing development layout and `--syslibdir=/lib` for the
 existing ELF interpreter path. It retains the architecture-specific
 Alpine library name so the currently installed programs can load it.
@@ -118,10 +130,10 @@ and checks the shared library name.
 ### BusyBox 1.37.0
 
 The upstream detached signature verified with Denis Vlasenko's fingerprint
-`C9E9416F76E610DBD09D040F47B70C55ACC9965B`. The appliance uses the Alpine
-1.37.0-r32 recipe pin as the baseline for features and applies the fix for
-CVE-2025-60876 carried by Buildroot. The build retains the Alpine applet
-configuration and links the helper executables against the Alpine ABI.
+`C9E9416F76E610DBD09D040F47B70C55ACC9965B`. Fortis keeps the audited
+compatibility patches and baseline applet configuration in the repository.
+The build applies the CVE-2025-60876 backport from Buildroot and links the
+helpers against the source-built musl and OpenSSL libraries.
 It stages the main binary, `bbsuid` and `ssl_client` for later packaging.
 Shell execution and expected boot and provisioning applets are checked in
 the offline build.
@@ -164,8 +176,8 @@ smoke test creates and checks a disposable ext4 filesystem.
 ### OpenSSH and Limine
 
 The OpenSSH 10.3p1 archive verified with the OpenSSH release key
-`7168B983815A5EEF59A4ADFD2A3F414E736060BA`. The pinned Alpine recipe
-preserves its downstream security and compatibility patches. The build
+`7168B983815A5EEF59A4ADFD2A3F414E736060BA`. Fortis keeps the previous
+security and compatibility patches in the repository. The build
 uses the image's existing configuration and helper paths, with PAM and
 Kerberos omitted for the VM's public-key login path. Host key creation
 remains a first-boot operation.
@@ -243,9 +255,10 @@ before releasing a VM. The aarch64 container uses its host kernel.
 [The BusyBox package recipe](../image/busybox/package-busybox.sh) produces
 `busybox`, `busybox-binsh`, `busybox-suid`, `busybox-openrc`,
 `busybox-mdev-openrc`, and `ssl_client` from the verified BusyBox build and
-its pinned aports inputs. Run it with APK tools v3 in a container for the
-target architecture with networking disabled. The APK version
-`1.37.0_p1-r0` identifies Node OS's patched package family. The output
+the checked-in Fortis recipe. Run it with APK tools v3 in a container with
+networking disabled. The new standard and reduced recipes emit revisions
+`1.37.0_p1-r100` and `1.37.0_p1-r101`. The packager can still read archived
+artifacts from the older pinned aports recipe. The output
 includes the package lock rows and a list of BusyBox applet paths for root
 assembly. Root assembly must create those applet links after installing the
 full package set and preserve paths already owned by another package.
@@ -278,3 +291,75 @@ signatures and inventory with network access disabled. The two vendor public
 keys are scoped to verifying the inherited APKs listed by the Fortis-signed
 index. CI compares the packaged kernel with an independent build from the
 same pin before installing it on the disk.
+
+
+## Qualify the source-built runtime
+
+Run `tools/build-runtime-candidates.sh ARCH NEW_OUTPUT_DIRECTORY` on a Linux
+runner of the matching architecture. For a Docker Desktop build the AMD64
+compiler bootstrap runs under emulation. The runner needs enough space for
+the GCC sources and temporary compiler objects.
+
+Use `tools.stage_runtime_snapshot` inside the APK v3 disk tools image with
+networking disabled. Pass the previously staged pinned snapshot, the new
+source output, `aarch64` or `x86_64`, a signing key and its public key, and a
+new output directory. Use a local fixture key for QA. The signed repository
+contains the selected packages only. The x86-64 snapshot also contains the
+verified Fortis Linux package and the separate reduced BusyBox lock.
+
+```sh
+python3 -m tools.stage_runtime_snapshot BASE BUILD_ARCHIVES aarch64 KEY PUBLIC_KEY OUTPUT
+FORTIS_VM_NO_APK=1 FORTIS_RUNTIME_ARCH=aarch64 FORTIS_RUNTIME_SNAPSHOT=OUTPUT \
+  ./image/build-image.sh NODE_RELEASE NODE_PUBLIC_KEY ORCHESTRATOR_RELEASE
+```
+
+On x86-64, set `FORTIS_VM_BUSYBOX=1` to exercise the reduced profile. The
+local candidate profile uses its signed index and rejects package rows
+matching inherited vendor versions. The image metadata marks these builds
+as modified. Verify the resulting inventory and use each architecture's
+candidate for HTTPS, VM boot, and state-volume rollback tests. Production
+promotion requires the project APK signing key and new snapshot pins. On the
+offline signing host, run `tools/sign-runtime-snapshot.sh BASE SOURCE_ARTIFACTS
+APK_KEY OUTPUT`. The source artifact directory has `x86_64/` and
+`aarch64/` inputs. The signer verifies both locks with fresh offline roots
+and writes `INDEX_SHA256SUMS` for the cutover. The signed Node release stays
+independent of the OS snapshot.
+
+
+### Signed runtime root archives
+
+The normal `no-apk` and `no-apk-busybox` image builds use the archives
+pinned in [`image/runtime-rootfs.conf`](../image/runtime-rootfs.conf). The
+build verifies the SHA-256 and detached Fortis signature before extraction
+and checks the extracted package inventory against the [runtime locks](../image/package-locks/runtime).
+The assembly Dockerfile needs no APK executable.
+
+On the offline signing host, run
+[`image/sign-runtime-roots.sh`](../image/sign-runtime-roots.sh) inside the
+Linux APK verifier with the signed snapshot, APK private key, and an empty
+output directory. It assembles the two container roots and the two x86-64
+VM roots, preserves Linux file metadata, and signs each archive with the
+Fortis snapshot key. Publish the archives and signatures alongside the
+indexes and packages under a new immutable FortisNet/packages snapshot ID.
+Record their SHA-256 digests in the runtime root pin. The signer uses APK to
+prepare and audit the package roots. APK remains available for historical
+image rebuilds and package snapshot production.
+
+### Cut over to a signed source-only snapshot
+
+1. Compare the generated architecture locks and inventories to the QA artifacts.
+   Verify the same signed snapshot on native ARM64 and AMD64 runners and on the
+   exact x86-64 VM image. The six firmware and storage combinations, rollback
+   after writes, and the target provider's recovery checks must all pass.
+2. Use the signed output's architecture repositories and index hashes when
+   staging the OS snapshot under the package service. The repositories contain
+   built APKs and their indexes. The source and compatibility recipes stay in
+   Node OS.
+3. Pin the published snapshot's URL and index hashes in
+   `image/apk-runtime-snapshot.conf`. Copy the architecture locks and reduced
+   BusyBox lock into `image/package-locks/runtime/`. Pin the corresponding
+   signed root archives and select `no-apk-busybox` in the local and hosted defaults.
+4. Run the hosted image gate without publishing and verify its SBOM, package
+   origin report, and signed checksum and provenance outputs. Keep the
+   previously qualified VM image for whole-image rollback with the same state
+   volume.

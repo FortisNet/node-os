@@ -116,7 +116,11 @@ dd if="$tmp/root.img" of="$tmp/disk.raw" bs=512 seek="$root_start" conv=notrunc 
 if [ -n "$limine" ]; then
   mcopy -o -i "$efi_image" "$limine/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
   mcopy -o -i "$efi_image" "$limine/limine-bios.sys" ::/limine/limine-bios.sys
-  "$limine/limine" bios-install "$tmp/disk.raw" 2
+  if [ -x "$limine/ld-musl-x86_64.so.1" ]; then
+    "$limine/ld-musl-x86_64.so.1" "$limine/limine" bios-install "$tmp/disk.raw" 2
+  else
+    "$limine/limine" bios-install "$tmp/disk.raw" 2
+  fi
 fi
 qemu-img convert -f raw -O qcow2 -c "$tmp/disk.raw" "$stage"
 qemu-img check "$stage"

@@ -5,49 +5,42 @@ its network and storage, verifies releases, and runs the Node in an isolated
 worker. The Node serves the application APIs. The host owns the boot process,
 machine configuration, process supervision, and recovery.
 
-This guide describes the Fortis-owned path used by the `fortis-provision`
-VM and its related image profiles. It starts from an empty root filesystem
-assembled from signed inputs. Fortis supplies the base layout, PID 1, and
-first-boot provisioning. Neither OpenRC nor Tiny Cloud is installed on this
-path. Some runtime packages and build environments still come from Alpine.
-The [remaining dependency work](#remaining-alpine-dependencies) identifies
-that boundary and the tests needed to move it.
+The default profile is `no-apk-busybox`. It builds the VM and both
+containers from pinned, signed Fortis root archives. Fortis supplies the
+base layout, PID 1, first-boot provisioning, and disk configuration.
+The default runtime carries neither Alpine packages nor an APK installer.
 
 ## Artifacts and profiles
 
 | Artifact or profile | What boots | How state is kept |
 | --- | --- | --- |
-| Default x86-64 `fortis-provision` QCOW2 | Limine, the Fortis Linux build, and `fortis-init` | State is on the root disk under `/var/lib/fortis`. This profile carries APK tooling. |
+| Historical x86-64 `fortis-provision` QCOW2 | Limine, the Fortis Linux build, and `fortis-init` | State is on the root disk under `/var/lib/fortis`. This profile carries APK tooling. |
 | x86-64 `state-volume` QCOW2 | The same boot and first-boot stack | A separate ext4 block device labelled `fortis-state` holds `/var/lib/fortis`. |
-| x86-64 `no-apk` and `no-apk-busybox` QCOW2 | The state-volume VM with whole-image maintenance. The reduced profile selects a distinct signed BusyBox revision. | The same state device moves between compatible root images. |
+| x86-64 `no-apk` and default `no-apk-busybox` QCOW2 | The state-volume VM with whole-image maintenance. The reduced profile selects a distinct signed BusyBox revision. | The same state device moves between compatible root images. |
 | x86-64 and ARM64 OCI containers | The host runtime launches `container-start.sh`. The enclosing Linux host supplies the kernel, clock and network. | Attach a persistent volume at `/var/lib/fortis`. Container artifacts from the no-APK profiles use whole-image maintenance and standard BusyBox. |
 
-Seeded and intermediate VM profiles remain available for compatibility,
-diagnostics, and provider qualification. The standalone boot-check disk
-still uses Alpine. See [image build entry points](docs/direct-image-build.md#entry-points-and-inputs)
-and [release formats](docs/images.md).
+The builder supports the intermediate direct VM profiles for diagnostics.
+Use a previously tested release image for rollback. See the [image build
+entry points](docs/direct-image-build.md#entry-points-and-inputs) and
+[release formats](docs/images.md).
 
 ## From source inputs to an installed root
 
 1. **Pin and build the inputs.** [`image/sources.json`](image/sources.json)
    records upstream inputs and checksums. The build uses upstream Linux,
    musl, Limine, OpenSSH, `crun`, BusyBox, e2fsprogs, and nftables. Fortis build recipes configure and package these programs.
-   Other libraries and tools are pulled into the snapshot as exact
-   vendor APKs. The architecture locks record installed versions and the
-   vendor locks record original package URLs and digests.
-2. **Sign and stage an immutable package snapshot.** The offline packaging
-   workflow verifies vendor packages with the scoped vendor keys, verifies
-   Fortis-built packages with the Fortis APK key, and signs the indexes.
-   FortisNet/packages serves the immutable architecture directories.
-   [`image/apk-snapshot.conf`](image/apk-snapshot.conf) pins the URL and
-   index hash for each architecture. The build stages only the packages
-   needed by its lock. [Snapshot design](docs/sources.md#signed-apk-repository)
-3. **Install into an empty filesystem.** [`install-signed-root.sh`](image/install-signed-root.sh)
-   verifies the signed repository index and the actual package bytes and
-   runs the installer with networking and package scripts disabled. It
-   compares the installed names and versions to the lock. APK is the
-   build-time input format for every profile, including the ones that omit
-   the executable, libraries and keys from the finished host.
+   The default architecture locks record the exact Fortis package versions.
+2. **Prepare the signed roots offline.** The signing workflow verifies
+   the package index and bytes, installs each profile with network access
+   and install scripts disabled, checks the resulting inventory, and signs
+   each archive. FortisNet/packages serves the immutable archives and the
+   original packages for audit and reproduction.
+   [Runtime inputs](docs/sources.md#signed-runtime-root-archives)
+3. **Verify and unpack the root.** The image build downloads the selected
+   archive and its detached signature. It checks the pinned SHA-256 and
+   Fortis signature, extracts into an empty directory with networking
+   disabled, and compares the saved package inventory against the lock.
+   The assembly builder uses standard Linux archive tools and OpenSSL.
 4. **Lay out and configure the host.** [`prepare-fortis-layout.sh`](image/prepare-fortis-layout.sh)
    supplies the accounts, directories, standard links, host defaults and
    Fortis `os-release`. [`prepare-image-root.sh`](image/prepare-image-root.sh)
@@ -269,21 +262,32 @@ and consumes that input. [Job lifecycle and endpoint isolation](docs/sandbox.md#
   operator configuration. Protect the state volume throughout recovery.
   [Backup and restore](docs/backup.md) · [Identity recovery](docs/wallet-recovery-plan.md)
 
-## Remaining Alpine dependencies
+## Transition to a source-built runtime
 
-The Fortis-owned VM boots without an Alpine cloud image, Alpine's base
-layout, OpenRC or Tiny Cloud. The no-APK variants also remove Alpine
-package tools and keys from the shipped root. They still use signed APKs
-as an assembly input and retain inherited package builds. The fallback
-profiles and several pinned build containers still use Alpine directly.
+The image builder starts from an empty root and assembles its own VM disk.
+The APK-free VM uses Fortis init and provisioning. Debian and Ubuntu host
+the build tools. On the build host, APK v3 authenticates and assembles the
+offline package inventory. The APK-free runtime carries no package tool or
+repository keys.
 
-| Area | Present implementation | Work to finish the transition |
-| --- | --- | --- |
-| Signed reduced image | The pinned signed snapshot contains the standard and reduced BusyBox revisions. The default profile still selects the standard packages. | Qualify the selected reduced image in the hosted and provider checks before changing the default. |
-| Runtime package origins | Each direct root emits `*.sources.tsv` with package version and source. The no-APK qualification run identified 32 Alpine-built packages in the VM and 17 in each container, including the CA bundle, OpenSSL shared libraries, util-linux utilities and libraries, and VM DHCP, time and SSH support files. | Build the retained components from verified upstream sources or remove the unused ones. Verify the signed inventory and normal recovery tools on every affected profile. |
-| BusyBox and small tools | The reduced VM retains a shell and applets for startup, device setup, access and diagnostics. | Migrate and test each remaining call before removing its applet. Keep working operator access and a recovery path throughout the change. |
-| Provider coverage | The Fortis bootstrap path handles NoCloud and DigitalOcean. QEMU checks six firmware and storage combinations and validates the NoCloud path. Earlier DigitalOcean tests qualified an earlier single-disk build. | Verify a fresh boot and recovery of the exact no-APK release on each supported provider before retiring its fallback profile. Emulator tests do not exercise the provider's actual disk importer, metadata or recovery console. |
-| Build environments and image updates | Some build tools still use pinned Alpine containers. The APK-free maintenance path uses image replacement. | Replace build inputs where needed for full Alpine independence. A signed in-place A/B OS update system would be a separate maintenance path. |
+| Area | Runtime design and qualification |
+| --- | --- |
+| Source-built packages | GCC, binutils, musl and the runtime libraries build from pinned upstream archives. The BusyBox, OpenSSH, networking and filesystem recipes keep the audited compatibility patches checked into this repository. Each root emits a `*.sources.tsv` inventory. |
+| Container | The signed ARM64 runtime candidate installed 27 source-built packages into an empty root. HTTPS, seccomp, restart, replacement and rollback passed with the existing signed Node pin and an independent persistent volume. The same checks apply on a native AMD64 runner. |
+| VM | The reduced BusyBox profile keeps shell, device setup, access and diagnostics. The VM adds the Fortis Linux kernel, Limine, SSH, DHCP, time, disk tools and firewall. Local qualification covers both firmware modes and three storage buses. |
+| Provider | Fortis provisioning handles NoCloud and DigitalOcean. The project-signed source-built VM at `a0aad8b55f46` passed fresh boot, reboot and rollback after writes on DigitalOcean LON1 with a separate ext4 state volume. |
+| Production | The branch default pins the Fortis package indexes and four signed runtime archives. Use the hosted workflow to qualify this default before merging or publishing OS images. |
+
+New DigitalOcean deployments can attach an initialized `fortis-state`
+volume in the Droplet create request. Existing single-disk installations
+can use an offline backup to migrate their state. The [rollout guide](docs/state-volume-rollout.md)
+covers the initial boot, migration and rollback commands. The DigitalOcean
+qualification verified provider SSH key injection, networking, the firewall,
+root filesystem growth and public HTTPS health. Rolling back to
+`44018c735bde` preserved the Node identity, the running binary digest,
+and the checksums of a test write and a database checkpoint on the state
+volume. The provider recovery console showed both SSH host fingerprints
+after the boot disks were rebuilt.
 
 The Node bundled by this branch is the existing signed `0.0.9`. Node OS
 can be built and qualified with that pin. Promoting a new Node executable

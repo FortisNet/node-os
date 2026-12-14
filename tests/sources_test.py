@@ -86,7 +86,12 @@ class SourcesTest(unittest.TestCase):
         image = ROOT / "image"
         for arch in ("x86_64", "aarch64"):
             lock = image / "package-locks" / (arch + ".tsv")
-            self.assertNotIn("wireguard", lock.read_text().lower())
+            runtime = lock.parent / "runtime" / lock.name
+            for inventory in (lock, runtime):
+                self.assertNotIn("wireguard", inventory.read_text().lower())
+            if arch == "x86_64":
+                for inventory in (lock, runtime):
+                    self.assertIn("fortis-linux\t6.18.66-r1", inventory.read_text().splitlines())
             subprocess.run([image / "select-package-lock.sh", image / "packages.container", lock],
                            check=True, capture_output=True)
         policy = (image / "files/nftables.nft").read_text()
@@ -110,10 +115,16 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual(set(entries), {
             "linux", "musl", "limine", "openssh", "crun", "nftables",
             "libnftnl", "libmnl", "e2fsprogs", "busybox", "alpine-aports",
+            "musl-cross-make", "gcc", "binutils", "openssl", "zlib", "ca-certificates-bundle", "util-linux",
+            "gmp", "jansson", "json-c", "libcap", "libeconf", "libseccomp",
+            "doas", "ncurses", "readline", "readline-patch-001", "readline-patch-002", "readline-patch-003",
+            "chrony", "dhcpcd", "dosfstools", "libnvme", "nvme-cli",
+            "gcc-release", "argp-standalone", "skalibs", "utmps", "fortify-headers", "apk-tools", "mbedtls",
         })
         recipe_dir = ROOT / "image"
         built = {recipe.parent.name for recipe in recipe_dir.glob("*/compile.sh")}
-        inputs = {"linux", "alpine-aports", "libmnl", "libnftnl"}
+        inputs = {"linux", "apk-tools", "mbedtls", "alpine-aports", "libmnl", "libnftnl", "musl-cross-make", "gcc", "binutils"}
+        inputs.update({"gcc-release", "argp-standalone", "skalibs", "utmps", "fortify-headers", "libnvme", "readline", "readline-patch-001", "readline-patch-002", "readline-patch-003"})
         self.assertEqual(set(entries), built | inputs)
         self.assertEqual(built & inputs, set())
         for component, entry in entries.items():
@@ -122,6 +133,12 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual(set(references), {"gvisor", "mbedtls"})
         self.assertTrue(all((ROOT / path).is_file() for path in references.values()))
 
+    def test_apk_builder_uses_the_catalog_pin(self):
+        entry = fetch_sources.load_sources(ROOT / "image/sources.json")["apk-tools"]
+        recipe = (ROOT / "image/kernel/Dockerfile.disk").read_text()
+        self.assertIn("--checksum=sha256:" + entry["sha256"], recipe)
+        self.assertIn("https://packages.fortisnet.io/node-os/sources/" + entry["sha256"], recipe)
+
     def test_download_verified_and_cached(self):
         with mock.patch.object(fetch_sources, "download", side_effect=self.fake_download) as download:
             self.assertEqual(fetch_sources.fetch_source(self.entry, self.cache), self.destination)
@@ -129,6 +146,29 @@ class SourcesTest(unittest.TestCase):
             download.assert_called_once()
         self.assertEqual(self.destination.read_bytes(), self.archive)
         self.assertEqual(list(self.cache.iterdir()), [self.destination])
+
+    def test_mirror_download_is_verified_before_use(self):
+        mirror = "https://packages.example.org/sources/"
+        with mock.patch.object(fetch_sources, "download", side_effect=lambda _, output: output.write(self.archive)) as download:
+            self.assertEqual(fetch_sources.fetch_source(self.entry, self.cache, mirror), self.destination)
+            download.assert_called_once()
+            self.assertEqual(download.call_args.args[0], mirror + self.entry["sha256"])
+        self.assertEqual(self.destination.read_bytes(), self.archive)
+
+    def test_corrupt_or_unreachable_mirror_falls_back_to_upstream(self):
+        mirror = "https://packages.example.org/sources/"
+        for interrupted in (False, True):
+            def download(url, output):
+                if url.startswith(mirror):
+                    output.write(b"long incorrect body" * 12)
+                    if interrupted:
+                        raise URLError("connection lost")
+                else:
+                    self.fake_download(url, output)
+
+            cache = self.cache / str(interrupted)
+            with self.subTest(interrupted=interrupted), mock.patch.object(fetch_sources, "download", side_effect=download):
+                self.assertEqual(fetch_sources.fetch_source(self.entry, cache, mirror).read_bytes(), self.archive)
 
     def test_corrupt_cached_file_is_refused_and_preserved(self):
         self.cache.mkdir()
