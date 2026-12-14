@@ -59,7 +59,7 @@ To test the fallback cipher, run `FW_LAB_ARCH=aarch64 sh vpn/point/build-cipher-
 
 ### Shared gateway and routed IPv6
 
-The default local Android emulator now starts a shared gateway and provisions the handover marker when using the normal build. The loopback relay preserves two independent UDP sources during replacement. Custom cipher fixtures retain the original behavior unless explicitly configured for shared admission. Keep the staging launcher and the production firewall independent of these local options.
+The local Android emulator uses a shared gateway and provisions the handover marker with both the normal build and the cipher fixtures. The loopback relay preserves two independent UDP sources during replacement. Rebuild both cipher fixtures with the matching Node checkout before testing the shared gateway. Keep the staging launcher and the production firewall independent of these local options.
 
 For a three-namespace forwarding test, use the same trusted static ARM64 package and Node OS image as the local gateway check.
 
@@ -82,3 +82,13 @@ Run `FW_DESKTOP_TEST=yes FW_SHARED_GATEWAY=yes FW_PUBLIC_TRANSPORT=yes sh tools/
 In the sibling Flutter checkout run `FW_DUAL_STACK=yes FW_PUBLIC_TRANSPORT=yes sh tool/fortiswire-android.sh --local`. This option adds a second private bridge and one disposable echo backend, separate from public IPv4 egress. The simulated IPv6 destination has a specific /128 route on the gateway. The firewall accepts only UDP 15353 and TCP 18443 to that destination from the slot-one lease, and established replies. Do not enable this fixture on a live gateway.
 
 With the VPN connected, enter `stream6`. The [check](check-mobile-v6.sh) takes about four minutes and requires a fresh authenticated association while one TCP socket stays open. The launcher stops on a failed assertion. The `status` command shows gateway sessions, packet counters, backend connections and interface indices. Disconnect and press Enter to remove the namespaces. The Linux-only `FW_ROUTED_V6=1` fixture shares the same routing and firewall helpers. The public IPv6 internet remains outside both tests.
+
+## Android device identity
+
+Both Android harnesses source [android-enroll.sh](android-enroll.sh). Use a fresh FortisLab emulator. The debug app generates a P-256 key in Android Keystore and sends a signed one-time challenge and public key to the disposable issuer. The gateway pins the resulting client certificate. The launcher writes only public profile data and requests one activation. It waits for the local authentication tag and checks that neither a client private key nor a legacy envelope is present. Recreate the emulator after a failed activation. The desktop fixture still uses temporary key files.
+
+For a forced ChaCha20-Poly1305 test on ARM64, run `FW_LAB_ARCH=aarch64 sh vpn/point/build-cipher-lab.sh "$NEW_DIRECTORY"` in Node with an unused absolute path. In the Flutter checkout run `FW_LAB_GATEWAY="$NEW_DIRECTORY/chacha" FW_DUAL_STACK=yes FW_PUBLIC_TRANSPORT=yes sh tool/fortiswire-android.sh --local`. Connect, confirm the cipher and HTTPS result, then enter `stream6`. The automatic selection fixture is in `$NEW_DIRECTORY/auto`. Keep the instrumented gateways out of release images.
+
+### Verify resolver restrictions
+
+The Linux exit check in `internet-test.sh` now requires the paired Node checkout's `vpn/point/exit_check.py`. Run it with `FW_SHARED_GATEWAY=yes` and each value of `FW_PUBLIC_TRANSPORT` (`no` and `yes`). The client sends a UDP datagram and tries a TCP connection on port 53 to an alternate destination. Both counters at the end of the forward chain must advance. A second chain at priority 10 traps any accidental accept and must count zero packets. The normal DNS and HTTPS checks must still succeed. The additional chain exists only in the disposable Linux test. This checks plain DNS forwarding. Encrypted DNS over permitted HTTPS and platform resolver fallback require separate checks.

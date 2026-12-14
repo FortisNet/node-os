@@ -63,12 +63,11 @@ if test -n "$android"; then
     *) exit 2 ;;
   esac
   echo "$scope" >"$tmp/scope"
-  device shell am force-stop "$package"
-  device shell run-as "$package" mkdir -p no_backup/wire
   echo "$peer" >"$tmp/endpoint"
-  for file in ca.pem server.pem client.pem client.key endpoint scope; do
-    device shell -T "run-as $package sh -c 'umask 077; cat > no_backup/wire/$file'" <"$tmp/$file"
-  done
+  . "$tools/android-enroll.sh"
+  enroll_android
+  activate_android
+  device shell am force-stop "$package"
 else
 printf 'nameserver 1.1.1.1\noptions timeout:2 attempts:2\n' >"$tmp/resolv.conf"
 client=$(docker run -d --network bridge --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges \

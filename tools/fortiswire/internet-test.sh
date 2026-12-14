@@ -34,7 +34,7 @@ public=${FW_PUBLIC_TRANSPORT:-no}
 case "$dual:$public" in yes:yes|yes:no|no:yes|no:no) ;; *) exit 2 ;; esac
 mobile6=no
 if test "${FW_FLUTTER_TEST:-0}" = emulator && test "$dual" = yes; then
-  test "$public" = yes && test -z "${FW_LAB_GATEWAY:-}" || exit 2
+  test "$public" = yes || exit 2
   mobile6=yes
 fi
 disable6=1
@@ -52,7 +52,7 @@ if test "${FW_DESKTOP_TEST:-no}" = yes; then
 fi
 client=$(start $desktop_caps -v "$tmp/resolv.conf:/etc/resolv.conf:ro" -v "$vpn/point:/point:ro" "$image" sleep 1800)
 shared=${FW_SHARED_GATEWAY:-no}
-if test "${FW_FLUTTER_TEST:-0}" = emulator && test -z "${FW_LAB_GATEWAY:-}"; then shared=yes; fi
+if test "${FW_FLUTTER_TEST:-0}" = emulator; then shared=yes; fi
 server=$(start --sysctl net.ipv6.conf.all.forwarding="$((1-disable6))" -e FW_SHARED_GATEWAY="$shared" -e FORTIS_DOCKER_RX_OFFLOAD=yes --sysctl net.ipv4.ip_forward=1 --entrypoint /bin/busybox "$os" sleep 1800)
 docker network connect bridge "$server"
 addr() {
@@ -74,25 +74,11 @@ install_file "$server" "$tmp/server.key" server.key
 if test "${FW_FLUTTER_TEST:-0}" = emulator; then
   test "${FW_EMULATOR:-}" = emulator-5584
   device() { adb -s "$FW_EMULATOR" "$@"; }
-  device emu avd name | tr -d '\r' | grep -qx FortisLab
-  test "$(device shell getprop ro.hardware | tr -d '\r')" = ranchu
   package=io.fortisnet.fortis_vpn
-  device shell run-as "$package" mkdir -p no_backup/wire
-  openssl rand -out "$tmp/challenge" 32
-  device shell -T "run-as $package sh -c 'umask 077; cat > no_backup/wire/challenge'" <"$tmp/challenge"
-  device shell am start -W -n "$package/.MainActivity"
-  for n in $(seq 1 40); do
-    if device shell run-as "$package" test -s no_backup/wire/proof; then break; fi
-    sleep .25
-  done
-  for file in proof device.der; do
-    device exec-out run-as "$package" cat "no_backup/wire/$file" >"$tmp/$file"
-  done
-  device shell am force-stop "$package"
-  issuer=$PWD/tools/fortiswire/issue-device.sh
-  (cd "$tmp"; sh "$issuer")
-  install_file "$server" "$tmp/device.pem" client-1.pem
-  cp "$tmp/device.pem" "$tmp/client.pem"
+  tools=$PWD/tools/fortiswire
+  . "$tools/android-enroll.sh"
+  enroll_android
+  install_file "$server" "$tmp/client.pem" client-1.pem
 else
   install_file "$server" "$tmp/client.pem" client-1.pem
   install_file "$client" "$tmp/client.pem" client.pem
@@ -148,6 +134,22 @@ if test "$mobile6" = yes; then
   . tools/fortiswire/v6-backend.sh
   docker exec -d "$c" sh -ec 'exec python3 -B /point/dual_check.py mobile > /tmp/echo.log 2>&1'
 fi
+# The Linux probe has no default route except the tunnel. Count packets
+# reaching the default deny policy. An independent later chain prevents an
+# unintended accept from sending the test traffic to the alternate resolver.
+check_dns=no
+if test "${FW_FLUTTER_TEST:-0}" != emulator && test "${FW_DESKTOP_TEST:-no}" != yes; then
+  check_dns=yes
+  cat >>"$tmp/exit.nft" <<'RULES'
+add counter inet fortis denied_dns_udp
+add counter inet fortis denied_dns_tcp
+add counter inet fortis escaped_dns
+add rule inet fortis forward iifname "fwpoint0" ip daddr 1.0.0.1 udp dport 53 counter name denied_dns_udp
+add rule inet fortis forward iifname "fwpoint0" ip daddr 1.0.0.1 tcp dport 53 counter name denied_dns_tcp
+add chain inet fortis dns_guard { type filter hook forward priority 10; policy accept; }
+add rule inet fortis dns_guard iifname "fwpoint0" ip daddr 1.0.0.1 counter name escaped_dns drop
+RULES
+fi
 docker exec -i "$server" nft -f - <"$tmp/exit.nft"
 docker exec -d "$server" sh -ec 'exec ./fortiswired --exit "$1" 41202 "$2" 2>server.log' sh "$peer" "$local"
 if test "${FW_FLUTTER_TEST:-0}" = emulator; then
@@ -158,14 +160,11 @@ if test "${FW_FLUTTER_TEST:-0}" = emulator; then
   echo device >"$tmp/scope"
   echo 10.0.2.2 >"$tmp/endpoint"
   if test "$public" = yes; then device shell run-as "$package" touch no_backup/wire/public; fi
-  for file in ca.pem server.pem client.pem endpoint scope; do
-    device shell -T "run-as $package sh -c 'umask 077; cat > no_backup/wire/$file'" <"$tmp/$file"
-  done
   if test "$shared" = yes; then
     device shell run-as "$package" touch no_backup/wire/handover
   fi
   kill -0 "$relay"
-  device shell am start -W -n "$package/.MainActivity"
+  activate_android
   echo 'Connect in FortisLab. Type status, sample, revoke or restore. Press Enter to finish.'
   if test "$mobile6" = yes; then echo 'Type stream6 to check TCP continuity over 235 seconds.'; fi
   while read -r action; do
@@ -213,7 +212,7 @@ if test "${FW_DESKTOP_TEST:-no}" = yes; then
   exit
 fi
 docker exec -d "$client" sh -ec 'exec python3 -B /point/agent.py client --internet --binary ./fortis-link --credentials . --local "$1" 41207 --peer "$2" 41202 --tun --control /run/fw/control 2>agent.log' sh "$local" "$peer"
-docker exec "$client" python3 -B /point/exit_check.py || {
+docker exec -e FW_DNS_CHECK="$check_dns" "$client" python3 -B /point/exit_check.py || {
   docker exec "$server" cat server.log
   docker exec "$server" ip route
   docker exec "$server" nft list counter inet fortis outbound_dns
@@ -225,6 +224,11 @@ docker exec "$client" python3 -B /point/exit_check.py || {
 for counter in outbound_dns outbound_tcp; do
   docker exec "$server" nft list counter inet fortis "$counter" | grep -E 'packets [1-9][0-9]* '
 done
+for counter in denied_dns_udp denied_dns_tcp; do
+  docker exec "$server" nft list counter inet fortis "$counter" | grep -E 'packets [1-9][0-9]* '
+done
+docker exec "$server" nft list counter inet fortis escaped_dns | grep -E 'packets 0 '
+echo "Alternate UDP and TCP DNS reached default deny. No packets escaped."
 echo "Node OS forwarded public DNS and verified HTTPS. No fallback route remains."
 case "${FW_FLUTTER_TEST:-0}" in
   1) FORTISWIRE_INTERNET=yes python3 -B "$vpn/point/relay.py" "$client" "$PWD/../app-vpn" ;;
