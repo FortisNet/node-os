@@ -238,8 +238,8 @@ docker exec "$server" nft list counter inet fortis escaped_dns | grep -E 'packet
 echo "Alternate UDP and TCP DNS reached default deny. No packets escaped."
 echo "Node OS forwarded public DNS and verified HTTPS. No fallback route remains."
 case "${FW_FLUTTER_TEST:-0}" in
-  1) FORTISWIRE_INTERNET=yes python3 -B "$vpn/point/relay.py" "$client" "$PWD/../app-vpn" ;;
-  run) FORTISWIRE_INTERNET=yes python3 -B "$vpn/point/relay.py" "$client" "$PWD/../app-vpn" run ;;
+  1) FORTISWIRE_INTERNET=yes python3 -B "$vpn/point/relay.py" "$client" "$PWD/../vpn" ;;
+  run) FORTISWIRE_INTERNET=yes python3 -B "$vpn/point/relay.py" "$client" "$PWD/../vpn" run ;;
 esac
 if test "${FW_FLUTTER_TEST:-0}" != run; then
   docker exec -d "$client" sh -ec 'exec python3 -B /point/exit_check.py loss 2>loss.log'

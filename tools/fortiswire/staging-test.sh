@@ -137,10 +137,10 @@ docker exec -d "$client" sh -ec 'exec python3 -B /point/agent.py client --intern
 docker exec "$client" python3 -B /point/exit_check.py || { docker exec "$client" cat agent.log; exit 1; }
 export FORTISWIRE_INTERNET=yes
 if test "${FW_FLUTTER_TEST:-1}" = run; then
-  python3 -B "$vpn/point/relay.py" "$client" "$vpn/../../app-vpn" run
+  python3 -B "$vpn/point/relay.py" "$client" "$vpn/../../vpn" run
   exit 0
 fi
-python3 -B "$vpn/point/relay.py" "$client" "$vpn/../../app-vpn"
+python3 -B "$vpn/point/relay.py" "$client" "$vpn/../../vpn"
 docker exec -d "$client" sh -ec 'exec python3 -B /point/exit_check.py loss 2>loss.log'
 wait_marker() {
   for i in $(seq 1 60); do

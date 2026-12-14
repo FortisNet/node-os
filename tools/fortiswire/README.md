@@ -4,7 +4,7 @@ Use a trusted Node OS package archive without wireguard-tools, the sibling Node 
 
 ```sh
 sh tools/fortiswire/build-test-root.sh /path/to/aarch64.container-root.tar fortis-node-os:fortiswire-exit-aarch64
-FW_FLUTTER_TEST=1 ../app-vpn/tool/fortiswire-internet.command
+FW_FLUTTER_TEST=1 ../vpn/tool/fortiswire-internet.command
 ```
 
 The image includes the package root, base layout and BusyBox links. It uses Docker's kernel. This test covers userspace, the repository firewall with temporary rules, and transient static workers. It does not boot the cloud image or install a service. The test loads the firewall only inside a new gateway container. Never load this ruleset into the host namespace. There are no published ports. The client has only an internal network, while the gateway has a second network for internet traffic.
@@ -46,7 +46,7 @@ The Android launcher defaults to full-emulator mode. `FW_ANDROID_SCOPE=app` sele
 On Apple Silicon, use the same local ARM64 Node OS image and Android SDK as above. Run from Node OS with the sibling checkouts available.
 
 ```sh
-sh ../app-vpn/tool/fortiswire-android.sh --local
+sh ../vpn/tool/fortiswire-android.sh --local
 ```
 
 This creates a fresh FortisLab emulator. The emulator generates its own signing key and receives a disposable certificate. Press **Connect** and accept the Android test VPN request. The Android app reports the negotiated cipher and its HTTPS result. A UDP relay bound to Mac loopback port 41202 carries encrypted datagrams between the emulator and an isolated Docker client namespace. The gateway still checks the pinned certificate and source. By default only DNS to 1.1.1.1 and public TCP 443 can be forwarded from the emulator. A desktop and local gateway can share a public IP. Inspect gateway counters when verifying the route.

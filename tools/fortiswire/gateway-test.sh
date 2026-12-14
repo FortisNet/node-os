@@ -113,7 +113,7 @@ for counter in denied_local denied_exit; do
   nft list counter inet fortis "$counter" | grep -E 'packets [1-9][0-9]* '
 done
 if test "${FW_FLUTTER_TEST:-0}" = 1; then
-  python3 -B "$vpn/point/relay.py" "$a" "$PWD/../app-vpn"
+  python3 -B "$vpn/point/relay.py" "$a" "$PWD/../vpn"
 fi
 for i in $(seq 1 30); do
   if docker exec "$b" test ! -e /sys/class/net/fwpoint0; then break; fi
