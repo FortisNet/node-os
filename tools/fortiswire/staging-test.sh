@@ -21,7 +21,7 @@ source_ip=$(remote 'test "$(uname -m)" = x86_64 && grep -qx ID=fortis-node-os /e
 python3 -c 'import sys,ipaddress; sys.exit(not ipaddress.IPv4Address(sys.argv[1]).is_global)' "$source_ip"
 (cd "$server_pkg"; shasum -a 256 -c SHA256SUMS)
 android=
-package=io.fortisnet.fortis_vpn
+package=io.fortisnet.vpn
 device() { adb -s "$android" "$@"; }
 if test "$client_pkg" = android; then
   android=${FW_EMULATOR:?Set FW_EMULATOR to the dedicated FortisLab emulator serial}

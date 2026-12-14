@@ -8,7 +8,7 @@ backend=$2
 device() { adb -s "$FW_EMULATOR" "$@"; }
 device emu avd name | tr -d '\r' | grep -qx FortisLab
 test "$(device shell getprop ro.hardware | tr -d '\r')" = ranchu
-device shell run-as io.fortisnet.fortis_vpn test -f no_backup/wire/dual
+device shell run-as io.fortisnet.vpn test -f no_backup/wire/dual
 probe() { device shell run-as io.fortisnet.probe "$@"; }
 client_index() { device shell ip addr show tun0 | awk -F: 'NR==1 { print $1 }'; }
 gateway_index() { docker exec "$gateway" cat /sys/class/net/fwpoint0/ifindex; }

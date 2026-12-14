@@ -7,7 +7,7 @@ gateway=$1
 device() { adb -s "$FW_EMULATOR" "$@" </dev/null; }
 device emu avd name | tr -d '\r' | grep -qx FortisLab
 test "$(device shell getprop ro.hardware | tr -d '\r')" = ranchu
-app=io.fortisnet.fortis_vpn
+app=io.fortisnet.vpn
 probe=io.fortisnet.probe
 device shell run-as "$app" test -f no_backup/wire/public
 device shell run-as "$app" test -f no_backup/wire/handover

@@ -74,7 +74,7 @@ install_file "$server" "$tmp/server.key" server.key
 if test "${FW_FLUTTER_TEST:-0}" = emulator; then
   test "${FW_EMULATOR:-}" = emulator-5584
   device() { adb -s "$FW_EMULATOR" "$@"; }
-  package=io.fortisnet.fortis_vpn
+  package=io.fortisnet.vpn
   tools=$PWD/tools/fortiswire
   . "$tools/android-enroll.sh"
   enroll_android
