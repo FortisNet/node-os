@@ -19,7 +19,9 @@ import socket, sys
 from android_relay import bridge
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     sock.connect(("127.0.0.1", int(sys.argv[1])))
-    bridge(sock, sys.stdin.buffer, sys.stdout.buffer, False)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as second:
+        second.connect(sock.getpeername())
+        bridge(sock, sys.stdin.buffer, sys.stdout.buffer, False, second)
 """
             with subprocess.Popen([sys.executable, "-B", "-c", worker, str(server.getsockname()[1])],
                                   cwd=RELAY.parent,
@@ -37,6 +39,14 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                     server.sendto(b"reply", source)
                     self.assertTrue(select.select([proc.stdout], [], [], 3)[0])
                     self.assertEqual(proc.stdout.read(7), b"\x00\x05reply")
+                    proc.stdin.write(b"\x80\x03new")
+                    proc.stdin.flush()
+                    packet, other = server.recvfrom(2048)
+                    self.assertEqual(packet, b"new")
+                    self.assertNotEqual(other, source)
+                    server.sendto(b"new", other)
+                    self.assertTrue(select.select([proc.stdout], [], [], 3)[0])
+                    self.assertEqual(proc.stdout.read(5), b"\x80\x03new")
                     proc.stdin.write(b"\xff\xff")
                     proc.stdin.flush()
                     self.assertNotEqual(proc.wait(timeout=3), 0)

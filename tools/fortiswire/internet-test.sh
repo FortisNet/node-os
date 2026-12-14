@@ -27,13 +27,23 @@ trap cleanup EXIT
 (cd "$tmp"; sh "$vpn/tests/credentials.sh")
 front=$(docker network create --internal "fw-exit-$(basename "$tmp" | tr . -)")
 printf 'nameserver 1.1.1.1\noptions timeout:2 attempts:2\n' >"$tmp/resolv.conf"
+dual=${FW_DUAL_STACK:-no}
+public=${FW_PUBLIC_TRANSPORT:-no}
+case "$dual:$public" in yes:yes|yes:no|no:yes|no:no) ;; *) exit 2 ;; esac
+# The Android fixture has a separate, fixed egress contract.
+if test "${FW_FLUTTER_TEST:-0}" = emulator; then test "$dual:$public" = no:no; fi
+disable6=1
+if test "$dual" = yes; then disable6=0; fi
 start() {
   docker run -d --network "$front" --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges \
-    --device /dev/net/tun:/dev/net/tun:rw --sysctl net.ipv6.conf.all.disable_ipv6=1 \
+    --device /dev/net/tun:/dev/net/tun:rw --sysctl net.ipv6.conf.all.disable_ipv6="$disable6" \
+    --sysctl net.ipv6.conf.default.disable_ipv6="$disable6" -e FW_DUAL_STACK="$dual" \
     --tmpfs /run/fw:rw,exec,nosuid,mode=0700 -w /run/fw -e FORTIS_DISPOSABLE_LAB=yes "$@"
 }
 client=$(start -v "$tmp/resolv.conf:/etc/resolv.conf:ro" -v "$vpn/point:/point:ro" "$image" sleep 1800)
-server=$(start -e FORTIS_DOCKER_RX_OFFLOAD=yes --sysctl net.ipv4.ip_forward=1 --entrypoint /bin/busybox "$os" sleep 1800)
+shared=${FW_SHARED_GATEWAY:-no}
+if test "${FW_FLUTTER_TEST:-0}" = emulator && test -z "${FW_LAB_GATEWAY:-}"; then shared=yes; fi
+server=$(start -e FW_SHARED_GATEWAY="$shared" -e FORTIS_DOCKER_RX_OFFLOAD=yes --sysctl net.ipv4.ip_forward=1 --entrypoint /bin/busybox "$os" sleep 1800)
 docker network connect bridge "$server"
 addr() {
   docker network inspect --format "{{(index .Containers \"$2\").IPv4Address}}" "$1" | cut -d/ -f1
@@ -84,6 +94,15 @@ table ip fw_exit {
   }
 }
 RULES
+if test "$public" = yes; then
+  # Reserved destinations have already been dropped. Keep port 53 bound
+  # to the configured resolver for both transports.
+  cat >>"$tmp/exit.nft" <<RULES
+add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 ip daddr 1.1.1.1 tcp dport 53 counter name outbound_dns accept
+add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 tcp dport != 53 counter name outbound_tcp accept
+add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 udp dport != 53 counter accept
+RULES
+fi
 docker exec -i "$server" nft -f - <"$tmp/exit.nft"
 docker exec -d "$server" sh -ec 'exec ./fortiswired --exit "$1" 41202 "$2" 2>server.log' sh "$peer" "$local"
 if test "${FW_FLUTTER_TEST:-0}" = emulator; then
@@ -101,6 +120,9 @@ if test "${FW_FLUTTER_TEST:-0}" = emulator; then
   for file in ca.pem server.pem client.pem client.key endpoint scope; do
     device shell -T "run-as $package sh -c 'umask 077; cat > no_backup/wire/$file'" <"$tmp/$file"
   done
+  if test "$shared" = yes; then
+    device shell run-as "$package" touch no_backup/wire/handover
+  fi
   kill -0 "$relay"
   device shell am start -W -n "$package/.MainActivity"
   echo 'Connect in FortisLab. Type status, sample, revoke or restore. Press Enter to finish.'

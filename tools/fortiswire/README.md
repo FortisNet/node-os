@@ -56,3 +56,17 @@ In the launch terminal, enter **status** for the session log, firewall counters 
 **sample** takes two readings ten seconds apart inside the disposable gateway. The [sampler](gateway-sample.sh) reads cgroup v2 CPU microseconds and current memory bytes for the whole container, including helpers. Divide the CPU delta by elapsed microseconds for the average fraction of one core. Memory readings are snapshots. TUN counters cover inner packets. Discard rows on error or a changed interface index. The [link snapshot](link-snapshot.sh) reports MTU, queue counts and drops without modifying the NIC, kernel or host routing. These virtual devices use Docker's kernel. Measure each provider before changing queue or IRQ settings.
 
 To test the fallback cipher, run `FW_LAB_ARCH=aarch64 sh vpn/point/build-cipher-lab.sh NEW_DIRECTORY` in Node and set `FW_LAB_GATEWAY` to the absolute path of the generated `chacha` subdirectory when starting the local emulator. Use only a trusted local build. The checksum detects file changes and does not authenticate the builder.
+
+### Shared gateway and routed IPv6
+
+The default local Android emulator now starts a shared gateway and provisions the handover marker when using the normal build. The loopback relay preserves two independent UDP sources during replacement. Custom cipher fixtures retain the original behavior unless explicitly configured for shared admission. Keep the staging launcher and the production firewall independent of these local options.
+
+For a three-namespace forwarding test, use the same trusted static ARM64 package and Node OS image as the local gateway check.
+
+```sh
+FW_ROUTED_V6=1 sh tools/fortiswire/gateway-test.sh "$PACKAGE" fortis-node-os:fortiswire-exit-aarch64
+```
+
+The client, shared gateway and backend run on two internal bridges without a public uplink. The backend owns a simulated public IPv6 destination on loopback. Only the gateway routes between bridges. A separate nft process applies the Node OS policy and two temporary service grants in that namespace. Require full-size UDP, a 128 KiB TCP echo, counters in both directions and client route cleanup. The server routes a private /64 per slot. A real deployment needs a provider prefix or another explicit uplink policy and independent leak checks.
+
+For the Linux internet test only, `FW_SHARED_GATEWAY=yes` selects shared admission, `FW_DUAL_STACK=yes` selects the version 2 exit on both peers and `FW_PUBLIC_TRANSPORT=yes` permits general public IPv4 TCP and UDP behind the existing address restrictions. Classic DNS stays limited to 1.1.1.1 on port 53. These flags do not add a public IPv6 uplink. Android rejects the latter two switches. Neither test changes the cloud image.

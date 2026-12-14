@@ -24,7 +24,11 @@ trap cleanup EXIT
 (cd "$tmp"; sh "$vpn/tests/credentials.sh")
 prefix=fw-gateway-$(basename "$tmp" | tr . -)
 front=$(docker network create --internal "$prefix-front")
-back=$(docker network create --internal "$prefix-back")
+if test "${FW_ROUTED_V6:-0}" = 1; then
+  back=$(docker network create --internal --ipv6 "$prefix-back")
+else
+  back=$(docker network create --internal "$prefix-back")
+fi
 start() {
   net=$1
   shift
@@ -33,9 +37,15 @@ start() {
     -v "$PWD/tools/fortiswire/gateway_check.py:/check.py:ro" -v "$vpn/point:/point:ro" \
     -e PYTHONPATH=/point "$image" sleep 120
 }
-a=$(start "$front" --cap-add NET_ADMIN --device /dev/net/tun:/dev/net/tun:rw)
-b=$(start "$front" --cap-add NET_ADMIN --device /dev/net/tun:/dev/net/tun:rw --sysctl net.ipv4.ip_forward=1)
-c=$(start "$back")
+if test "${FW_ROUTED_V6:-0}" = 1; then
+  a=$(start "$front" --cap-add NET_ADMIN --device /dev/net/tun:/dev/net/tun:rw -e FW_DUAL_STACK=yes --sysctl net.ipv6.conf.default.disable_ipv6=0)
+  b=$(start "$front" --cap-add NET_ADMIN --device /dev/net/tun:/dev/net/tun:rw -e FW_DUAL_STACK=yes -e FW_SHARED_GATEWAY=yes --sysctl net.ipv6.conf.default.disable_ipv6=0 --sysctl net.ipv6.conf.all.forwarding=1)
+  c=$(start "$back" --cap-add NET_ADMIN)
+else
+  a=$(start "$front" --cap-add NET_ADMIN --device /dev/net/tun:/dev/net/tun:rw)
+  b=$(start "$front" --cap-add NET_ADMIN --device /dev/net/tun:/dev/net/tun:rw --sysctl net.ipv4.ip_forward=1)
+  c=$(start "$back")
+fi
 docker network connect "$back" "$b"
 addr() {
   docker network inspect --format "{{(index .Containers \"$2\").IPv4Address}}" "$1" | cut -d/ -f1
@@ -62,6 +72,10 @@ nft() {
 # Only this namespace receives the test rules. The ordinary Node OS policy
 # is unchanged on disk. Keep the backend isolated from the transport network.
 sed '/^include /d' image/files/nftables.nft > "$tmp/gateway.nft"
+if test "${FW_ROUTED_V6:-0}" = 1; then
+  . tools/fortiswire/routed-v6.sh
+  exit 0
+fi
 cat >>"$tmp/gateway.nft" <<RULES
 add counter inet fortis denied_local
 add counter inet fortis denied_exit

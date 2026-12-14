@@ -119,3 +119,7 @@ The [traffic checks](../tools/fortiswire/gateway_check.py) use the private DNS h
 This exercises the Docker host kernel and Node OS firewall tooling. The QEMU boot runner separately exercises the Node OS kernel without an external NIC. Neither test enables public egress. Full destination routing, general DNS resolution, cross-tenant isolation and live provider tests remain open.
 
 On 13 December 2026 all three guest boots passed with Node `416f1b3`. The separate ARM64 Docker gateway test passed both translated flows, both drop counters and the seven Flutter tests. The lab package used server SHA-256 `872a7af99682b9803ecfc6d7af5d00dd801a0bd67fc9db877d3bc8bde9642058` and client SHA-256 `5cb1046d92258352fe88f1353123cb9511f0533350a114fe20000005e27b02cd`.
+
+### Shared gateway qualification, 14 December 2026
+
+The optional [routed IPv6 check](../tools/fortiswire/routed-v6.sh) exercises forwarding, return routing and nftables in Docker namespaces using the Node OS firewall tools. Both counters advanced. It does not boot the candidate kernel. No driver, boot configuration, IRQ affinity, queue setting or host route changes were required. Production networking still needs actual candidate boots and NIC tests on the supported providers.
