@@ -21,7 +21,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
-enum class StartAfter { Immediate, Mounts, Setup, Sandbox };
+enum class StartAfter { Immediate, Mounts, Setup, Sandbox, Gateway };
 
 struct Service {
   const char *name;
@@ -158,7 +158,7 @@ int main() {
   for (const int signal : {SIGINT, SIGTERM, SIGUSR1, SIGUSR2}) sigaction(signal, &action, nullptr);
   if (sigprocmask(SIG_BLOCK, &signals, nullptr) < 0) std::perror("fortis-init: signal mask");
 
-  std::array<Service, 9> services{{
+  std::array<Service, 10> services{{
       {"boot", nullptr, {"/usr/libexec/fortis/vm-start.sh"}},
       {"serial login", nullptr, {"/sbin/getty", "-L", "115200", "ttyS0", "vt100"}},
       {"VGA login", nullptr, {"/sbin/getty", "38400", "tty1", "linux"}},
@@ -169,6 +169,8 @@ int main() {
        {"/usr/libexec/fortis/vm-sandbox.sh", "supervisor"}, StartAfter::Sandbox},
       {"sandbox broker", "/var/log/fortis-sandbox-broker.log",
        {"/usr/libexec/fortis/vm-sandbox.sh", "broker"}, StartAfter::Sandbox},
+      {"FortisWire", "/var/log/fortiswire.log",
+       {"/usr/libexec/fortis/fortiswired", "--gateway"}, StartAfter::Gateway},
       {"Node OS", "/var/log/fortis-orchestrator.log",
        {"/usr/libexec/fortis/run-native-service.sh", "/etc/fortis/orchestrator.conf"}, StartAfter::Setup},
   }};
@@ -186,6 +188,12 @@ int main() {
       }
       for (std::size_t i = 0; i < services.size(); ++i) {
         auto &service = services[i];
+        if (service.after == StartAfter::Gateway &&
+            (!booted || access("/etc/fortis/fortiswire.enabled", F_OK) != 0 ||
+             access(service.args[0], X_OK) != 0)) {
+          if (service.pid > 0) kill(service.pid, SIGTERM);
+          continue;
+        }
         if ((i == 0 && booted) || (service.after == StartAfter::Mounts && !input_ready) ||
             ((service.after == StartAfter::Setup || service.after == StartAfter::Sandbox) && !booted) ||
             (service.after == StartAfter::Sandbox && access("/run/fortis-sandbox/prepared", F_OK) != 0)) continue;

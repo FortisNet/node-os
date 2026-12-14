@@ -12,7 +12,7 @@ docker image inspect "$os" >/dev/null
 docker run --rm --network none --cap-drop ALL --entrypoint /bin/busybox "$os" sh -ec 'grep -qx ID=fortis-node-os /etc/os-release && ! command -v wg'
 docker run --rm --network none --cap-drop ALL -v "$pkg:/pkg:ro" -w /pkg "$image" sha256sum -c SHA256SUMS
 tmp=$(mktemp -d)
-client= server= front= relay= back= c=
+client='' server='' front='' relay='' back='' c=''
 cleanup() {
   if test -n "$relay"; then
     kill "$relay" 2>/dev/null || true
@@ -46,14 +46,19 @@ start() {
     --tmpfs /run/fw:rw,exec,nosuid,mode=0700 -w /run/fw -e FORTIS_DISPOSABLE_LAB=yes "$@"
 }
 # Only the desktop test creates a user-owned socket and drops the test caller's UID.
-desktop_caps=
+set --
 if test "${FW_DESKTOP_TEST:-no}" = yes; then
-  desktop_caps='--cap-add CHOWN --cap-add SETUID --cap-add SETGID'
+  set -- --cap-add CHOWN --cap-add SETUID --cap-add SETGID
 fi
-client=$(start $desktop_caps -v "$tmp/resolv.conf:/etc/resolv.conf:ro" -v "$vpn/point:/point:ro" "$image" sleep 1800)
+client=$(start "$@" -v "$tmp/resolv.conf:/etc/resolv.conf:ro" -v "$vpn/point:/point:ro" "$image" sleep 1800)
 shared=${FW_SHARED_GATEWAY:-no}
 if test "${FW_FLUTTER_TEST:-0}" = emulator; then shared=yes; fi
-server=$(start --sysctl net.ipv6.conf.all.forwarding="$((1-disable6))" -e FW_SHARED_GATEWAY="$shared" -e FORTIS_DOCKER_RX_OFFLOAD=yes --sysctl net.ipv4.ip_forward=1 --entrypoint /bin/busybox "$os" sleep 1800)
+set --
+if test "${FW_MANAGED_TEST:-0}" = 1; then
+  test "$dual" = no && test "${FW_FLUTTER_TEST:-0}" != emulator || exit 2
+  set -- --cap-add SETUID --cap-add SETGID
+fi
+server=$(start "$@" --sysctl net.ipv6.conf.all.forwarding="$((1-disable6))" -e FW_SHARED_GATEWAY="$shared" -e FORTIS_DOCKER_RX_OFFLOAD=yes --sysctl net.ipv4.ip_forward=1 --entrypoint /bin/busybox "$os" sleep 1800)
 docker network connect bridge "$server"
 addr() {
   docker network inspect --format "{{(index .Containers \"$2\").IPv4Address}}" "$1" | cut -d/ -f1
@@ -79,6 +84,8 @@ if test "${FW_FLUTTER_TEST:-0}" = emulator; then
   . "$tools/android-enroll.sh"
   enroll_android
   install_file "$server" "$tmp/client.pem" client-1.pem
+elif test "${FW_MANAGED_TEST:-0}" = 1; then
+  install_file "$client" "$tmp/client.key" client.key
 else
   install_file "$server" "$tmp/client.pem" client-1.pem
   install_file "$client" "$tmp/client.pem" client.pem
@@ -98,6 +105,12 @@ install_file "$client" "$pkg/fortis-link" fortis-link
 docker exec "$client" chmod 700 fortis-link
 docker exec "$server" chmod 700 fortiswired
 sed '/^include /d' image/files/nftables.nft >"$tmp/exit.nft"
+if test "${FW_MANAGED_TEST:-0}" = 1; then
+  printf 'exit %s %s\n' "$peer" "$local" >"$tmp/gateway.conf"
+  set --
+  if test "$public" = yes; then set -- --public-transport; fi
+  python3 -B tools/fortiswire/gateway_policy.py "$tmp/gateway.conf" "$uplink" "$@" >>"$tmp/exit.nft"
+else
 cat >>"$tmp/exit.nft" <<RULES
 add counter inet fortis outbound_tcp
 add counter inet fortis outbound_dns
@@ -123,13 +136,18 @@ add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0
 add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 udp dport != 53 counter accept
 RULES
 fi
+fi
 if test "$mobile6" = yes; then
   back=$(docker network create --internal --ipv6 "fw-back-$(basename "$tmp" | tr . -)")
   c=$(docker run -d --network "$back" --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges \
     -v "$vpn/point:/point:ro" -e FORTIS_DISPOSABLE_LAB=yes "$image" sleep 1800)
   docker network connect "$back" "$server"
+  # Variables consumed in v6-backend.sh
+  # shellcheck disable=SC2034
   b=$server
+  # shellcheck disable=SC2034
   os_image=$os
+  # shellcheck disable=SC2034
   rules_file=$tmp/exit.nft
   . tools/fortiswire/v6-backend.sh
   docker exec -d "$c" sh -ec 'exec python3 -B /point/dual_check.py mobile > /tmp/echo.log 2>&1'
@@ -151,7 +169,22 @@ add rule inet fortis dns_guard iifname "fwpoint0" ip daddr 1.0.0.1 counter name 
 RULES
 fi
 docker exec -i "$server" nft -f - <"$tmp/exit.nft"
-docker exec -d "$server" sh -ec 'exec ./fortiswired --exit "$1" 41202 "$2" 2>server.log' sh "$peer" "$local"
+if test "${FW_MANAGED_TEST:-0}" = 1; then
+  docker exec "$server" sh -ec '
+    d=/var/lib/fortis/fortiswire
+    mkdir -p "$d"
+    chmod 711 "$d"
+    cp server.key server.pem ca.pem "$d"
+    chmod 600 "$d/server.key"
+  '
+  install_file "$server" "$tmp/gateway.conf" /var/lib/fortis/fortiswire/gateway.conf
+  probe=$PWD/tools/fortiswire/managed_probe.py
+  (cd "$tmp"; python3 -B "$probe" "$server" "$peer" grant)
+  install_file "$client" "$tmp/managed.pem" client.pem
+  docker exec -d "$server" sh -ec 'exec ./fortiswired --gateway 2>server.log'
+else
+  docker exec -d "$server" sh -ec 'exec ./fortiswired --exit "$1" 41202 "$2" 2>server.log' sh "$peer" "$local"
+fi
 if test "${FW_FLUTTER_TEST:-0}" = emulator; then
   install_file "$client" tools/fortiswire/android_relay.py relay.py
   python3 -B tools/fortiswire/android_relay.py "$client" "$peer" &
@@ -244,7 +277,7 @@ esac
 if test "${FW_FLUTTER_TEST:-0}" != run; then
   docker exec -d "$client" sh -ec 'exec python3 -B /point/exit_check.py loss 2>loss.log'
   wait_marker() {
-    for n in $(seq 1 60); do
+    for _ in $(seq 1 60); do
       if docker exec "$client" test -e "$1"; then return; fi
       sleep .4
     done
@@ -252,7 +285,11 @@ if test "${FW_FLUTTER_TEST:-0}" != run; then
     exit 1
   }
   wait_marker exit-live
-  docker kill "$server" >/dev/null
+  if test "${FW_MANAGED_TEST:-0}" = 1; then
+    (cd "$tmp"; python3 -B "$probe" "$server" "$peer" revoke)
+  else
+    docker kill "$server" >/dev/null
+  fi
   wait_marker exit-closed
   echo 'Peer loss removed the TUN and left no internet route.'
 fi

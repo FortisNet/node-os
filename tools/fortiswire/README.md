@@ -1,5 +1,7 @@
 # Local FortisWire internet test
 
+For operator enrollment, certificate revocation, the exit firewall and PID 1 tests, see the [managed gateway guide](../../docs/fortiswire-managed-gateway.md).
+
 Use a trusted Node OS package archive without wireguard-tools, the sibling Node and Flutter checkouts, Docker Desktop with Linux TUN, and the existing local build images `fortis-kernel-toolchain-qualification:20261202` and `fortis-node-native-build:local-aarch64`. The Node checkout needs its pinned OpenSSL 3.5.10 source archive. From the Node OS checkout on Apple Silicon run
 
 ```sh
