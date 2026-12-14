@@ -12,10 +12,16 @@ DENY = ("0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,"
 def render(config, uplink, public=False):
     if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", uplink) or uplink.startswith(("lo", "fwpoint")):
         raise ValueError("invalid uplink")
+    if len(config.encode()) > 4096:
+        raise ValueError("gateway configuration exceeds registry limit")
     mode, local, *peers = config.split()
     if mode != "exit" or not 1 <= len(peers) <= 32 or local in peers:
         raise ValueError("expected exit, local IPv4 and 1 to 32 peer IPv4 addresses")
-    for text in [local, *peers]:
+    slots = [peer.split(",") for peer in peers]
+    for sources in slots:
+        if len(sources) > 4 or len(sources) != len(set(sources)) or local in sources:
+            raise ValueError("expected up to four distinct remote addresses per slot")
+    for text in [local, *(source for slot in slots for source in slot)]:
         addr = ipaddress.IPv4Address(text)
         if (str(addr) != text or addr.is_loopback or addr.is_multicast or addr.is_reserved
                 or addr.packed[0] == 0 or addr in ipaddress.IPv4Network("192.0.2.0/24")):
@@ -28,7 +34,8 @@ def render(config, uplink, public=False):
         'add table ip fw_exit',
         'add chain ip fw_exit post { type nat hook postrouting priority srcnat; policy accept; }',
     ]
-    for i, peer in enumerate(peers):
+    for i, sources in enumerate(slots):
+        peer = sources[0] if len(sources) == 1 else "{ " + ", ".join(sources) + " }"
         tun = f'fwpoint{i}'
         source = f'192.0.2.{1 if i == 0 else i + 2}'
         match = f'iifname "{tun}" oifname "{uplink}" ip saddr {source}'

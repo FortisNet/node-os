@@ -14,6 +14,19 @@ class ExitPolicyTests(unittest.TestCase):
         self.assertNotIn("dport != 53", rules)
         self.assertLess(rules.index("169.254.0.0/16"), rules.index("udp dport 53"))
 
+    def test_alternate_paths_stay_on_one_slot(self):
+        rules = render("exit 10.0.0.1 10.0.0.2,10.0.0.3 10.0.0.2", "eth0")
+        self.assertIn("ip saddr { 10.0.0.2, 10.0.0.3 } ip daddr 10.0.0.1 udp dport 41202 accept", rules)
+        self.assertIn("ip saddr 10.0.0.2 ip daddr 10.0.0.1 udp dport 41203 accept", rules)
+        self.assertEqual(rules.count("masquerade"), 2)
+        self.assertNotIn("41204", rules)
+
+    def test_reject_ambiguous_or_overbroad_sources(self):
+        for suffix in ("", "10.0.0.2", "10.0.0.1", "*", "10.0.0.0/8", "192.0.2.1",
+                       "10.0.0.3,10.0.0.4,10.0.0.5,10.0.0.6"):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                render("exit 10.0.0.1 10.0.0.2," + suffix, "eth0")
+
     def test_invalid_config(self):
         for args in ("private 10.0.0.1 10.0.0.2", "exit 10.0.0.1", "exit 10.0.0.1 10.0.0.1",
                      "exit 10.0.0.1" + " 10.0.0.2" * 33, "exit 10.0.0.1 192.0.2.2"):

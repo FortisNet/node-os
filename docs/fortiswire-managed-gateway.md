@@ -1,6 +1,6 @@
 # Managed FortisWire gateway
 
-**Qualification only, disabled by default.** This path supports one iOS or Android device per assigned slot on one IPv4 gateway. It requires fixed outer addresses. Changing Wi-Fi or cellular networks can require an operator to change the allowed source address. The issuer signs one-day certificates. See [mobile enrollment and renewal](fortiswire-mobile-enrollment.md) for the app invitation flow. Manual profiles require operator renewal. The stock image does not package or enable this service.
+**Qualification only, disabled by default.** This path supports one iOS or Android device per assigned slot on one IPv4 gateway. Each slot accepts one to four explicitly approved outer IPv4 addresses. A new carrier or Wi-Fi address outside this list still requires an operator update. The issuer signs one-day certificates. See [mobile enrollment and renewal](fortiswire-mobile-enrollment.md) for the app invitation flow. Manual profiles require operator renewal. The stock image does not package or enable this service.
 
 ## Trust boundaries
 
@@ -18,6 +18,20 @@ Build the matching static package in the Node checkout with `sh vpn/point/build-
 3. For example, `exit 10.10.0.1 10.10.0.2 10.10.0.3` binds the first address locally and allows two outer peer addresses. The first peer uses UDP 41202, fwpoint0 and inner 192.0.2.1. The second uses UDP 41203, fwpoint1 and 192.0.2.3. Up to 32 slots are supported. Slot order is persistent. Reordering can change the association between an address and a certificate. Use `private` instead of `exit` only for private link testing.
 4. Render the exit policy offline with `python3 tools/fortiswire/gateway_policy.py gateway.conf eth0`, using the actual uplink. Review the output alongside the entire host ruleset. The fragment depends on the [base firewall](../image/files/nftables.nft) with default-drop forwarding and belongs in its `/etc/fortis/firewall.d/` include directory. By default it allows TCP 80/443 and UDP DNS to 1.1.1.1. The optional `--public-transport` permits other TCP/UDP traffic and restricts port 53 on both transports to that resolver. It does not filter encrypted DNS on other ports. Rules drop tunnel input to the host and reserved IPv4 destinations, check the slot source and uplink, and masquerade forwarded traffic. Review additional provider and management ranges before use. IPv6 forwarding is outside this profile.
 5. Configure forwarding only on the gateway after validating firewall policy. Check boot order, time sync and persistent state. The supervisor does not install rules or switch forwarding. Only then provision the root-controlled `/etc/fortis/fortiswire.enabled` marker. After successful boot PID 1 runs `fortiswired --gateway`, logs to `/var/log/fortiswire.log` and waits five seconds after exit before restarting. Removing the marker requests termination. Verify stopped processes, TUNs and UDP listeners before removing forwarding rules. Retain all revocation records across rollback.
+
+## Reconnecting from a second approved network
+
+Use a comma-separated list without spaces for one device. For example, this configuration has two slots.
+
+```text
+exit 10.10.0.1 10.10.0.2,10.10.0.4 10.10.0.3
+```
+
+Slot 1 can reconnect from either .2 or .4 on UDP 41202. Slot 2 remains restricted to .3 on UDP 41203. Use the addresses seen by the gateway after NAT. Each slot keeps one identity, one inner address and one revocation record. The gateway checks the source before starting DTLS. A new connection must complete certificate authentication against the active pin before receiving the route. This is a new session. Open TCP connections may break.
+
+Use matching gateway and policy generator revisions. Reject duplicates within a slot, empty entries, wildcards, ranges and the local address. To change a list, disable the service, verify it has stopped, update the configuration and firewall together, then restart and check the allowed and denied paths. The listener reads the source list at startup. Reverting to a single address requires updating both files as well. Preserve slot order and the device registry.
+
+The [isolated test](../../node/vpn/point/README.md#managed-gateway-qualification) uses disposable Linux networks. It cannot establish behavior on mobile carrier NAT or physical devices.
 
 ## Restrict both SSH hops
 
