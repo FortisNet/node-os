@@ -108,3 +108,14 @@ For an authorized, dedicated staging droplet only, set `FW_MANAGED_TEST=1` on th
 ### Android offline recovery
 
 Start the sibling VPN launcher with `FW_PUBLIC_TRANSPORT=yes sh tool/fortiswire-android.sh --local` from the VPN checkout. Once the emulator verifies HTTPS, enter **outage** for 50 seconds in airplane mode or **recovery** for a gateway suspension. Both require a successful independent TCP probe before and after, a failed probe during the interruption, the original VPN interface index and fresh gateway admission. Only use the disposable FortisLab emulator. The local relay keeps the source address stable.
+
+### Authenticated roaming qualification
+
+Use matching Node and Node OS sources and freshly rebuilt static packages. The opt-in service configuration is in the [managed gateway guide](../../docs/fortiswire-managed-gateway.md#authenticated-roaming).
+
+* In Node, run `FW_ROAM_TEST=dynamic FW_MANAGED_TEST=1 FW_POOL_TEST=1 FW_SHARED_GATEWAY=yes sh vpn/point/linux-test.sh` for mixed fixed and roaming slots, a wrong pin and revocation after a source change.
+* In Node OS, run `FW_ROAM_TEST=dynamic FW_MANAGED_TEST=1 FW_FLUTTER_TEST=1 sh tools/fortiswire/internet-test.sh "$ARM64_PACKAGE" fortis-node-os:fortiswire-exit-aarch64` for the managed exit, DNS policy and the Linux Flutter control tests.
+* Set `FW_ROAM_TEST=dynamic` on the managed-boot.sh command with a matching x86_64 package to load the roaming firewall rules and check persistent revocation over two offline boots.
+* From the VPN checkout, run `FW_ROAM_TEST=dynamic FW_MANAGED_TEST=1 FW_PUBLIC_TRANSPORT=yes sh tool/fortiswire-android.sh --local` and accept the emulator VPN prompt. Connect within three minutes. The automated check takes the emulator offline, changes relay address, checks the gateway UDP peer and revokes the device.
+
+The Docker internet and emulator tests permit only specified addresses on a private bridge. The tests load the roaming gateway configuration without opening a UDP listener to the public internet. They use disposable credentials. The public firewall is tested separately. A physical carrier handover, public TLS enrollment and external load tests are separate release gates.

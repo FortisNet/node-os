@@ -27,6 +27,19 @@ class ExitPolicyTests(unittest.TestCase):
             with self.subTest(suffix=suffix), self.assertRaises(ValueError):
                 render("exit 10.0.0.1 10.0.0.2," + suffix, "eth0")
 
+    def test_roaming_only_on_explicit_slot(self):
+        rules = render("exit 10.0.0.1 roam 10.0.0.2", "eth0")
+        admissions = [line for line in rules.splitlines() if "udp dport 412" in line]
+        self.assertEqual(len(admissions), 2)
+        self.assertIn('iifname "eth0" ip daddr 10.0.0.1 udp dport 41202 ip saddr !=', admissions[0])
+        self.assertIn("169.254.0.0/16", admissions[0])
+        self.assertIn("ct state new limit rate 40/second burst 16 packets", admissions[0])
+        self.assertIn("ip saddr 10.0.0.2 ip daddr 10.0.0.1 udp dport 41203 accept", admissions[1])
+        self.assertEqual(rules.count("masquerade"), 2)
+        for invalid in ("roam,10.0.0.2", "10.0.0.2,roam", "*", "ROAM", "roam,", "0.0.0.0/0"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                render(f"exit 10.0.0.1 {invalid}", "eth0")
+
     def test_invalid_config(self):
         for args in ("private 10.0.0.1 10.0.0.2", "exit 10.0.0.1", "exit 10.0.0.1 10.0.0.1",
                      "exit 10.0.0.1" + " 10.0.0.2" * 33, "exit 10.0.0.1 192.0.2.2"):

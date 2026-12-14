@@ -49,6 +49,7 @@ if test "${FW_RADIO_OUTAGE:-no}" = yes; then
   docker exec "$gateway" test ! -d /sys/class/net/fwpoint0
   check_route TCP80_FAILED
   test "$(grants)" = "$before"
+  if test -n "${FW_SWITCH_FILE:-}"; then touch "$FW_SWITCH_FILE"; fi
   restore
   trap - EXIT INT TERM HUP
 else

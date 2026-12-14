@@ -35,7 +35,11 @@ cp "$pkg"/fortiswired "$pkg"/fortis-link "$pkg"/SHA256SUMS "$pkg"/OpenSSL-LICENS
     { echo "grant 1 $hash"; cat "$name.pem"; } >"$target"
   done
   rm fixture.key ca.key
-  echo 'exit 10.10.0.1 10.10.0.2' >gateway.conf
+  case "${FW_ROAM_TEST:-0}" in
+    0) echo 'exit 10.10.0.1 10.10.0.2' >gateway.conf ;;
+    dynamic) echo 'exit 10.10.0.1 roam' >gateway.conf ;;
+    *) exit 2 ;;
+  esac
   python3 -B "$base/tools/fortiswire/gateway_policy.py" gateway.conf eth0 >policy.nft
 )
 docker run --rm --network none --platform linux/amd64 -v "$PWD/image/kernel:/src:ro" -v "$tmp:/out" \

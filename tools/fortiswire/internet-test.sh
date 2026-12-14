@@ -32,6 +32,12 @@ printf 'nameserver 1.1.1.1\noptions timeout:2 attempts:2\n' >"$tmp/resolv.conf"
 dual=${FW_DUAL_STACK:-no}
 public=${FW_PUBLIC_TRANSPORT:-no}
 case "$dual:$public" in yes:yes|yes:no|no:yes|no:no) ;; *) exit 2 ;; esac
+roam=${FW_ROAM_TEST:-0}
+case "$roam" in
+  0) ;;
+  dynamic) test "${FW_MANAGED_TEST:-0}" = 1 && test "$dual" = no || exit 2 ;;
+  *) exit 2 ;;
+esac
 mobile6=no
 if test "${FW_FLUTTER_TEST:-0}" = emulator && test "$dual" = yes; then
   test "$public" = yes || exit 2
@@ -55,7 +61,10 @@ shared=${FW_SHARED_GATEWAY:-no}
 if test "${FW_FLUTTER_TEST:-0}" = emulator; then shared=yes; fi
 set --
 if test "${FW_MANAGED_TEST:-0}" = 1; then
-  test "$dual" = no && test "${FW_FLUTTER_TEST:-0}" != emulator || exit 2
+  test "$dual" = no || exit 2
+  if test "${FW_FLUTTER_TEST:-0}" = emulator; then
+    test "$roam" = dynamic && test "$public" = yes || exit 2
+  fi
   set -- --cap-add SETUID --cap-add SETGID
 fi
 server=$(start "$@" --sysctl net.ipv6.conf.all.forwarding="$((1-disable6))" -e FW_SHARED_GATEWAY="$shared" -e FORTIS_DOCKER_RX_OFFLOAD=yes --sysctl net.ipv4.ip_forward=1 --entrypoint /bin/busybox "$os" sleep 1800)
@@ -110,6 +119,22 @@ if test "${FW_MANAGED_TEST:-0}" = 1; then
   set --
   if test "$public" = yes; then set -- --public-transport; fi
   python3 -B tools/fortiswire/gateway_policy.py "$tmp/gateway.conf" "$uplink" "$@" >>"$tmp/exit.nft"
+  if test "$roam" = dynamic; then
+    # Use only private lab sources. Never expose a roaming listener on
+    # Docker's internet-facing bridge. Exercise the public rules separately.
+    printf 'exit %s roam\n' "$peer" >"$tmp/gateway.conf"
+    if test "${FW_FLUTTER_TEST:-0}" = emulator; then
+      subnet=$(docker network inspect --format '{{(index .IPAM.Config 0).Subnet}}' "$front")
+      alternate=$(python3 -c 'import ipaddress,sys; print(ipaddress.IPv4Network(sys.argv[1])[-2])' "$subnet")
+      test "$alternate" != "$local" && test "$alternate" != "$peer" || exit 1
+      docker run --rm --network "container:$client" --cap-drop ALL --cap-add NET_ADMIN \
+        --entrypoint /bin/busybox "$os" ip addr add "$alternate/32" dev eth0
+      cat >>"$tmp/exit.nft" <<RULES
+add counter inet fortis alternate_path
+add rule inet fortis input ip saddr $alternate ip daddr $peer udp dport 41202 counter name alternate_path accept
+RULES
+    fi
+  fi
 else
 cat >>"$tmp/exit.nft" <<RULES
 add counter inet fortis outbound_tcp
@@ -179,15 +204,22 @@ if test "${FW_MANAGED_TEST:-0}" = 1; then
   '
   install_file "$server" "$tmp/gateway.conf" /var/lib/fortis/fortiswire/gateway.conf
   probe=$PWD/tools/fortiswire/managed_probe.py
-  (cd "$tmp"; python3 -B "$probe" "$server" "$peer" grant)
-  install_file "$client" "$tmp/managed.pem" client.pem
+  if test "${FW_FLUTTER_TEST:-0}" = emulator; then
+    digest=$(openssl x509 -in "$tmp/client.pem" -outform DER | shasum -a 256 | cut -d' ' -f1)
+    { printf 'grant 1 %s\n' "$digest"; cat "$tmp/client.pem"; } |
+      docker exec -i "$server" ./fortiswired --manage
+    printf "%s" "$alternate" | docker exec -i "$client" sh -ec 'cat >/run/fw/alternate-source'
+  else
+    (cd "$tmp"; python3 -B "$probe" "$server" "$peer" grant)
+    install_file "$client" "$tmp/managed.pem" client.pem
+  fi
   docker exec -d "$server" sh -ec 'exec ./fortiswired --gateway 2>server.log'
 else
   docker exec -d "$server" sh -ec 'exec ./fortiswired --exit "$1" 41202 "$2" 2>server.log' sh "$peer" "$local"
 fi
 if test "${FW_FLUTTER_TEST:-0}" = emulator; then
   install_file "$client" tools/fortiswire/android_relay.py relay.py
-  python3 -B tools/fortiswire/android_relay.py "$client" "$peer" &
+  FW_SWITCH_FILE="$tmp/switch" python3 -B tools/fortiswire/android_relay.py "$client" "$peer" &
   relay=$!
   if test "$mobile6" = yes; then device shell run-as "$package" touch no_backup/wire/dual; fi
   echo device >"$tmp/scope"
@@ -198,43 +230,69 @@ if test "${FW_FLUTTER_TEST:-0}" = emulator; then
   fi
   kill -0 "$relay"
   activate_android
-  echo 'Connect in FortisLab. Type status, sample, revoke or restore. Press Enter to finish.'
-  if test "$mobile6" = yes; then echo 'Type stream6 to check TCP continuity over 235 seconds.'; fi
-  if test "$public" = yes; then echo 'Type recovery for gateway suspension or outage for 50 seconds in airplane mode.'; fi
-  while read -r action; do
-    case "$action" in
-      "") break ;;
-      revoke) docker exec "$server" touch revoked-1 ;;
-      restore) docker exec "$server" rm -f revoked-1 ;;
-      recovery|outage)
-        if test "$public" = yes; then
-          radio=no
-          if test "$action" = outage; then radio=yes; fi
-          FW_RADIO_OUTAGE=$radio sh tools/fortiswire/check-mobile-recovery.sh "$server"
-        else
-          echo 'Use the public IPv4 emulator profile for this check.'
-        fi ;;
-      stream6)
-        if test "$mobile6" = yes; then
-          sh tools/fortiswire/check-mobile-v6.sh "$server" "$c"
-        else
-          echo 'Use the dual-stack emulator profile for this check.'
-        fi ;;
-      status)
-        docker exec "$server" cat server.log
-        docker exec "$server" nft list counter inet fortis outbound_tcp
-        docker exec "$server" nft list counter inet fortis outbound_dns
-        if test "$mobile6" = yes; then
-          docker exec "$server" nft list counter inet fortis ipv6_out
-          docker exec "$server" nft list counter inet fortis ipv6_in
-          docker exec "$c" cat /tmp/echo.log
-        fi
-        device shell ip addr show tun0 | head -1
-        docker exec -i "$server" sh -s fwpoint0 "$uplink" <tools/fortiswire/link-snapshot.sh || echo 'No active gateway tunnel' ;;
-      sample) docker exec -i "$server" sh -s 10 <tools/fortiswire/gateway-sample.sh || echo 'No stable 10-second interval' ;;
-      *) echo 'Choose status, sample, revoke, restore or Enter' ;;
-    esac
-  done
+  if test "$roam" = dynamic; then
+    echo 'Connect in FortisLab. Testing roaming and revocation automatically.'
+    for _ in $(seq 1 180); do
+      if docker exec "$server" grep -q '^Private point active$' server.log; then break; fi
+      sleep 1
+    done
+    docker exec "$server" grep -q '^Private point active$' server.log
+    sleep 5
+    check_peer() {
+      docker exec "$server" cat /proc/net/udp | python3 -c '
+import socket, sys
+expected = socket.inet_aton(sys.argv[1])[::-1].hex().upper()
+if not any(row.split()[1].endswith(":A0F2") and row.split()[2].startswith(expected + ":")
+           for row in list(sys.stdin)[1:]):
+    sys.exit("Gateway did not connect to the expected outer address")' "$1"
+    }
+    check_peer "$local"
+    FW_SWITCH_FILE="$tmp/switch" FW_RADIO_OUTAGE=yes sh tools/fortiswire/check-mobile-recovery.sh "$server"
+    check_peer "$alternate"
+    docker exec "$server" nft list counter inet fortis alternate_path | grep -E 'packets [1-9][0-9]* '
+    printf 'revoke 1 %s\n' "$digest" | docker exec -i "$server" ./fortiswired --manage
+    sleep 3
+    docker exec "$server" test ! -d /sys/class/net/fwpoint0
+    echo 'Managed gateway revoked the roamed Android session.'
+  else
+    echo 'Connect in FortisLab. Type status, sample, revoke or restore. Press Enter to finish.'
+    if test "$mobile6" = yes; then echo 'Type stream6 to check TCP continuity over 235 seconds.'; fi
+    if test "$public" = yes; then echo 'Type recovery for gateway suspension or outage for 50 seconds in airplane mode.'; fi
+    while read -r action; do
+      case "$action" in
+        "") break ;;
+        revoke) docker exec "$server" touch revoked-1 ;;
+        restore) docker exec "$server" rm -f revoked-1 ;;
+        recovery|outage)
+          if test "$public" = yes; then
+            radio=no
+            if test "$action" = outage; then radio=yes; fi
+            FW_RADIO_OUTAGE=$radio sh tools/fortiswire/check-mobile-recovery.sh "$server"
+          else
+            echo 'Use the public IPv4 emulator profile for this check.'
+          fi ;;
+        stream6)
+          if test "$mobile6" = yes; then
+            sh tools/fortiswire/check-mobile-v6.sh "$server" "$c"
+          else
+            echo 'Use the dual-stack emulator profile for this check.'
+          fi ;;
+        status)
+          docker exec "$server" cat server.log
+          docker exec "$server" nft list counter inet fortis outbound_tcp
+          docker exec "$server" nft list counter inet fortis outbound_dns
+          if test "$mobile6" = yes; then
+            docker exec "$server" nft list counter inet fortis ipv6_out
+            docker exec "$server" nft list counter inet fortis ipv6_in
+            docker exec "$c" cat /tmp/echo.log
+          fi
+          device shell ip addr show tun0 | head -1
+          docker exec -i "$server" sh -s fwpoint0 "$uplink" <tools/fortiswire/link-snapshot.sh || echo 'No active gateway tunnel' ;;
+        sample) docker exec -i "$server" sh -s 10 <tools/fortiswire/gateway-sample.sh || echo 'No stable 10-second interval' ;;
+        *) echo 'Choose status, sample, revoke, restore or Enter' ;;
+      esac
+    done
+  fi
   device shell am force-stop "$package"
   device shell run-as "$package" rm -rf no_backup/wire
   docker exec "$server" cat server.log

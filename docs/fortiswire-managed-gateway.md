@@ -1,6 +1,6 @@
 # Managed FortisWire gateway
 
-**Qualification only, disabled by default.** This path supports one iOS or Android device per assigned slot on one IPv4 gateway. Each slot accepts one to four explicitly approved outer IPv4 addresses. A new carrier or Wi-Fi address outside this list still requires an operator update. The issuer signs one-day certificates. See [mobile enrollment and renewal](fortiswire-mobile-enrollment.md) for the app invitation flow. Manual profiles require operator renewal. The stock image does not package or enable this service.
+**Qualification only, disabled by default.** This path supports one iOS or Android device per assigned slot on one IPv4 gateway. Fixed slots accept one to four explicitly approved outer IPv4 addresses. Opt-in roaming slots can reauthenticate from unknown public IPv4 addresses. The issuer signs one-day certificates. See [mobile enrollment and renewal](fortiswire-mobile-enrollment.md) for the app invitation flow. Manual profiles require operator renewal. The stock image does not package or enable this service.
 
 ## Trust boundaries
 
@@ -18,6 +18,16 @@ Build the matching static package in the Node checkout with `sh vpn/point/build-
 3. For example, `exit 10.10.0.1 10.10.0.2 10.10.0.3` binds the first address locally and allows two outer peer addresses. The first peer uses UDP 41202, fwpoint0 and inner 192.0.2.1. The second uses UDP 41203, fwpoint1 and 192.0.2.3. Up to 32 slots are supported. Slot order is persistent. Reordering can change the association between an address and a certificate. Use `private` instead of `exit` only for private link testing.
 4. Render the exit policy offline with `python3 tools/fortiswire/gateway_policy.py gateway.conf eth0`, using the actual uplink. Review the output alongside the entire host ruleset. The fragment depends on the [base firewall](../image/files/nftables.nft) with default-drop forwarding and belongs in its `/etc/fortis/firewall.d/` include directory. By default it allows TCP 80/443 and UDP DNS to 1.1.1.1. The optional `--public-transport` permits other TCP/UDP traffic and restricts port 53 on both transports to that resolver. It does not filter encrypted DNS on other ports. Rules drop tunnel input to the host and reserved IPv4 destinations, check the slot source and uplink, and masquerade forwarded traffic. Review additional provider and management ranges before use. IPv6 forwarding is outside this profile.
 5. Configure forwarding only on the gateway after validating firewall policy. Check boot order, time sync and persistent state. The supervisor does not install rules or switch forwarding. Only then provision the root-controlled `/etc/fortis/fortiswire.enabled` marker. After successful boot PID 1 runs `fortiswired --gateway`, logs to `/var/log/fortiswire.log` and waits five seconds after exit before restarting. Removing the marker requests termination. Verify stopped processes, TUNs and UDP listeners before removing forwarding rules. Retain all revocation records across rollback.
+
+## Authenticated roaming
+
+Use a whole slot token `roam` only for devices that need changing network addresses. For example, `exit 10.10.0.1 roam 10.10.0.3` enables roaming on UDP 41202. Port 41203 stays restricted to 10.10.0.3. An address list cannot include `roam`. Slot order, certificate identity, assigned inner address, DNS and exit policy stay unchanged.
+
+The generated firewall accepts new tuples on the selected uplink and local address only, excludes the configured reserved IPv4 ranges and limits new traffic per roaming port to 40 packets per second with a burst of 16. The base firewall handles established flows. Clients need a reachable public IPv4 path. A private network upstream of the host may require a reviewed fixed-source deployment instead.
+
+The [gateway handshake](../../node/docs/protocol/specification.md#managed-roaming-admission) checks return reachability with a short-lived DTLS cookie and verifies the pinned device certificate on every reconnect. A reply to the cookie alone grants no route. Revocation applies across all paths. A malicious reachable peer can still delay admission. This is an isolated qualification feature pending overload testing and review.
+
+To roll back, stop the supervised gateway, restore the previous source list and corresponding firewall together, preserve the denial registry, and verify the listener after restart. Never reinterpret a roaming token as a wildcard in a fixed-source build.
 
 ## Reconnecting from a second approved network
 

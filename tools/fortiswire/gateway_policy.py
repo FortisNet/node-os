@@ -17,11 +17,15 @@ def render(config, uplink, public=False):
     mode, local, *peers = config.split()
     if mode != "exit" or not 1 <= len(peers) <= 32 or local in peers:
         raise ValueError("expected exit, local IPv4 and 1 to 32 peer IPv4 addresses")
-    slots = [peer.split(",") for peer in peers]
+    # Only a whole slot can request roaming. Never interpret an invalid
+    # address, an empty list, or a wildcard as permission to roam.
+    slots = [None if peer == "roam" else peer.split(",") for peer in peers]
     for sources in slots:
+        if sources is None:
+            continue
         if len(sources) > 4 or len(sources) != len(set(sources)) or local in sources:
             raise ValueError("expected up to four distinct remote addresses per slot")
-    for text in [local, *(source for slot in slots for source in slot)]:
+    for text in [local, *(source for slot in slots if slot for source in slot)]:
         addr = ipaddress.IPv4Address(text)
         if (str(addr) != text or addr.is_loopback or addr.is_multicast or addr.is_reserved
                 or addr.packed[0] == 0 or addr in ipaddress.IPv4Network("192.0.2.0/24")):
@@ -35,13 +39,22 @@ def render(config, uplink, public=False):
         'add chain ip fw_exit post { type nat hook postrouting priority srcnat; policy accept; }',
     ]
     for i, sources in enumerate(slots):
-        peer = sources[0] if len(sources) == 1 else "{ " + ", ".join(sources) + " }"
+        port = 41202 + i
+        if sources is None:
+            # Only new tuples on the designated uplink. The base policy
+            # handles established flows without throttling data packets.
+            admission = (f'iifname "{uplink}" ip daddr {local} udp dport {port} '
+                         f'ip saddr != {{ {DENY} }} ct state new '
+                         'limit rate 40/second burst 16 packets counter accept')
+        else:
+            peer = sources[0] if len(sources) == 1 else "{ " + ", ".join(sources) + " }"
+            admission = f'ip saddr {peer} ip daddr {local} udp dport {port} accept'
         tun = f'fwpoint{i}'
         source = f'192.0.2.{1 if i == 0 else i + 2}'
         match = f'iifname "{tun}" oifname "{uplink}" ip saddr {source}'
         forward = f'add rule inet fortis forward {match}'
         rules.extend([
-            f'add rule inet fortis input ip saddr {peer} ip daddr {local} udp dport {41202 + i} accept',
+            f'add rule inet fortis input {admission}',
             f'{forward} ip daddr 1.1.1.1 udp dport 53 counter name outbound_dns accept',
             f'add rule inet fortis forward iifname "{uplink}" oifname "{tun}" ip daddr {source} ct state established accept',
             f'add rule ip fw_exit post {match} masquerade',
