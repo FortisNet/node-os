@@ -9,3 +9,5 @@ the checked-in series directly to the pinned upstream musl release.
 When bumping musl, compare the new release against the full series and
 retain any fixes that are still needed. Check the package loader and
 run both container and VM boot qualification before signing.
+
+See the [Node OS musl security review](../../../docs/musl-security-review.md) for the verified backports, supported builds and scan procedure.
