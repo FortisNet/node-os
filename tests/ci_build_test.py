@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import ci_build
+from fortiswire import vendor
 
 
 class BuildPlanTest(unittest.TestCase):
@@ -70,6 +71,26 @@ class VerifiedKernelTest(unittest.TestCase):
             for name in ci_build.KERNEL_FILES
         ))
 
+    def test_driver_source_pin(self):
+        revision = vendor.verify(self.root)
+        self.assertRegex(revision, r'^[0-9a-f]{40}$')
+        with self.assertRaisesRegex(ValueError, 'full FortisWire commit'):
+            vendor.snapshot(self.root, 'main')
+        directory = self.root / 'image/kernel/fortiswire'
+        sources = {name: (directory/name).read_bytes() for name in ci_build.FORTISWIRE}
+        sources['driver.c'] += b' '
+        with patch.object(vendor, 'snapshot', return_value=sources):
+            with self.assertRaisesRegex(ValueError, 'driver.c differs'):
+                vendor.verify(self.root, self.root)
+            vendor.update(self.root, self.root, 'a' * 40)
+            self.assertEqual(vendor.verify(self.root), 'a' * 40)
+        shutil.copyfile(ci_build.ROOT / 'image/kernel/fortiswire/driver.c', directory/'driver.c')
+        (directory/'source.lock').write_text('invalid')
+        with self.assertRaisesRegex(ValueError, 'source pin'):
+            vendor.verify(self.root)
+        with self.assertRaisesRegex(ValueError, 'source pin'):
+            ci_build.verify_kernel(self.root, self.output)
+
     def test_driver_inputs_are_part_of_provenance_and_cache(self):
         for filename in ci_build.FORTISWIRE:
             with self.subTest(filename=filename):
@@ -77,6 +98,8 @@ class VerifiedKernelTest(unittest.TestCase):
                 current = source.read_bytes()
                 key = ci_build.kernel_key(self.root, self.inventory)
                 source.write_bytes(current + b' ')
+                with self.assertRaisesRegex(ValueError, 'source.lock'):
+                    vendor.verify(self.root)
                 self.assertNotEqual(ci_build.kernel_key(self.root, self.inventory), key)
                 with self.assertRaisesRegex(ValueError, 'provenance'):
                     ci_build.verify_kernel(self.root, self.output)

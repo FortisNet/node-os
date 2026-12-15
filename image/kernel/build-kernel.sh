@@ -16,6 +16,7 @@ case "$hash" in
   ""|*[!0-9a-f]*) echo "Expected a sha256 Docker toolchain image ID" >&2; exit 2 ;;
 esac
 [ "${#hash}" -eq 64 ] || { echo "Expected a sha256 Docker toolchain image ID" >&2; exit 2; }
+python3 -B "$root/tools/fortiswire/vendor.py" >&2
 docker image inspect "$toolchain" >/dev/null
 python3 "$root/tools/kernel_config.py" "$here/config.x86_64" >&2
 archive=$(python3 "$root/tools/fetch_sources.py" linux)

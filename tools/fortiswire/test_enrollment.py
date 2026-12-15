@@ -18,7 +18,7 @@ class IssuerTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.directory.name)
-        fixture = Path(__file__).resolve().parents[3] / "node/vpn/tests/credentials.sh"
+        fixture = Path(__file__).resolve().parents[3] / "fortiswire/vpn/tests/credentials.sh"
         subprocess.run(["sh", fixture], check=True, stderr=subprocess.DEVNULL)
         Path("accounts.json").write_text(json.dumps(dict(
             slots={"1": "one", "2": "two"}, gateway="127.0.0.1")))

@@ -22,6 +22,7 @@ CHECKS_ONLY_FILES = {
 FORTISWIRE = ('Makefile', 'crypto.c', 'crypto.h', 'driver.c', 'upstream.h')
 KERNEL_RECIPES = (
     *(f'image/kernel/fortiswire/{name}' for name in FORTISWIRE),
+    'image/kernel/fortiswire/source.lock', 'tools/fortiswire/vendor.py',
     'image/kernel/Dockerfile', 'image/kernel/build-kernel.sh',
     'image/kernel/compile-x86.sh', 'image/kernel/config.x86_64', 'image/kernel/forbidden.why',
     'image/kernel/hardware.why', 'image/kernel/required.why', 'tools/kernel_config.py', 'tools/fetch_sources.py',
@@ -59,6 +60,21 @@ def fortiswire_digest(root):
     directory = root / 'image/kernel/fortiswire'
     manifest = ''.join(f'{digest(directory/name)}  {name}\n' for name in FORTISWIRE)
     return hashlib.sha256(manifest.encode('ascii')).hexdigest()
+
+
+def verify_fortiswire_pin(root):
+    directory = root / 'image/kernel/fortiswire'
+    pin = directory / 'source.lock'
+    if pin.is_symlink():
+        raise ValueError('invalid FortisWire source pin')
+    lock = pin.read_text('ascii')
+    match = re.fullmatch(r'FortisNet/fortiswire ([0-9a-f]{40})\nsha256 ([0-9a-f]{64})\n', lock)
+    if not match or directory.is_symlink() or any((directory/name).is_symlink() for name in FORTISWIRE):
+        raise ValueError('invalid FortisWire source pin or symlink')
+    revision, digest = match.groups()
+    if fortiswire_digest(root) != digest:
+        raise ValueError('FortisWire kernel sources differ from source.lock')
+    return revision
 
 
 def kernel_source(root):
@@ -118,6 +134,7 @@ def verify_kernel(root, directory, *, baseline=False):
         provenance,
     ):
         raise ValueError('kernel artifact provenance differs from the pinned source or configuration')
+    verify_fortiswire_pin(root)
     return release.strip()
 
 

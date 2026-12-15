@@ -2,7 +2,7 @@
 
 For operator enrollment, certificate revocation, the exit firewall and PID 1 tests, see the [managed gateway guide](../../docs/fortiswire-managed-gateway.md).
 
-Use a trusted Node OS package archive without wireguard-tools, the sibling Node and Flutter checkouts, Docker Desktop with Linux TUN, and the existing local build images `fortis-kernel-toolchain-qualification:20261202` and `fortis-node-native-build:local-aarch64`. The Node checkout needs its pinned OpenSSL 3.5.10 source archive. From the Node OS checkout on Apple Silicon run
+Use a trusted Node OS package archive without wireguard-tools, the sibling FortisWire and Flutter checkouts, Docker Desktop with Linux TUN, and the existing local build images `fortis-kernel-toolchain-qualification:20261202` and `fortis-node-native-build:local-aarch64`. The FortisWire checkout needs its pinned OpenSSL 3.5.10 source archive. From the Node OS checkout on Apple Silicon run
 
 ```sh
 sh tools/fortiswire/build-test-root.sh /path/to/aarch64.container-root.tar fortis-node-os:fortiswire-exit-aarch64
@@ -29,14 +29,14 @@ After a rebuild verify the droplet name and IP in DigitalOcean. Compare the ED25
 
 Use only on an approved, dedicated x86-64 Node OS test droplet with the standard drop-policy firewall, no active forwarding, an idle UDP port 41202, TUN, nftables NAT, and passwordless doas for the alpine operator. Verify the host key independently before recording it. The operator needs a stable public IPv4 address shared by SSH and the Docker client. Use trusted builds from the same Node revision for both architectures. The local client uses the Docker image described above to set routes in its own namespace.
 
-From the Node checkout, build both packages into new directories with the cached native build images, then switch to Node OS.
+From the FortisWire checkout, build both packages into new directories with the cached native build images, then switch to Node OS.
 
 ```sh
 sh vpn/point/build-static.sh aarch64 "$PWD/build/exit-client"
 sh vpn/point/build-static.sh x86_64 "$PWD/build/exit-server"
 cd ../node-os
 sh tools/fortiswire/staging-test.sh "$DROPLET_IP" "$PINNED_HOSTS" "$SSH_IDENTITY" \
-  ../node/build/exit-client ../node/build/exit-server
+  ../fortiswire/build/exit-client ../fortiswire/build/exit-server
 ```
 
 The script verifies package manifests, transfers only the server binary, gateway script and disposable server credentials with the public client pin over strict SSH, and checks the uploaded hashes. The CA private key and client private key stay local. The Linux client allows only the droplet's UDP endpoint on its outer interface. All inner DNS and HTTPS traffic goes through FortisWire. The gateway permits UDP DNS to 1.1.1.1 and public IPv4 TCP 443. The test uses an example.com HTTPS request. It leaves the existing host services and persistent firewall configuration alone.
@@ -73,7 +73,7 @@ To test the fallback cipher, run `FW_LAB_ARCH=aarch64 sh vpn/point/build-cipher-
 
 ### Shared gateway and routed IPv6
 
-The local Android emulator uses a shared gateway and provisions the handover marker with both the normal build and the cipher fixtures. The loopback relay preserves two independent UDP sources during replacement. Rebuild both cipher fixtures with the matching Node checkout before testing the shared gateway. Keep the staging launcher and the production firewall independent of these local options.
+The local Android emulator uses a shared gateway and provisions the handover marker with both the normal build and the cipher fixtures. The loopback relay preserves two independent UDP sources during replacement. Rebuild both cipher fixtures with the matching FortisWire checkout before testing the shared gateway. Keep the staging launcher and the production firewall independent of these local options.
 
 For a three-namespace forwarding test, use the same trusted static ARM64 package and Node OS image as the local gateway check.
 
@@ -105,7 +105,7 @@ For a forced ChaCha20-Poly1305 test on ARM64, run `FW_LAB_ARCH=aarch64 sh vpn/po
 
 ### Verify resolver restrictions
 
-The Linux exit check in `internet-test.sh` now requires the paired Node checkout's `vpn/point/exit_check.py`. Run it with `FW_SHARED_GATEWAY=yes` and each value of `FW_PUBLIC_TRANSPORT` (`no` and `yes`). The client sends a UDP datagram and tries a TCP connection on port 53 to an alternate destination. Both counters at the end of the forward chain must advance. A second chain at priority 10 traps any accidental accept and must count zero packets. The normal DNS and HTTPS checks must still succeed. The additional chain exists only in the disposable Linux test. This checks plain DNS forwarding. Encrypted DNS over permitted HTTPS and platform resolver fallback require separate checks.
+The Linux exit check in `internet-test.sh` now requires the paired FortisWire checkout's `vpn/point/exit_check.py`. Run it with `FW_SHARED_GATEWAY=yes` and each value of `FW_PUBLIC_TRANSPORT` (`no` and `yes`). The client sends a UDP datagram and tries a TCP connection on port 53 to an alternate destination. Both counters at the end of the forward chain must advance. A second chain at priority 10 traps any accidental accept and must count zero packets. The normal DNS and HTTPS checks must still succeed. The additional chain exists only in the disposable Linux test. This checks plain DNS forwarding. Encrypted DNS over permitted HTTPS and platform resolver fallback require separate checks.
 
 ### Check Android traffic during temporary suspension
 
@@ -163,9 +163,9 @@ Run `python3 -B -m unittest test_enrollment` from this directory. Before enablin
 
 ## AEGIS-128L qualification
 
-Run `sh tools/fortiswire/check-aegis.sh arm64` and `sh tools/fortiswire/check-aegis.sh amd64` from Node OS with the matching sibling Node checkout. The build fetches a pinned libaegis source and Alpine build dependencies. The test container runs with networking disabled except loopback, no capabilities and no TUN. Confirm that the output explicitly reports AEGIS. A fallback-only result does not qualify the accelerated path. Emulation only checks functionality.
+Run `sh tools/fortiswire/check-aegis.sh arm64` and `sh tools/fortiswire/check-aegis.sh amd64` from Node OS with the matching sibling FortisWire checkout. The build fetches a pinned libaegis source and Alpine build dependencies. The test container runs with networking disabled except loopback, no capabilities and no TUN. Confirm that the output explicitly reports AEGIS. A fallback-only result does not qualify the accelerated path. Emulation only checks functionality.
 
-This exercises the experimental Linux userspace transport with disposable credentials. It does not boot Node OS or change the stock image, kernel configuration, signed packages or gateway. No kernel crypto driver is required. See the [experimental wire specification](../../../node/docs/protocol/specification.md#isolated-aegis-128l-experiment).
+This exercises the experimental Linux userspace transport with disposable credentials. It does not boot Node OS or change the stock image, kernel configuration, signed packages or gateway. No kernel crypto driver is required. See the [experimental wire specification](https://github.com/FortisNet/fortiswire/blob/main/docs/protocol/specification.md#isolated-aegis-128l-experiment).
 
 ### Temporary London direct UDP test
 

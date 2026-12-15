@@ -19,3 +19,17 @@ cmp "$stage/upstream.h" image/kernel/fortiswire/upstream.h
 ```
 
 The importer reads the committed update routine, common one-shot functions and licence directly from Git. Keep its pin in sync with the Node OS runtime library and the standalone worker. SIMD instructions are confined to crypto.c with explicit kernel FPU ownership at its call sites.
+
+## Updating the source pin
+
+Edit the [FortisWire driver](https://github.com/FortisNet/fortiswire/tree/main/kernel) upstream. This directory is an offline source package. The kernel build checks [source.lock](source.lock) before compilation and records the five-file digest in kernel.provenance. CI compares the files against Git blobs at the pinned revision.
+
+From the Node OS root, after reviewing the full upstream commit, run
+
+```sh
+python3 -B tools/fortiswire/vendor.py --update ../fortiswire "$REVIEWED_COMMIT"
+python3 -B tools/fortiswire/vendor.py --compare ../fortiswire
+python3 -B tests/ci_build_test.py
+```
+
+Set the FortisWire checkout ref in .github/workflows/gateway-health.yml to the same commit. Review the source diff and repeat the [guest tests](../../../tools/fortiswire/kernel-lab/README.md) before release. The update reads committed blobs only. The normal image build needs no sibling checkout.

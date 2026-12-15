@@ -6,6 +6,10 @@ On AES-capable CPUs Linux checks AEGIS-128L before registering the root-only con
 
 The standalone fixed-route worker prefers AEGIS-128L for eligible peers and can authenticate up to four queued packets together. The managed internet gateway uses its own userspace DTLS service and requires explicit activation.
 
+## Source ownership
+
+The [FortisWire repository](https://github.com/FortisNet/fortiswire) owns the driver, portable library, standalone workers, wire specification and paper. Node OS keeps [five pinned driver inputs](../image/kernel/fortiswire/README.md#updating-the-source-pin) for offline builds. Run `python3 -B tools/fortiswire/vendor.py` to check their digest or add `--compare ../fortiswire` to compare them with the committed source. Integration tests additionally use the sibling fortiswire checkout. Node OS owns the kernel configuration, guest harness, firewall and gateway services.
+
 ## What changed in the x86-64 image
 
 Commit `6212ed4` changed the [release config](../image/kernel/config.x86_64). The [original Alpine baseline](../image/kernel/config.x86_64.baseline) remains the reference for the supported hardware. The comparison below uses the previous **Node OS** configuration as the starting point.
@@ -88,7 +92,7 @@ For future changes, follow the [kernel rebuild procedure](kernel.md#build-twice-
 
 ## Repeating the supervised worker checks
 
-Use an isolated development machine with the sibling Node checkout, a trusted disposable x86_64 VM root tarball, the verified OpenSSL 3.5.10 source archive in `.deps` and cached images `fortis-node-native-build:local-x86_64`, `fortis-disk-tools:qa-arm64` and `fortis-compat-qemu-boot:latest`. Run from this checkout.
+Use an isolated development machine with the sibling FortisWire checkout, a trusted disposable x86_64 VM root tarball, the verified OpenSSL 3.5.10 source archive in `.deps` and cached images `fortis-node-native-build:local-x86_64`, `fortis-disk-tools:qa-arm64` and `fortis-compat-qemu-boot:latest`. Run from this checkout.
 
 ```sh
 sh tools/fortiswire/check.sh build/fortiswire-kernel /absolute/path/to/vm.tar
@@ -104,14 +108,14 @@ A second run on 13 December 2026 with Node revision `a935547` passed virtio bloc
 
 ## Native server and private gateway checks
 
-Use the sibling Node revision `416f1b3` or a compatible later revision. The boot runner builds `fortiswired` into the temporary test disk. The guest exercises two connections to the same listener with different client source ports. It checks that the idle server owns no TUN, stops the daemon with the second connection active and requires both the peer and the interface to close. The server supports one configured peer and has no automatic production startup.
+Use the sibling FortisWire checkout for the current boot runner. The boot runner builds `fortiswired` into the temporary test disk. The guest exercises two connections to the same listener with different client source ports. It checks that the idle server owns no TUN, stops the daemon with the second connection active and requires both the peer and the interface to close. The server supports one configured peer and has no automatic production startup.
 
-The separate [gateway runner](../tools/fortiswire/gateway-test.sh) uses a disposable Docker engine. Supply a trusted local Node OS image with `/usr/sbin/nft` and the matching architecture. It needs the same cached builder, Python, OpenSSL and Linux TUN prerequisites as the Node private link lab. From this checkout, use a fresh package directory and set `NODE_OS_IMAGE` to the local image tag.
+The separate [gateway runner](../tools/fortiswire/gateway-test.sh) uses a disposable Docker engine. Supply a trusted local Node OS image with `/usr/sbin/nft` and the matching architecture. It needs the same cached builder, Python, OpenSSL and Linux TUN prerequisites as the FortisWire private link lab. From this checkout, use a fresh package directory and set `NODE_OS_IMAGE` to the local image tag.
 
 ```sh
-(cd ../node && sh vpn/build-fortiswire.sh build/point-gateway)
-sh tools/fortiswire/gateway-test.sh ../node/build/point-gateway "$NODE_OS_IMAGE"
-FW_FLUTTER_TEST=1 sh tools/fortiswire/gateway-test.sh ../node/build/point-gateway "$NODE_OS_IMAGE"
+(cd ../fortiswire && sh vpn/build-fortiswire.sh build/point-gateway)
+sh tools/fortiswire/gateway-test.sh ../fortiswire/build/point-gateway "$NODE_OS_IMAGE"
+FW_FLUTTER_TEST=1 sh tools/fortiswire/gateway-test.sh ../fortiswire/build/point-gateway "$NODE_OS_IMAGE"
 ```
 
 The optional last command also needs a sibling Flutter checkout with dependencies installed. It runs the desktop controller and dashboard tests against the same gateway after the forwarding checks.

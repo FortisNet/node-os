@@ -12,7 +12,7 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-issuer=$PWD/../node/vpn/tests/credentials.sh
+issuer=$PWD/../fortiswire/vpn/tests/credentials.sh
 (cd "$tmp"; sh "$issuer")
 id=$(docker run -d --network none --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
   -v "$PWD/image/kernel/fortis-init.cpp:/src.cpp:ro" -v "$pkg:/pkg:ro" -v "$tmp:/fixture:ro" \

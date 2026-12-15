@@ -11,7 +11,7 @@
 
 ## Prepare a qualification image
 
-Build the matching static package in the Node checkout with `sh vpn/point/build-static.sh aarch64 vpn/build/managed`. Use a new output path and select the architecture of the target. Verify the artifact through the release process before installation. Use a dedicated test image with the updated [PID 1](../image/kernel/fortis-init.cpp), TUN, nftables and IP forwarding support.
+Build the matching static package in the FortisWire checkout with `sh vpn/point/build-static.sh aarch64 vpn/build/managed`. Use a new output path and select the architecture of the target. Verify the artifact through the release process before installation. Use a dedicated test image with the updated [PID 1](../image/kernel/fortis-init.cpp), TUN, nftables and IP forwarding support.
 
 1. Install the root-owned executable at `/usr/libexec/fortis/fortiswired`. Leave the enable marker absent during setup.
 2. On persistent storage, create `/var/lib/fortis/fortiswire` owned by root with mode 0711. All ancestors must be trusted. Add root-owned `ca.pem`, `server.pem`, `server.key` (0600) and `gateway.conf`. Use a dedicated P-256 CA and server certificate with DNS SAN `server.test` and explicit serverAuth. Keep the CA private key on the issuer. Never copy lab fixtures into a deployment.
@@ -25,7 +25,7 @@ Use a whole slot token `roam` only for devices that need changing network addres
 
 The generated firewall accepts new tuples on the selected uplink and local address only, excludes the configured reserved IPv4 ranges and limits new traffic per roaming port to 40 packets per second with a burst of 16. The base firewall handles established flows. Clients need a reachable public IPv4 path. A private network upstream of the host may require a reviewed fixed-source deployment instead.
 
-The [gateway handshake](../../node/docs/protocol/specification.md#managed-roaming-admission) checks return reachability with a short-lived DTLS cookie and verifies the pinned device certificate on every reconnect. A reply to the cookie alone grants no route. Revocation applies across all paths. A malicious reachable peer can still delay admission. This is an isolated qualification feature pending overload testing and review.
+The [gateway handshake](https://github.com/FortisNet/fortiswire/blob/main/docs/protocol/specification.md#managed-roaming-admission) checks return reachability with a short-lived DTLS cookie and verifies the pinned device certificate on every reconnect. A reply to the cookie alone grants no route. Revocation applies across all paths. A malicious reachable peer can still delay admission. This is an isolated qualification feature pending overload testing and review.
 
 To roll back, stop the supervised gateway, restore the previous source list and corresponding firewall together, preserve the denial registry, and verify the listener after restart. Never reinterpret a roaming token as a wildcard in a fixed-source build.
 
@@ -41,7 +41,7 @@ Slot 1 can reconnect from either .2 or .4 on UDP 41202. Slot 2 remains restricte
 
 Use matching gateway and policy generator revisions. Reject duplicates within a slot, empty entries, wildcards, ranges and the local address. To change a list, disable the service, verify it has stopped, update the configuration and firewall together, then restart and check the allowed and denied paths. The listener reads the source list at startup. Reverting to a single address requires updating both files as well. Preserve slot order and the device registry.
 
-The [isolated test](../../node/vpn/point/README.md#managed-gateway-qualification) uses disposable Linux networks. It cannot establish behavior on mobile carrier NAT or physical devices.
+The [isolated test](https://github.com/FortisNet/fortiswire/blob/main/vpn/point/README.md#managed-gateway-qualification) uses disposable Linux networks. It cannot establish behavior on mobile carrier NAT or physical devices.
 
 ## Restrict both SSH hops
 
@@ -80,7 +80,7 @@ Send one JSON object of at most 2048 bytes on stdin per SSH connection, then clo
 
 ## Repeatable checks
 
-Run from Node OS with sibling Node and VPN checkouts. Set PKG to a matching static package, ROOT to an extracted matching Node OS runtime root with sshd, and IMAGE to the disposable Node OS userspace image from the [test guide](../tools/fortiswire/README.md).
+Run from Node OS with sibling FortisWire and VPN checkouts. Set PKG to a matching static package, ROOT to an extracted matching Node OS runtime root with sshd, and IMAGE to the disposable Node OS userspace image from the [test guide](../tools/fortiswire/README.md).
 
 ```sh
 python3 -B -m unittest discover -s tools/fortiswire -p 'test_*.py'

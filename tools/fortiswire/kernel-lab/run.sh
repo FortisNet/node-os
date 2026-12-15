@@ -4,7 +4,8 @@ set -eu
 umask 077
 cd "$(dirname "$0")"
 root=$(cd ../../.. && pwd)
-vpn=$(cd "$root/../node/vpn" && pwd)
+python3 -B "$root/tools/fortiswire/vendor.py" >&2
+vpn=$(cd "$root/../fortiswire/vpn" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 kernel="$root/image/kernel"

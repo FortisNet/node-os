@@ -7,7 +7,8 @@ test "$(docker info --format '{{.Architecture}}')" = aarch64
 cd "$(dirname "$0")"
 lab=$PWD
 root=$(cd ../../.. && pwd)
-vpn=$(cd "$root/../node/vpn" && pwd)
+python3 -B "$root/tools/fortiswire/vendor.py" >&2
+vpn=$(cd "$root/../fortiswire/vpn" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 archive=$(python3 "$root/tools/fetch_sources.py" linux)

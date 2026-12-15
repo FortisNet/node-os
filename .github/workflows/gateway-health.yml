@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'tools/fortiswire/**'
+      - 'image/kernel/fortiswire/**'
       - '.github/workflows/gateway-health.yml'
   workflow_dispatch:
 permissions:
@@ -18,11 +19,15 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: FortisNet/node
-          ref: 0fc8ab98403b5d36af114de61888a557e682f203
-          path: node
+          repository: FortisNet/fortiswire
+          ref: aaddfc177cc8715f8cd8aa3cb4c33a689a8b68ba
+          path: fortiswire
           persist-credentials: false
-          sparse-checkout: vpn/tests
+          sparse-checkout: |
+            vpn/tests
+            kernel
+      - name: Compare offline driver with pinned FortisWire sources
+        run: python3 -B node-os/tools/fortiswire/vendor.py --compare fortiswire
       - name: Exercise enrollment, capacity, policy and discovery
         working-directory: node-os/tools/fortiswire
         run: |

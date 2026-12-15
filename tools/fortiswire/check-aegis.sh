@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 case "${1:-arm64}" in arm64|amd64) arch=${1:-arm64} ;; *) exit 2 ;; esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-prepare="$PWD/../node/vpn/tests/prepare-aegis.sh"
+prepare="$PWD/../fortiswire/vpn/tests/prepare-aegis.sh"
 (cd "$tmp"; sh "$prepare" source-only)
 tag=$(docker build --platform "linux/$arch" -q - <<'BUILD'
 FROM alpine:3.23
@@ -13,9 +13,9 @@ RUN apk add --no-cache build-base linux-headers cmake openssl-dev openssl
 BUILD
 )
 docker run --rm --platform "linux/$arch" --network none --cap-drop ALL \
-  -v "$tmp/src:/src:ro" -v "$PWD/../node/vpn/include:/vpn/include:ro" \
-  -v "$PWD/../node/vpn/fortiswire/include:/vpn/fortiswire/include:ro" \
-  -v "$PWD/../node/vpn/tests:/vpn/tests:ro" "$tag" sh -ec '
+  -v "$tmp/src:/src:ro" -v "$PWD/../fortiswire/vpn/include:/vpn/include:ro" \
+  -v "$PWD/../fortiswire/vpn/fortiswire/include:/vpn/fortiswire/include:ro" \
+  -v "$PWD/../fortiswire/vpn/tests:/vpn/tests:ro" "$tag" sh -ec '
 cd /tmp
 openssl version
 cmake -S /src -B lib -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
