@@ -1,6 +1,16 @@
 # How FortisWire uses the Node OS kernel
 
-The x86_64 guest kernel now provides TUN and standard networking for userspace tunnels. Node OS starts no VPN service. The aarch64 and x86_64 containers use the host's kernel. Building a container cannot remove a driver from its host.
+The [x86-64 VM build](../image/kernel/build-kernel.sh) links the [FortisWire driver](../image/kernel/fortiswire) into Linux by default. It preserves TUN, UDP and provider networking. Containers use their host's kernel. Previously signed images are unchanged.
+
+On AES-capable CPUs Linux checks AEGIS-128L before registering the root-only control device. The boot argument `fortiswire=off` disables registration. No interface, public listener or route starts automatically. The diagnostic device accepts fresh, privileged loopback sessions on a fixed IPv4 UDP route. It protects one packet per record. See the [guest tests](../tools/fortiswire/kernel-lab/README.md).
+
+The standalone fixed-route worker prefers AEGIS-128L for eligible peers and can authenticate up to four queued packets together. The managed internet gateway requires explicit activation. Build the worker with the FortisWire static build script and the pinned libaegis dependency. The worker opens `/dev/fortiswire-gateway` before dropping privileges. After a mutually authenticated DTLS handshake with an eligible client, the worker installs fresh keys and a connected socket on a new session descriptor. The kernel handles UDP records, AEGIS-128L and replay checks. Each record protects one packet. Userspace still applies device permissions and IP policy and transfers packets through TUN.
+
+Without a negotiated extension, the session uses DTLS. If the negotiated kernel handoff fails, the connection closes. Test for bidirectional kernel records as well as the expected public IP. An IP check alone cannot distinguish the two paths. See [London verification](../tools/fortiswire/kernel-lab/README.md#london-internet-exit).
+
+## Source ownership
+
+The [FortisWire repository](https://github.com/FortisNet/fortiswire) owns the driver, portable library, standalone workers, wire specification and paper. Node OS keeps [six pinned driver inputs](../image/kernel/fortiswire/README.md#updating-the-source-pin) for offline builds. Run `python3 -B tools/fortiswire/vendor.py` to check their digest or add `--compare ../fortiswire` to compare them with the committed source. Integration tests additionally use the sibling fortiswire checkout. Node OS owns the kernel configuration, guest harness, firewall and gateway services.
 
 ## What changed in the x86-64 image
 
@@ -9,13 +19,13 @@ Commit `6212ed4` changed the [release config](../image/kernel/config.x86_64). Th
 | Layer | Change | Consequence |
 |---|---|---|
 | Kernel driver | `CONFIG_WIREGUARD=y` became unset. Its debug option disappeared. | The VM image no longer provides the WireGuard driver. |
-| Kernel crypto | Kconfig dropped `CONFIG_CRYPTO_LIB_CHACHA20POLY1305`, `CONFIG_CRYPTO_LIB_CURVE25519`, `CONFIG_CRYPTO_LIB_CURVE25519_ARCH` and `CONFIG_CRYPTO_LIB_CURVE25519_GENERIC`. | Those kernel selections were dependencies of the retired driver. OpenSSL supplies FortisWire cryptography independently in userspace. |
+| Kernel crypto | Kconfig dropped `CONFIG_CRYPTO_LIB_CHACHA20POLY1305`, `CONFIG_CRYPTO_LIB_CURVE25519`, `CONFIG_CRYPTO_LIB_CURVE25519_ARCH` and `CONFIG_CRYPTO_LIB_CURVE25519_GENERIC`. | Those kernel selections were dependencies of the retired driver. The built-in FortisWire path uses AEGIS-128L. The managed gateway uses OpenSSL in userspace. |
 | Virtual interface | Kept `CONFIG_TUN=y`, `CONFIG_INET=y`, `CONFIG_IPV6=y` and `CONFIG_NET_NS=y`. | The gateway can create a temporary IP interface. The default exit carries IPv4. The optional exit/2 also carries IPv6 inside IPv4 DTLS. |
 | UDP | Kept normal UDP sockets and `CONFIG_NET_UDP_TUNNEL=y`. | FortisWire uses a normal UDP socket. The supervised benchmark can also use UDP segmentation and receive aggregation. The exit client sends individual records. |
 | Forwarding | Kept `CONFIG_NETFILTER`, `CONFIG_NF_TABLES`, `CONFIG_NF_CONNTRACK`, `CONFIG_NF_NAT`, `CONFIG_NFT_NAT` and `CONFIG_NFT_MASQ` built in. | The test gateway can permit selected traffic and translate client addresses. Building support does not switch on forwarding or grant access. |
 | Cloud hardware | The removal diff changed no network or storage driver. | VirtIO, ENA, gVNIC, Hyper-V networking and NVMe remain available. See [hardware rationale](../image/kernel/hardware.why) and the [provider matrix](../CLOUD_PROVIDERS_REQUIREMENTS.md). |
 
-### Follow a packet
+### Follow a managed internet gateway packet
 
 1. The client routes an inner IP packet to TUN. The userspace worker checks the packet, encrypts it and sends a UDP datagram to the gateway.
 2. The gateway worker authenticates the record, checks the leased source and destination policy, and writes the inner packet to `fwpoint0`.
@@ -48,7 +58,7 @@ The separately signed FortisNet Node executable has its own release cycle. This 
 Tests used Linux 6.18.66-fortis, config SHA-256
 `155f1246bf73da306bf7391e7ba3212f501b7af99fd4b33013078358df98b237`.
 The kernel SHA-256 was
-`1aa0c79916476d2babe3b518070e043eb07c0019b7e6d3ac88abe535e7f2fa8b`.
+`817144571d37abeb20b11207c591bfecd76b7daaf5b08280936fd18c7a95c55f`.
 Two fresh offline builds produced byte-identical kernel images and identical checksum manifests.
 The [configuration check](../tests/kernel_baseline_test.py) accounts for the retired driver and four dependent kernel crypto options. The vendor comparison baseline remains unchanged.
 
@@ -78,13 +88,13 @@ The kernel file was 64 KiB smaller (about 0.25%). This measures storage size. Me
 
 ## Release preparation
 
-The [base snapshot](../image/apk-snapshot.conf) `2026-12-14.1` carries `fortis-linux 6.18.66-r1`. The [runtime snapshot](../image/apk-runtime-snapshot.conf) and [signed root archives](../image/runtime-rootfs.conf) share `2026-12-14.2`. Both VM profiles contain the [verified kernel](https://github.com/FortisNet/node-os/actions/runs/49314864464) with SHA-256 `1aa0c79916476d2babe3b518070e043eb07c0019b7e6d3ac88abe535e7f2fa8b`. Both container profiles use the host kernel. The VM roots contain 47 packages each and the containers 26 each.
+The [base snapshot](../image/apk-snapshot.conf) `2026-12-15.1` carries `fortis-linux 6.18.66-r2`. The [runtime snapshot](../image/apk-runtime-snapshot.conf) and [signed root archives](../image/runtime-rootfs.conf) share `2026-12-15.2`. Both VM profiles contain the [verified kernel](https://github.com/FortisNet/node-os/actions/runs/49646649709) with SHA-256 `817144571d37abeb20b11207c591bfecd76b7daaf5b08280936fd18c7a95c55f`. Both container profiles use the host kernel. The VM roots contain 47 packages each and the containers 26 each.
 
 For future changes, follow the [kernel rebuild procedure](kernel.md#build-twice-in-clean-trees) and run `python3 tools/ci_build.py verify-kernel DIRECTORY` on the four kernel artifacts. The [offline snapshot builder](../tools/build_apk_snapshot.py) checks provenance before signing. Regenerate the signed runtime packages and [root archives](sources.md#signed-runtime-root-archives) for both architectures. Update the snapshot and root pins together. The 0.9.0 archives still contain the retired package and the old VM kernel and must fail inventory verification.
 
 ## Repeating the supervised worker checks
 
-Use an isolated development machine with the sibling Node checkout, a trusted disposable x86_64 VM root tarball, the verified OpenSSL 3.5.10 source archive in `.deps` and cached images `fortis-node-native-build:local-x86_64`, `fortis-disk-tools:qa-arm64` and `fortis-compat-qemu-boot:latest`. Run from this checkout.
+Use an isolated development machine with the sibling FortisWire checkout, a trusted disposable x86_64 VM root tarball, the verified OpenSSL 3.5.10 source archive in `.deps` and cached images `fortis-node-native-build:local-x86_64`, `fortis-disk-tools:qa-arm64` and `fortis-compat-qemu-boot:latest`. Run from this checkout.
 
 ```sh
 sh tools/fortiswire/check.sh build/fortiswire-kernel /absolute/path/to/vm.tar
@@ -100,14 +110,14 @@ A second run on 13 December 2026 with Node revision `a935547` passed virtio bloc
 
 ## Native server and private gateway checks
 
-Use the sibling Node revision `416f1b3` or a compatible later revision. The boot runner builds `fortiswired` into the temporary test disk. The guest exercises two connections to the same listener with different client source ports. It checks that the idle server owns no TUN, stops the daemon with the second connection active and requires both the peer and the interface to close. The server supports one configured peer and has no automatic production startup.
+Use the sibling FortisWire checkout for the current boot runner. The boot runner builds `fortiswired` into the temporary test disk. The guest exercises two connections to the same listener with different client source ports. It checks that the idle server owns no TUN, stops the daemon with the second connection active and requires both the peer and the interface to close. The server supports one configured peer and has no automatic production startup.
 
-The separate [gateway runner](../tools/fortiswire/gateway-test.sh) uses a disposable Docker engine. Supply a trusted local Node OS image with `/usr/sbin/nft` and the matching architecture. It needs the same cached builder, Python, OpenSSL and Linux TUN prerequisites as the Node private link lab. From this checkout, use a fresh package directory and set `NODE_OS_IMAGE` to the local image tag.
+The separate [gateway runner](../tools/fortiswire/gateway-test.sh) uses a disposable Docker engine. Supply a trusted local Node OS image with `/usr/sbin/nft` and the matching architecture. It needs the same cached builder, Python, OpenSSL and Linux TUN prerequisites as the FortisWire private link lab. From this checkout, use a fresh package directory and set `NODE_OS_IMAGE` to the local image tag.
 
 ```sh
-(cd ../node && sh vpn/build-fortiswire.sh build/point-gateway)
-sh tools/fortiswire/gateway-test.sh ../node/build/point-gateway "$NODE_OS_IMAGE"
-FW_FLUTTER_TEST=1 sh tools/fortiswire/gateway-test.sh ../node/build/point-gateway "$NODE_OS_IMAGE"
+(cd ../fortiswire && sh vpn/build-fortiswire.sh build/point-gateway)
+sh tools/fortiswire/gateway-test.sh ../fortiswire/build/point-gateway "$NODE_OS_IMAGE"
+FW_FLUTTER_TEST=1 sh tools/fortiswire/gateway-test.sh ../fortiswire/build/point-gateway "$NODE_OS_IMAGE"
 ```
 
 The optional last command also needs a sibling Flutter checkout with dependencies installed. It runs the desktop controller and dashboard tests against the same gateway after the forwarding checks.
@@ -129,6 +139,12 @@ The optional [routed IPv6 check](../tools/fortiswire/routed-v6.sh) exercises for
 
 ### Local kernel and mobile rerun, 14 December 2026
 
-The direct kernel runner passed virtio block, virtio SCSI and NVMe with Linux 6.18.66-fortis, kernel SHA-256 `1aa0c79916476d2babe3b518070e043eb07c0019b7e6d3ac88abe535e7f2fa8b`. The original VM root archive was unavailable. The temporary disk used a container export of the cached x86_64 Node OS test root `fortis-node-os:fortiswire-exit-x86_64` (image ID `sha256:663b23950f345ea7d12c8ea2f0f738c25f3686359ca35f460fa858d35b751a70`) plus the runner's own init, credentials and fresh x86-64 test binaries. These were offline kernel boots without a NIC. The guest checked the absence of WireGuard and exercised TUN and local packet fixtures. The release VM package set, normal initialization, provider hardware, firmware boot and release signatures were outside this run.
+The direct kernel runner passed virtio block, virtio SCSI and NVMe with Linux 6.18.66-fortis, kernel SHA-256 `817144571d37abeb20b11207c591bfecd76b7daaf5b08280936fd18c7a95c55f`. The original VM root archive was unavailable. The temporary disk used a container export of the cached x86_64 Node OS test root `fortis-node-os:fortiswire-exit-x86_64` (image ID `sha256:663b23950f345ea7d12c8ea2f0f738c25f3686359ca35f460fa858d35b751a70`) plus the runner's own init, credentials and fresh x86-64 test binaries. These were offline kernel boots without a NIC. The guest checked the absence of WireGuard and exercised TUN and local packet fixtures. The release VM package set, normal initialization, provider hardware, firmware boot and release signatures were outside this run.
 
 The [Android stream test](../tools/fortiswire/README.md#android-ipv6-and-uninterrupted-tcp) ran separately with the Docker host kernel. The Android client kept one TCP connection through scheduled renewal using a routed IPv6 endpoint behind the gateway. The QEMU guest did not carry this traffic. No kernel configuration was changed.
+
+### Default build verification, 15 December 2026
+
+The standard x86-64 build produced Linux 6.18.66-fortis with SHA-256 `96022094ad43d86f26116bf6b44180710436c5fd1e6813ff85a1064b0dd7a8ca`. The driver input manifest digest was `38cb0396cb80e8730ae94ae118f6b276a8b0f1f8867575c6e33c905e8ffcc7c2`. CI's local verifier accepted the kernel, configuration and driver provenance.
+
+Four QEMU boots without an opt-in flag passed the AEGIS-128L vector, DTLS handoff, bidirectional UDP at 13 sizes, replay rejection and shutdown checks. Two negative boots confirmed that the control device was absent with AES instructions disabled and with the explicit boot opt-out. The separate native ARM64 research kernel passed five KASAN and UBSAN checks for lease isolation, stress, mixed bursts, small and large packets. These boots used disposable roots. The managed service and cloud provider images were not deployed.

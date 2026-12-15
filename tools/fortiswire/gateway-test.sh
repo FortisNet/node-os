@@ -5,7 +5,7 @@ test "$#" = 2 || { echo "usage: gateway-test.sh PACKAGE NODE_OS_IMAGE" >&2; exit
 package=$(cd "$1" && pwd)
 os_image=$2
 cd "$(dirname "$0")/../.."
-vpn=$(cd ../node/vpn && pwd)
+vpn=$(cd ../fortiswire/vpn && pwd)
 image=${BUILDER:-fortis-kernel-toolchain-qualification:20261202}
 docker image inspect "$os_image" >/dev/null
 docker run --rm --network none --cap-drop ALL -v "$package:/pkg:ro" -w /pkg "$image" sha256sum -c SHA256SUMS

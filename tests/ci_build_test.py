@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import ci_build
+from fortiswire import vendor
 
 
 class BuildPlanTest(unittest.TestCase):
@@ -60,7 +61,7 @@ class VerifiedKernelTest(unittest.TestCase):
         (self.output / 'kernel.release').write_text('6.18.66-fortis\n')
         config = ci_build.digest(self.root / 'image/kernel/config.x86_64')
         (self.output / 'kernel.provenance').write_text(
-            f'toolchain=sha256:{"a" * 64}\nsource_sha256={ci_build.kernel_source(self.root)}\nconfig_sha256={config}\n',
+            f'toolchain=sha256:{"a" * 64}\nsource_sha256={ci_build.kernel_source(self.root)}\nconfig_sha256={config}\nfortiswire_sha256={ci_build.fortiswire_digest(self.root)}\n',
         )
         self.write_checksums()
 
@@ -69,6 +70,40 @@ class VerifiedKernelTest(unittest.TestCase):
             f'{hashlib.sha256((self.output / name).read_bytes()).hexdigest()}  {name}\n'
             for name in ci_build.KERNEL_FILES
         ))
+
+    def test_driver_source_pin(self):
+        revision = vendor.verify(self.root)
+        self.assertRegex(revision, r'^[0-9a-f]{40}$')
+        with self.assertRaisesRegex(ValueError, 'full FortisWire commit'):
+            vendor.snapshot(self.root, 'main')
+        directory = self.root / 'image/kernel/fortiswire'
+        sources = {name: (directory/name).read_bytes() for name in ci_build.FORTISWIRE}
+        sources['driver.c'] += b' '
+        with patch.object(vendor, 'snapshot', return_value=sources):
+            with self.assertRaisesRegex(ValueError, 'driver.c differs'):
+                vendor.verify(self.root, self.root)
+            vendor.update(self.root, self.root, 'a' * 40)
+            self.assertEqual(vendor.verify(self.root), 'a' * 40)
+        shutil.copyfile(ci_build.ROOT / 'image/kernel/fortiswire/driver.c', directory/'driver.c')
+        (directory/'source.lock').write_text('invalid')
+        with self.assertRaisesRegex(ValueError, 'source pin'):
+            vendor.verify(self.root)
+        with self.assertRaisesRegex(ValueError, 'source pin'):
+            ci_build.verify_kernel(self.root, self.output)
+
+    def test_driver_inputs_are_part_of_provenance_and_cache(self):
+        for filename in ci_build.FORTISWIRE:
+            with self.subTest(filename=filename):
+                source = self.root / 'image/kernel/fortiswire' / filename
+                current = source.read_bytes()
+                key = ci_build.kernel_key(self.root, self.inventory)
+                source.write_bytes(current + b' ')
+                with self.assertRaisesRegex(ValueError, 'source.lock'):
+                    vendor.verify(self.root)
+                self.assertNotEqual(ci_build.kernel_key(self.root, self.inventory), key)
+                with self.assertRaisesRegex(ValueError, 'provenance'):
+                    ci_build.verify_kernel(self.root, self.output)
+                source.write_bytes(current)
 
     def test_offline_baseline_requires_both_matching_inputs_and_manifest(self):
         inputs = [ci_build.kernel_source(self.root),

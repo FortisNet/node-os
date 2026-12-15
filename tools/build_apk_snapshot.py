@@ -22,12 +22,24 @@ def apk(*args):
                    env={**os.environ, "APK_CONFIG": "/dev/null", "LC_ALL": "C"})
 
 
+def kernel_revision(locks, release):
+    """Require the verified VM release and the APK lock to agree before signing."""
+    version = re.fullmatch(r"([0-9]+[.][0-9]+[.][0-9]+)-fortis", release)
+    if version:
+        pattern = rf"fortis-linux-{re.escape(version[1])}-r([0-9]+)[.]apk"
+        for filename in locks:
+            match = re.fullmatch(pattern, filename)
+            if match:
+                return match[1]
+    raise ValueError("verified kernel release does not match the package lock")
+
+
 def build_snapshot(architecture, inputs, vendor, aports, vendor_keys, signing_key, public_key, output,
                    vm_busybox=None):
     locks = package_filenames(LOCKS / f"{architecture}.tsv")
     if architecture == "x86_64":
         # Reject a stale kernel before signing any package for this snapshot.
-        verify_kernel(ROOT, inputs / "linux")
+        revision = kernel_revision(locks, verify_kernel(ROOT, inputs / "linux"))
     if vm_busybox is not None and architecture != "x86_64":
         raise ValueError("the reduced BusyBox package is for the x86_64 VM")
     vendor_keys = vendor_keys.resolve()
@@ -69,7 +81,7 @@ def build_snapshot(architecture, inputs, vendor, aports, vendor_keys, signing_ke
             limine.unlink()
         else:
             subprocess.run([ROOT / "image/kernel/package-kernel.sh",
-                            inputs / "linux", "1", repo, signing_key], check=True)
+                            inputs / "linux", revision, repo, signing_key], check=True)
         for directory in new:
             for package in directory.glob("*.apk"):
                 with package.open("rb") as source, (repo / package.name).open("xb") as target:

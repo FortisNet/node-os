@@ -1,0 +1,58 @@
+#!/bin/sh
+# Read-only disposable guest. No SSH or mounted host filesystems.
+set -eu
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t tmpfs tmpfs /run
+cd /run
+umask 077
+tar xf /dev/vdb
+echo "$(cat gateway.digest)  /gateway" | sha256sum -c -
+test -c /dev/fortiswire-gateway
+ip link set lo up
+ip addr add 10.0.2.15/24 dev eth0
+ip link set eth0 up
+ip route add default via 10.0.2.2
+nft -f - <<'RULES'
+table ip test {
+ chain forward {
+  type filter hook forward priority filter; policy drop;
+  iifname "fwpoint10" tcp flags syn tcp option maxseg size > 1200 tcp option maxseg size set 1200
+  iifname "fwpoint10" ip daddr 1.1.1.1 tcp dport 443 counter
+  iifname "eth0" ip saddr 1.1.1.1 tcp sport 443 counter
+  iifname "fwpoint10" oifname "eth0" ip saddr 192.0.2.12 counter accept
+  iifname "eth0" oifname "fwpoint10" ip daddr 192.0.2.12 ct state established,related counter accept
+ }
+ chain post {
+  type nat hook postrouting priority srcnat; policy accept;
+  iifname "fwpoint10" oifname "eth0" ip saddr 192.0.2.12 masquerade
+ }
+}
+RULES
+echo 1 >/proc/sys/net/ipv4/ip_forward
+mount -t tmpfs -o mode=755 tmpfs /var/lib/fortis
+state=/var/lib/fortis/fortiswire
+mkdir -m 711 "$state"
+chmod 711 "$state"
+cp ca.pem server.key server.pem "$state/"
+chmod 600 "$state/server.key"
+chmod 644 "$state/ca.pem" "$state/server.pem"
+# Only the final slot is granted. Only UDP 41212 is exposed by the VM.
+{
+  printf 'exit 10.0.2.15'
+  for i in $(seq 1 11); do printf ' %s' "$(cat source)"; done
+  printf '\n'
+} >"$state/gateway.conf"
+{ echo "grant 11 $(cat client.id)"; cat client-1.pem; } | /gateway --manage
+FORTIS_DOCKER_RX_OFFLOAD=yes FORTIS_DISPOSABLE_LAB=yes /gateway --gateway &
+worker=$!
+while kill -0 "$worker"; do
+  if grep -qi ':A0FC ' /proc/net/udp; then echo FW-EXIT-READY; break; fi
+  sleep 0.2
+done
+while kill -0 "$worker"; do
+  sleep 3
+  nft list chain ip test forward | grep "counter packets" | grep -v "counter packets 0 " || true
+done
+wait "$worker"

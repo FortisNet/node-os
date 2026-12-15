@@ -75,7 +75,7 @@ class ApiTests(unittest.TestCase):
             previous = os.getcwd()
             try:
                 os.chdir(tmp)
-                subprocess.run(["sh", tools.parents[2] / "node/vpn/tests/credentials.sh"],
+                subprocess.run(["sh", tools.parents[2] / "fortiswire/vpn/tests/credentials.sh"],
                                check=True, stderr=subprocess.DEVNULL)
                 Path("accounts.json").write_text(json.dumps(dict(
                     gateway="127.0.0.1", slots={"1": "team"}, enrollmentHost="vpn.fortisnet.io")))

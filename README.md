@@ -245,7 +245,9 @@ Running hosts receive node releases through the signed update channel.
 | [docs/fortis-did.md](docs/fortis-did.md) | The node's post-quantum identity and the key service that keeps its keys from the node |
 | [OPERATING_SYSTEM.md](OPERATING_SYSTEM.md) | Host architecture and the components Node OS runs and supervises |
 | [image/README.md](image/README.md) | Exactly what is in the images, and why |
-| [FortisWire and the kernel](docs/fortiswire-kernel-check.md) | Driver removal, retained cloud networking, packet path and boot evidence |
+| [FortisWire in the Node OS kernel](image/kernel/fortiswire) | Built into the x86-64 VM kernel by default. The driver requires AES instructions and a successful AEGIS-128L self-test. Eligible managed internet sessions use kernel UDP record protection. Authentication, route policy and TUN remain in userspace. |
+| [FortisWire verification](tools/fortiswire/kernel-lab/README.md) | Boot checks, negative controls, sanitizer tests and the [ARM64 three-way comparison](https://github.com/FortisNet/fortiswire/tree/main/papers/matrix#native-arm64-three-way-comparison). On ARM64 loopback, kernel FortisWire delivered **39.5% higher throughput** for 1,400-byte bursts and **44.9% lower median latency** for 64-byte round trips than standalone FortisWire. |
+| [FortisWire and the kernel](docs/fortiswire-kernel-check.md) | WireGuard removal, retained cloud networking, packet path and boot evidence |
 | [docs/kernel.md](docs/kernel.md) | Build and boot the source-pinned Linux kernel used by the VM disk |
 | [docs/sources.md](docs/sources.md) | Upstream source pins, archive verification, and the signed package snapshot |
 | [docs/development.md](docs/development.md) | Layout of the code, the gate, release builds and the rules the design keeps |

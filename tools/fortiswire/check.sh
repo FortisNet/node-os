@@ -13,7 +13,7 @@ d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 mkdir "$d/guest"
 cp tools/fortiswire/guest-init "$d/"
-docker run --rm --network none --platform linux/amd64 -v "$PWD/../node/vpn:/vpn:ro" -v "$PWD/.deps/openssl-3.5.10.tar.gz:/ssl.tgz:ro" -v "$d/guest:/out" fortis-node-native-build:local-x86_64 sh -ec '
+docker run --rm --network none --platform linux/amd64 -v "$PWD/../fortiswire/vpn:/vpn:ro" -v "$PWD/.deps/openssl-3.5.10.tar.gz:/ssl.tgz:ro" -v "$d/guest:/out" fortis-node-native-build:local-x86_64 sh -ec '
 cd /tmp
 tar xzf /ssl.tgz
 cd openssl-3.5.10
@@ -21,7 +21,7 @@ cd openssl-3.5.10
 make -sj4 build_libs
 make -s -C /vpn OUT=/out CPPFLAGS="-Iinclude -Itests -Ibench -I$PWD/include" LDLIBS="-static -L$PWD -lssl -lcrypto" CXXFLAGS="-std=c++20 -O2 -pthread" fortiswire fortis-link fortiswired /out/point_guest /out/supervisor /out/group /out/segmented
 strip /out/*'
-docker run --rm --network none -v "$d:/out" -v "$root:/vm.tar:ro" -v "$PWD/image/files/nftables.nft:/policy:ro" -v "$PWD/image/link-busybox-applets.sh:/link:ro" -v "$PWD/../node/vpn/tests/credentials.sh:/keys.sh:ro" fortis-disk-tools:qa-arm64 sh -ec '
+docker run --rm --network none -v "$d:/out" -v "$root:/vm.tar:ro" -v "$PWD/image/files/nftables.nft:/policy:ro" -v "$PWD/image/link-busybox-applets.sh:/link:ro" -v "$PWD/../fortiswire/vpn/tests/credentials.sh:/keys.sh:ro" fortis-disk-tools:qa-arm64 sh -ec '
 mkdir /tmp/r
 cd /tmp/r
 tar xf /vm.tar

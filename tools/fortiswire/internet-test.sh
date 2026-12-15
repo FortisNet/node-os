@@ -6,7 +6,7 @@ test "$#" = 2 || { echo 'usage: internet-test.sh STATIC_PACKAGE NODE_OS_IMAGE' >
 pkg=$(cd "$1" && pwd)
 os=$2
 cd "$(dirname "$0")/../.."
-vpn=$(cd ../node/vpn && pwd)
+vpn=$(cd ../fortiswire/vpn && pwd)
 image=${BUILDER:-fortis-kernel-toolchain-qualification:20261202}
 docker image inspect "$os" >/dev/null
 docker run --rm --network none --cap-drop ALL --entrypoint /bin/busybox "$os" sh -ec 'grep -qx ID=fortis-node-os /etc/os-release && ! command -v wg'

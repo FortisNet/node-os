@@ -15,7 +15,7 @@ cleanup() {
 trap cleanup EXIT
 tools=$PWD/tools/fortiswire
 probe=$tools/managed_probe.py
-issuer=$PWD/../node/vpn/tests/credentials.sh
+issuer=$PWD/../fortiswire/vpn/tests/credentials.sh
 cd "$tmp"
 sh "$issuer"
 ssh-keygen -qt ed25519 -N '' -f gateway.identity

@@ -4,6 +4,12 @@ from gateway_policy import render
 
 
 class ExitPolicyTests(unittest.TestCase):
+    def test_paid_mode_preserves_packet_policy(self):
+        suffix = " 10.0.0.1 roam 10.0.0.2"
+        self.assertEqual(render("paid-exit" + suffix, "eth0"), render("exit" + suffix, "eth0"))
+        with self.assertRaises(ValueError):
+            render("paid-private" + suffix, "eth0")
+
     def test_limits_and_lease_mapping(self):
         rules = render("exit 10.0.0.1" + " 10.0.0.2" * 32, "eth0")
         self.assertEqual(rules.count("masquerade"), 32)

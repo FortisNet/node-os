@@ -26,7 +26,7 @@ cp "$pkg"/fortiswired "$pkg"/fortis-link "$pkg"/SHA256SUMS "$pkg"/OpenSSL-LICENS
   python3 -B stage-fortiswire.py package signed "$digest"
   printf x >>package/fortiswired
   if python3 -B stage-fortiswire.py package invalid "$digest" 2>/dev/null; then exit 1; fi
-  sh "$base/../node/vpn/tests/credentials.sh"
+  sh "$base/../fortiswire/vpn/tests/credentials.sh"
   for name in client alternate; do
     openssl x509 -in "$name.pem" -outform DER -out cert.der
     hash=$(shasum -a 256 cert.der | cut -d' ' -f1)
