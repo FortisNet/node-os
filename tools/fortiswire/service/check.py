@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import secrets
+import os
 import subprocess
 import sys
 
@@ -65,13 +66,17 @@ def main(stack):
     for key in ["issuer", "web"]:
         run("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key)
     run("openssl", "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-        "-nodes", "-days", "1", "-subj", "/CN=enroll.fortisnet.io", "-addext",
-        "subjectAltName=DNS:enroll.fortisnet.io", "-keyout", "tls.key", "-out", "tls.pem")
+        "-nodes", "-days", "1", "-subj", "/CN=vpn.fortisnet.io", "-addext",
+        "subjectAltName=DNS:vpn.fortisnet.io", "-keyout", "tls.key", "-out", "tls.pem")
     read = lambda file: Path(file).read_bytes()
+    website = os.getenv("FW_PAGE_IMAGE")
+    account = "automatic" if website else "test"
+    policy = dict(slots={"1": account}, gateway="127.0.0.1",
+                  enrollmentHost="vpn.fortisnet.io", automaticSlots=[1] if website else [])
     state = volume(stack, "state", 10002, {
         **{f: read(f) for f in ["ca.key", "ca.pem", "server.pem", "gateway.identity"]},
         "admin.ip": ip.encode(), "gateway.hosts": ip.encode() + b" " + read("host.pub"),
-        "accounts.json": b'{"slots":{"1":"test"},"gateway":"127.0.0.1","enrollmentHost":"enroll.fortisnet.io"}'})
+        "accounts.json": json.dumps(policy).encode(), "automatic.key": secrets.token_bytes(32)})
     host = volume(stack, "issuer", 0, {
         "host": read("issuer"), "authorized_keys": b'restrict,command="/usr/bin/python3 -I '
         b'/opt/fortis/enrollment.py /srv/issuer --device" ' + read("web.pub")})
@@ -86,18 +91,31 @@ def main(stack):
                    "--network-alias", "issuer")
     docker("network", "connect", admin, issuer)
     api = start(stack, "api", back, [identity + ":/run/web:ro", sock + ":/run/enrollment"])
-    edge = start(stack, "edge", front, [tls + ":/run/tls:ro", sock + ":/run/enrollment:ro"],
-                 "--network-alias", "enroll.fortisnet.io")
+    if website:
+        ingress = volume(stack, "edge", 10001, {})
+        edge = start(stack, "socket", "none", [ingress + ":/run/edge", sock + ":/run/enrollment:ro"])
+        page = prefix + "-page"
+        docker("run", "-d", "--name", page, "--network", front, "--network-alias", "vpn.fortisnet.io",
+               "--read-only", "--cap-drop", "ALL", "--tmpfs", "/data:uid=10001,gid=10001",
+               "--tmpfs", "/config:uid=10001,gid=10001", "--tmpfs", "/tmp",
+               "-v", ingress + ":/run/edge:ro", "-v", tls + ":/run/tls:ro",
+               "-e", "ENROLLMENT_ENABLED=true", "--entrypoint", "sh", website, "-ec",
+               r"sed '/root \* \/srv/a\  tls /run/tls/fullchain.pem /run/tls/key.pem' "
+               "/etc/caddy/Caddyfile >/tmp/Caddyfile; exec caddy run --config /tmp/Caddyfile")
+        stack.callback(cleanup, "rm", "-f", page)
+    else:
+        edge = start(stack, "edge", front, [tls + ":/run/tls:ro", sock + ":/run/enrollment:ro"],
+                     "--network-alias", "vpn.fortisnet.io")
 
     def operator(action, **fields):
         return json.loads(docker("exec", "-i", "-u", "10002", issuer, "python3", "-I",
-                                 "/opt/fortis/enrollment.py", "/srv/issuer", "test",
+                                 "/opt/fortis/enrollment.py", "/srv/issuer", account,
                                  data=json.dumps(dict(action=action, slot=1, **fields)).encode()))
 
-    def post(payload, path="/v1/device"):
+    def post(payload, path="/api/enroll"):
         code = """import http.client,ssl,sys
 ctx=ssl.create_default_context(cadata=sys.argv[1])
-c=http.client.HTTPSConnection("enroll.fortisnet.io",8443,context=ctx,timeout=55)
+c=http.client.HTTPSConnection("vpn.fortisnet.io",8443,context=ctx,timeout=55)
 c.request("POST",sys.argv[2],body=sys.stdin.buffer.read(),headers={"Content-Type":"application/json"})
 r=c.getresponse()
 print(r.status)
@@ -107,14 +125,20 @@ if r.status==200: print(r.read().decode())"""
         return response.partition("\n")[::2]
 
     try:
-        invite = operator("app-invite")
         device = run("openssl", "pkey", "-in", "client.key", "-pubout", "-outform", "DER")
+        if website:
+            status, raw = post(json.dumps(dict(device=base64.b64encode(device).decode())).encode())
+            assert status == "200", status
+            invite = json.loads(raw)
+            assert invite["host"] == "vpn.fortisnet.io" and invite["slot"] == 1
+        else:
+            invite = operator("app-invite")
         proof = run("openssl", "dgst", "-sha256", "-sign", "client.key",
                     data=b"FortisWire enrollment v1\n" + base64.b64decode(invite["challenge"]) + device)
         request = json.dumps(dict(slot=1, challenge=invite["challenge"],
                                   device=base64.b64encode(device).decode(),
                                   proof=base64.b64encode(proof).decode())).encode()
-        assert post(b"{}", "/admin")[0] == "404"
+        assert post(b"{}", "/admin")[0] == ("405" if website else "404")
         assert post(b"x" * 2049)[0] == "413"
         assert post(b'{"action":"revoke"}')[0] == "403"
         status, response = post(request)
@@ -128,7 +152,7 @@ if r.status==200: print(r.read().decode())"""
         docker("exec", gateway, "test", "-f", "/var/lib/fortis/fortiswire/deny-" + digest)
         print("HTTPS enrollment, both SSH hops, retry, durable revocation and replay rejection passed.")
     except Exception:
-        for name in [edge, api, issuer]:
+        for name in [edge, api, issuer] + ([page] if website else []):
             cleanup("logs", "--tail", "10", name)
         raise
 

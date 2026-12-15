@@ -2,6 +2,7 @@
 import base64
 import binascii
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -68,6 +69,8 @@ class Authority:
             CREATE TABLE IF NOT EXISTS events(
               at INTEGER NOT NULL, account TEXT NOT NULL, slot INTEGER NOT NULL,
               operation TEXT NOT NULL, fingerprint TEXT);
+            CREATE TABLE IF NOT EXISTS automatic(
+              digest BLOB PRIMARY KEY, slot INTEGER UNIQUE NOT NULL);
         """)
 
     def event(self, row, operation):
@@ -111,7 +114,7 @@ class Authority:
                 invitation = dict(issuer=encoded(issuer), challenge=encoded(challenge))
                 if action == "app-invite":
                     host = policy["enrollmentHost"]
-                    require(host == "enroll.fortisnet.io")
+                    require(host == "vpn.fortisnet.io")
                     self.db.execute("INSERT INTO mobile VALUES(?,?,?,NULL)", (slot, challenge, os.urandom(32)))
                     invitation.update(host=host, slot=slot)
                 return invitation
@@ -147,13 +150,81 @@ class Authority:
     def mobile(self, slot):
         return self.db.execute("SELECT * FROM mobile WHERE slot=?", (slot,)).fetchone()
 
+    @staticmethod
+    def automatic_slots(policy):
+        slots = policy.get("automaticSlots")
+        require(policy.get("enrollmentHost") == "vpn.fortisnet.io" and isinstance(slots, list)
+                and slots and all(type(s) is int and 1 <= s <= 32 and
+                                  policy["slots"].get(str(s)) == "automatic" for s in slots))
+        return slots
+
+    @staticmethod
+    def ticket(device, slot, now):
+        secret = Path("automatic.key").read_bytes()
+        require(len(secret) == 32)
+        stamp = now.to_bytes(8, "big")
+        mac = hmac.digest(secret, b"FortisWire automatic v1\n" + stamp + bytes([slot]) + device, "sha256")
+        return stamp + mac[:24]
+
+    def bootstrap(self, request):
+        # A challenge alone reserves no capacity. Only a proven key can claim a slot.
+        policy = json.loads(Path("accounts.json").read_bytes())
+        slots = self.automatic_slots(policy)
+        device = decoded(request["device"], 91)
+        require(len(device) == 91)
+        require(device.startswith(bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")))
+        openssl("pkey", "-pubin", "-inform", "DER", "-pubcheck", "-noout", data=device)
+        known = self.db.execute("SELECT slot FROM automatic WHERE digest=?",
+                                (hashlib.sha256(device).digest(),)).fetchone()
+        if known:
+            slot = known["slot"]
+            row = self.device(slot)
+            require(slot in slots and row and row["account"] == "automatic"
+                    and row["state"] in ("grant", "active"))
+            challenge = row["challenge"]
+        else:
+            slot = next((s for s in slots if not self.device(s)), None)
+            require(slot is not None)
+            challenge = self.ticket(device, slot, int(self.clock()))
+        issuer = openssl("pkey", "-in", "ca.key", "-pubout", "-outform", "DER")
+        return dict(slot=slot, issuer=encoded(issuer), host=policy["enrollmentHost"],
+                    challenge=encoded(challenge))
+
+    def claim(self, request, slot, challenge):
+        policy = json.loads(Path("accounts.json").read_bytes())
+        require(slot in self.automatic_slots(policy) and len(challenge) == 32)
+        device = decoded(request["device"], 91)
+        now = int(self.clock())
+        created = int.from_bytes(challenge[:8], "big")
+        require(0 <= now - created < TTL and
+                hmac.compare_digest(challenge, self.ticket(device, slot, created)))
+        gateway = ipaddress.IPv4Address(policy["gateway"])
+        require(not gateway.is_unspecified and not gateway.is_multicast)
+        successor = os.urandom(32)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            require(not self.device(slot))
+            self.db.execute("INSERT INTO automatic VALUES(?,?)", (hashlib.sha256(device).digest(), slot))
+            # Signing verifies the P-256 proof. Roll back both records on any failure.
+            profile, pem, fingerprint = self.sign(dict(slot=slot, challenge=challenge, created=now),
+                                                  request, str(gateway), successor)
+            self.db.execute("INSERT INTO devices VALUES(?, 'automatic', ?, ?, 'grant', ?, ?, ?)",
+                            (slot, challenge, now, fingerprint, pem, profile))
+            self.db.execute("INSERT INTO mobile VALUES(?,?,?,NULL)", (slot, challenge, successor))
+            self.event(self.device(slot), "signed")
+        return self.sync(slot, "automatic", challenge, device_only=True)
+
     def exchange(self, request):
         """Device-only capability. No account, administrative action or target address from the web."""
+        if isinstance(request, dict) and set(request) == {"device"}:
+            return self.bootstrap(request)
         require(isinstance(request, dict) and set(request) == {"slot", "challenge", "device", "proof"})
         slot = request["slot"]
         require(type(slot) is int and 1 <= slot <= 32)
         challenge = decoded(request["challenge"], 32)
         row, mobile = self.device(slot), self.mobile(slot)
+        if row is None:
+            return self.claim(request, slot, challenge)
         require(row and mobile and mobile["challenge"] == row["challenge"])
         policy = json.loads(Path("accounts.json").read_bytes())
         account = row["account"]

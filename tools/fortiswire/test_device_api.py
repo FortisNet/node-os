@@ -20,7 +20,7 @@ from enrollment import decoded, encoded, openssl
 class ApiTests(unittest.TestCase):
     def post(self, raw, **overrides):
         result = []
-        env = {"wsgi.url_scheme": "https", "REQUEST_METHOD": "POST", "PATH_INFO": "/v1/device",
+        env = {"wsgi.url_scheme": "https", "REQUEST_METHOD": "POST", "PATH_INFO": "/api/enroll",
                "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(raw)),
                "wsgi.input": io.BytesIO(raw), **overrides}
         response = device_api.application(env, lambda code, headers: result.append((code, dict(headers))))
@@ -41,7 +41,7 @@ class ApiTests(unittest.TestCase):
             worker.start()
             with socket.create_connection(server.server_address, timeout=10) as sock:
                 with client_tls.wrap_socket(sock, server_hostname="server.test") as tls:
-                    tls.sendall(b"POST /v1/device HTTP/1.0\r\nHost: server.test\r\n"
+                    tls.sendall(b"POST /api/enroll HTTP/1.0\r\nHost: server.test\r\n"
                                 b"Content-Type: application/json\r\nContent-Length: " +
                                 str(len(raw)).encode() + b"\r\n\r\n" + raw)
                     with http.client.HTTPResponse(tls) as response:
@@ -54,15 +54,17 @@ class ApiTests(unittest.TestCase):
 
     @patch.object(device_api, "exchange")
     def test_reject_before_ssh(self, ssh):
-        for raw in (b'{"action":"revoke"}', b'[]', b'x'*2049, b'['*1024 + b']'*1024):
+        for raw in (b'{"action":"revoke"}', b'[]', b'{"device":"bad"}', b'{"device":"a","device":"b"}', b'x'*2049, b'['*1024 + b']'*1024):
             self.assertEqual(self.post(raw), ("403 Forbidden", b"{}"))
-        raw = b'{"slot":1,"challenge":"a","device":"b","proof":"c"}'
+        raw = json.dumps(dict(slot=1, challenge=encoded(bytes(32)), device=encoded(bytes(91)),
+                              proof=encoded(bytes(72)))).encode()
         for change in ({"wsgi.url_scheme": "http"}, {"REQUEST_METHOD": "GET"}, {"QUERY_STRING": "q=x"},
-                       {"PATH_INFO": "/admin"}, {"CONTENT_LENGTH": "100"}, {"HTTP_TRANSFER_ENCODING": "chunked"}):
+                       {"PATH_INFO": "/v1/device"}, {"PATH_INFO": "/admin"}, {"CONTENT_LENGTH": "100"}, {"HTTP_TRANSFER_ENCODING": "chunked"}):
             self.assertEqual(self.post(raw, **change), ("403 Forbidden", b"{}"))
         ssh.assert_not_called()
         ssh.side_effect = subprocess.TimeoutExpired("issuer", 50)
         self.assertEqual(self.post(raw), ("403 Forbidden", b"{}"))
+        ssh.assert_called_once()
 
     def test_cli_and_adapter(self):
         tools = Path(__file__).resolve().parent
@@ -73,7 +75,7 @@ class ApiTests(unittest.TestCase):
                 subprocess.run(["sh", tools.parents[2] / "node/vpn/tests/credentials.sh"],
                                check=True, stderr=subprocess.DEVNULL)
                 Path("accounts.json").write_text(json.dumps(dict(
-                    gateway="127.0.0.1", slots={"1": "team"}, enrollmentHost="enroll.fortisnet.io")))
+                    gateway="127.0.0.1", slots={"1": "team"}, enrollmentHost="vpn.fortisnet.io")))
                 # Isolate both SSH hops. The real forced-command parser still runs.
                 Path("ssh").write_text('#!/bin/sh\nread -r header\ncat >/dev/null\nprintf "ok %s\\n" "$header"\n')
                 Path("admin.ip").write_text("127.0.0.1")

@@ -32,7 +32,7 @@ def main(server, gateway, action, *staging):
 
     if action == "grant":
         Path("accounts.json").write_text(json.dumps(dict(
-            gateway=gateway, slots={"1": "probe"}, enrollmentHost="enroll.fortisnet.io")))
+            gateway=gateway, slots={"1": "probe"}, enrollmentHost="vpn.fortisnet.io")))
         invite = call("app-invite")
         point = openssl("pkey", "-in", "client.key", "-pubout", "-outform", "DER")
 

@@ -45,13 +45,49 @@ class IssuerTests(unittest.TestCase):
     def app_request(self, challenge=None, key="client.key"):
         if challenge is None:
             policy = json.loads(Path("accounts.json").read_text())
-            policy["enrollmentHost"] = "enroll.fortisnet.io"
+            policy["enrollmentHost"] = "vpn.fortisnet.io"
             Path("accounts.json").write_text(json.dumps(policy))
             challenge = self.request("app-invite")["challenge"]
         point = openssl("pkey", "-in", key, "-pubout", "-outform", "DER")
         transcript = b"FortisWire enrollment v1\n" + base64.b64decode(challenge) + point
         signature = openssl("dgst", "-sha256", "-sign", key, data=transcript)
         return dict(slot=1, challenge=challenge, device=encoded(point), proof=encoded(signature))
+
+    def test_passwordless_enrollment(self):
+        exchange = self.authority.exchange
+        key = openssl("pkey", "-in", "client.key", "-pubout", "-outform", "DER")
+        hello = dict(device=encoded(key))
+        with self.assertRaises(ValueError):
+            exchange(hello)
+        Path("automatic.key").write_bytes(os.urandom(32))
+        policy = dict(slots={"1": "automatic", "2": "two"}, gateway="127.0.0.1",
+                      automaticSlots=[1], enrollmentHost="vpn.fortisnet.io")
+        Path("accounts.json").write_text(json.dumps(policy))
+        ticket = exchange(hello)
+        self.assertIsNone(self.authority.device(1))
+        self.now += TTL
+        with self.assertRaises(ValueError):
+            exchange(self.app_request(ticket["challenge"]))
+        ticket = exchange(hello)
+        request = self.app_request(ticket["challenge"])
+        for change in [dict(slot=2), dict(device=encoded(os.urandom(91))),
+                       dict(challenge=encoded(os.urandom(32))), dict(proof="AA==")]:
+            with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                exchange({**request, **change})
+            self.assertIsNone(self.authority.device(1))
+        self.assertFalse(self.messages)
+        signed = exchange(request)
+        self.assertEqual(exchange(hello), ticket)
+        self.assertEqual(exchange(request), signed)
+        other = openssl("pkey", "-in", "server.key", "-pubout", "-outform", "DER")
+        with self.assertRaises(ValueError):
+            exchange(dict(device=encoded(other)))
+        self.assertEqual(len(self.messages), 1)
+        self.authority.handle("automatic", dict(action="revoke", slot=1,
+                              fingerprint=self.authority.device(1)["fingerprint"]))
+        for replay in (hello, request):
+            with self.assertRaises(ValueError):
+                exchange(replay)
 
     def test_mobile_renew_and_recover(self):
         exchange = self.authority.exchange

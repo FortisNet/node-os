@@ -19,3 +19,11 @@ RUN apk add --no-cache python3 openssl openssh-client-default openssh-server && 
 COPY enrollment.py issue-device.sh /opt/fortis/
 COPY service/sshd_config /etc/ssh/sshd_config
 ENTRYPOINT ["/usr/sbin/sshd","-D","-e"]
+
+# Only Caddy can write to this socket. It overwrites X-Real-IP.
+FROM edge AS socket
+USER root
+RUN sed -i -e 's@listen 8443 ssl;@listen unix:/run/edge/enroll.sock;@' \
+    -e '/^[[:space:]]*ssl_/d' -e 's/\$binary_remote_addr/\$http_x_real_ip/' \
+    -e '/location = \/api\/enroll {/a\            if ($http_x_real_ip = "") { return 400; }' /etc/nginx/nginx.conf
+USER 10001:10001
