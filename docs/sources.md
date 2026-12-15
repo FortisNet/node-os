@@ -244,11 +244,11 @@ image, release string, provenance, and checksums under
 For offline signing, the maintainer supplies the dedicated key as the fourth
 argument. The recipe prints the package name and version as one lock row.
 
-The current x86_64 lock requires `fortis-linux 6.18.66-r1`. Include
-`tools/ci_build.py` and `image/kernel/config.x86_64` in the checksummed
+The current x86_64 lock requires `fortis-linux 6.18.66-r2`. Include
+`tools/ci_build.py`, `image/kernel/config.x86_64` and the pinned `image/kernel/fortiswire/` directory in the checksummed
 offline bundle alongside the snapshot tools and the four verified kernel
 artifacts in `inputs/x86_64/linux`. The snapshot builder checks provenance
-before signing. The older r0 package contains the retired driver. Build
+and derives the APK revision from the lock before signing. The older r0 package contains the retired driver. Build
 and sign a new snapshot, then update the snapshot URL and index hashes
 before releasing a VM. The aarch64 container uses its host kernel.
 

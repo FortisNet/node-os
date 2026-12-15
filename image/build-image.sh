@@ -248,6 +248,8 @@ fi
 
 verify_kernel() {
   packaged=$work/boot/kernel
+  # Check the embedded FortisWire sources even without a CI comparison kernel.
+  python3 -B "$root_dir/tools/ci_build.py" verify-kernel "$packaged" >/dev/null
   kernel_pin=$(cd "$root_dir" && PYTHONDONTWRITEBYTECODE=1 python3 -c '
 from pathlib import Path
 from tools.fetch_sources import load_sources

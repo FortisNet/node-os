@@ -58,7 +58,7 @@ The separately signed FortisNet Node executable has its own release cycle. This 
 Tests used Linux 6.18.66-fortis, config SHA-256
 `155f1246bf73da306bf7391e7ba3212f501b7af99fd4b33013078358df98b237`.
 The kernel SHA-256 was
-`1aa0c79916476d2babe3b518070e043eb07c0019b7e6d3ac88abe535e7f2fa8b`.
+`817144571d37abeb20b11207c591bfecd76b7daaf5b08280936fd18c7a95c55f`.
 Two fresh offline builds produced byte-identical kernel images and identical checksum manifests.
 The [configuration check](../tests/kernel_baseline_test.py) accounts for the retired driver and four dependent kernel crypto options. The vendor comparison baseline remains unchanged.
 
@@ -88,7 +88,7 @@ The kernel file was 64 KiB smaller (about 0.25%). This measures storage size. Me
 
 ## Release preparation
 
-The [base snapshot](../image/apk-snapshot.conf) `2026-12-14.1` carries `fortis-linux 6.18.66-r1`. The [runtime snapshot](../image/apk-runtime-snapshot.conf) and [signed root archives](../image/runtime-rootfs.conf) share `2026-12-14.2`. Both VM profiles contain the [verified kernel](https://github.com/FortisNet/node-os/actions/runs/49314864464) with SHA-256 `1aa0c79916476d2babe3b518070e043eb07c0019b7e6d3ac88abe535e7f2fa8b`. Both container profiles use the host kernel. The VM roots contain 47 packages each and the containers 26 each.
+The [base snapshot](../image/apk-snapshot.conf) `2026-12-15.1` carries `fortis-linux 6.18.66-r2`. The [runtime snapshot](../image/apk-runtime-snapshot.conf) and [signed root archives](../image/runtime-rootfs.conf) share `2026-12-15.2`. Both VM profiles contain the [verified kernel](https://github.com/FortisNet/node-os/actions/runs/49646649709) with SHA-256 `817144571d37abeb20b11207c591bfecd76b7daaf5b08280936fd18c7a95c55f`. Both container profiles use the host kernel. The VM roots contain 47 packages each and the containers 26 each.
 
 For future changes, follow the [kernel rebuild procedure](kernel.md#build-twice-in-clean-trees) and run `python3 tools/ci_build.py verify-kernel DIRECTORY` on the four kernel artifacts. The [offline snapshot builder](../tools/build_apk_snapshot.py) checks provenance before signing. Regenerate the signed runtime packages and [root archives](sources.md#signed-runtime-root-archives) for both architectures. Update the snapshot and root pins together. The 0.9.0 archives still contain the retired package and the old VM kernel and must fail inventory verification.
 
@@ -139,7 +139,7 @@ The optional [routed IPv6 check](../tools/fortiswire/routed-v6.sh) exercises for
 
 ### Local kernel and mobile rerun, 14 December 2026
 
-The direct kernel runner passed virtio block, virtio SCSI and NVMe with Linux 6.18.66-fortis, kernel SHA-256 `1aa0c79916476d2babe3b518070e043eb07c0019b7e6d3ac88abe535e7f2fa8b`. The original VM root archive was unavailable. The temporary disk used a container export of the cached x86_64 Node OS test root `fortis-node-os:fortiswire-exit-x86_64` (image ID `sha256:663b23950f345ea7d12c8ea2f0f738c25f3686359ca35f460fa858d35b751a70`) plus the runner's own init, credentials and fresh x86-64 test binaries. These were offline kernel boots without a NIC. The guest checked the absence of WireGuard and exercised TUN and local packet fixtures. The release VM package set, normal initialization, provider hardware, firmware boot and release signatures were outside this run.
+The direct kernel runner passed virtio block, virtio SCSI and NVMe with Linux 6.18.66-fortis, kernel SHA-256 `817144571d37abeb20b11207c591bfecd76b7daaf5b08280936fd18c7a95c55f`. The original VM root archive was unavailable. The temporary disk used a container export of the cached x86_64 Node OS test root `fortis-node-os:fortiswire-exit-x86_64` (image ID `sha256:663b23950f345ea7d12c8ea2f0f738c25f3686359ca35f460fa858d35b751a70`) plus the runner's own init, credentials and fresh x86-64 test binaries. These were offline kernel boots without a NIC. The guest checked the absence of WireGuard and exercised TUN and local packet fixtures. The release VM package set, normal initialization, provider hardware, firmware boot and release signatures were outside this run.
 
 The [Android stream test](../tools/fortiswire/README.md#android-ipv6-and-uninterrupted-tcp) ran separately with the Docker host kernel. The Android client kept one TCP connection through scheduled renewal using a routed IPv6 endpoint behind the gateway. The QEMU guest did not carry this traffic. No kernel configuration was changed.
 

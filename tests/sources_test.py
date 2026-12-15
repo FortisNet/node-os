@@ -91,7 +91,7 @@ class SourcesTest(unittest.TestCase):
                 self.assertNotIn("wireguard", inventory.read_text().lower())
             if arch == "x86_64":
                 for inventory in (lock, runtime):
-                    self.assertIn("fortis-linux\t6.18.66-r1", inventory.read_text().splitlines())
+                    self.assertIn("fortis-linux\t6.18.66-r2", inventory.read_text().splitlines())
             subprocess.run([image / "select-package-lock.sh", image / "packages.container", lock],
                            check=True, capture_output=True)
         policy = (image / "files/nftables.nft").read_text()
@@ -99,6 +99,15 @@ class SourcesTest(unittest.TestCase):
             self.assertNotIn(name, policy)
         self.assertIn("hook forward priority filter; policy drop;", policy)
         self.assertIn("hook input priority filter; policy drop;", policy)
+
+    def test_kernel_revision_from_lock(self):
+        locks = ["fortis-linux-6.18.66-r2.apk"]
+        self.assertEqual(build_apk_snapshot.kernel_revision(locks, "6.18.66-fortis"), "2")
+        for release in ("6.18.65-fortis", "6.18.66", "6.18.66-other"):
+            with self.assertRaisesRegex(ValueError, "package lock"):
+                build_apk_snapshot.kernel_revision(locks, release)
+        with self.assertRaisesRegex(ValueError, "package lock"):
+            build_apk_snapshot.kernel_revision([], "6.18.66-fortis")
 
     def test_snapshot_rejects_stale_kernel_before_signing(self):
         with TemporaryDirectory() as temp:
