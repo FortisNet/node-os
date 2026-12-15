@@ -24,4 +24,17 @@ Two negative boots check that the control device is absent without the flag or w
 
 ## Release gates
 
-Keep the experiment isolated. It has no multi-peer policy API, live rekey, revocation, packing, IPv6, internet exit or roaming. It cannot serve an app. Before any rollout, exercise teardown under concurrent load, kernel sanitizers, key and lease transitions, authenticated Flutter exits and failure recovery. Compare all three paths on matching native hardware with CPU, memory and tail latency measurements. Require independent review of the driver, secret lifecycle and cryptography.
+Keep the experiment isolated. The fixed-address guest cannot serve an app. Multi-peer authorisation, seamless key changes, roaming, revocation, IPv6, external routing and a managed service remain open. Require sustained load, authenticated Flutter exits, failure recovery and independent review of the driver, secret lifecycle and cryptography before release.
+
+## Native ARM64 on Apple Silicon
+
+Run from node-os with the matching Node branch, Xcode command-line tools, Docker Desktop on ARM64, Python 3 and OpenSSL. These are isolated guest tests. No host routes or shared storage are attached to the guest.
+
+```sh
+sh tools/fortiswire/kernel-lab/run-arm.sh >native.csv
+SANITIZE=1 sh tools/fortiswire/kernel-lab/run-arm.sh
+```
+
+The Apple Virtualization framework runs four native ARM64 vCPUs with 1 GiB RAM. The locally signed launcher has the virtualization entitlement. The initramfs carries disposable certificates, an isolated traffic generator and the two userspace workers. Only the research configuration builds Linux WireGuard, with architecture-specific ChaCha and Poly1305, for comparison. The ARM crypto glue uses AESE with a zero key followed by AESMC and XOR to reproduce AESENC semantics. Every measured boot must pass the same AEGIS-128L vector. The release kernel configuration stays unchanged.
+
+The ARM guest installs both ends of a loopback pair as lab1 and lab2. A diagnostic generator performs the mutual DTLS handshake before handing off both directions. Benchmark boots use the same image for all treatments. The separate sanitizer build enables generic KASAN and UBSAN. It exercises short and oversized inputs, 1,024 checked exchanges in each direction simultaneously, teardown under pressure, failed reactivation and three burst sizes. The harness rejects kernel warnings, sanitizer diagnostics, failed transfer checks and incomplete runs. See the [native observations](https://github.com/FortisNet/node/tree/experiment/fortiswire-kernel/papers/matrix#native-arm64-three-way-comparison).

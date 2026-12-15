@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Disposable x86-64 guest only. One ephemeral lease, no routing to a NIC.
+/* Disposable guest only. One ephemeral pair, no routing to a NIC.
  * The test init provisions the two directions exactly once. No live API. */
 #include <linux/etherdevice.h>
 #include <linux/file.h>
@@ -11,7 +11,14 @@
 #include <linux/uaccess.h>
 #include <net/ip.h>
 #include <net/sock.h>
+#ifdef CONFIG_ARM64
+#include <asm/fpu.h>
+#include <asm/cpufeature.h>
+#define has_aes() cpu_have_named_feature(AES)
+#else
 #include <asm/fpu/api.h>
+#define has_aes() boot_cpu_has(X86_FEATURE_AES)
+#endif
 #include "crypto.h"
 
 #define PREFIX 5
@@ -31,7 +38,7 @@ struct fw_state {
 	unsigned long expires;
 	u32 next, highest;
 	u64 seen;
-	bool spent;
+	bool spent, server;
 	u8 plain[MTU + 6], out[WIRE], in[WIRE + 1], decoded[MTU + 6];
 };
 
@@ -67,7 +74,7 @@ static void transmit(struct work_struct *work)
 
 		if (!active(s) || s->next >= LIMIT || n > MTU ||
 		    skb_copy_bits(skb, 0, s->plain+6, n) ||
-		    !permitted(s->plain+6, n, false))
+		    !permitted(s->plain+6, n, s->server))
 			goto done;
 		put_unaligned_be32(0x01010000, s->plain);
 		put_unaligned_be16(n, s->plain+4);
@@ -136,7 +143,7 @@ static void receive_one(struct net_device *dev, int bytes)
 	len -= 6;
 	if (get_unaligned_be32(s->decoded) != 0x01010000 ||
 	    get_unaligned_be16(s->decoded+4) != len ||
-	    !permitted(s->decoded+6, len, true) || !active(s))
+	    !permitted(s->decoded+6, len, !s->server) || !active(s))
 		return;
 	skb = netdev_alloc_skb_ip_align(dev, len);
 	if (!skb)
@@ -215,7 +222,7 @@ static void setup(struct net_device *dev)
 
 /* No permanent control surface: only the single-threaded guest init may
  * install a fresh connected socket. All other calls fail closed. */
-static atomic_t installed = ATOMIC_INIT(0);
+static unsigned int installed; /* Only the guest init thread can write. */
 static ssize_t install(struct file *file, const char __user *buf, size_t n, loff_t *pos)
 {
 	struct net_device *dev;
@@ -228,12 +235,20 @@ static ssize_t install(struct file *file, const char __user *buf, size_t n, loff
 		return -EPERM;
 	if (copy_from_user(&fd, buf + 2*sizeof(struct direction), sizeof(fd)))
 		return -EFAULT;
-	if (atomic_cmpxchg(&installed, 0, 1))
+#ifdef CONFIG_ARM64
+	/* The matched ARM comparison uses both ends of one session. */
+	if (installed >= 2)
+		return -EBUSY;
+	dev = alloc_netdev(sizeof(*s), installed ? "lab2" : "lab1", NET_NAME_UNKNOWN, setup);
+#else
+	if (installed)
 		return -EBUSY;
 	dev = alloc_netdev(sizeof(*s), "fwlab0", NET_NAME_UNKNOWN, setup);
+#endif
 	if (!dev)
 		return -ENOMEM;
 	s = netdev_priv(dev);
+	s->server = installed != 0;
 	INIT_WORK(&s->sender, transmit);
 	skb_queue_head_init(&s->pending);
 	err = -EFAULT;
@@ -255,8 +270,10 @@ static ssize_t install(struct file *file, const char __user *buf, size_t n, loff
 	    addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK))
 		goto put;
 	err = register_netdev(dev);
-	if (!err)
+	if (!err) {
+		installed++;
 		return n;
+	}
 put:
 	sockfd_put(s->udp);
 fail:
@@ -286,7 +303,7 @@ static int __init fwlab_init(void)
 	u8 out[32], recovered[16], plain[16] = {};
 	int err;
 
-	if (!lab || !boot_cpu_has(X86_FEATURE_AES))
+	if (!lab || !has_aes())
 		return 0;
 	kernel_fpu_begin();
 	err = fw_seal(out, plain, 16, NULL, 0, nonce, key);
