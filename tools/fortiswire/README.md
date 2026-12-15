@@ -119,3 +119,11 @@ Use matching Node and Node OS sources and freshly rebuilt static packages. The o
 * From the VPN checkout, run `FW_ROAM_TEST=dynamic FW_MANAGED_TEST=1 FW_PUBLIC_TRANSPORT=yes sh tool/fortiswire-android.sh --local` and accept the emulator VPN prompt. Connect within three minutes. The automated check takes the emulator offline, changes relay address, checks the gateway UDP peer and revokes the device.
 
 The Docker internet and emulator tests permit only specified addresses on a private bridge. The tests load the roaming gateway configuration without opening a UDP listener to the public internet. They use disposable credentials. The public firewall is tested separately. A physical carrier handover, public TLS enrollment and external load tests are separate release gates.
+
+## Restricted Mac test gateway
+
+The London test node uses [mac-test-gateway.sh](mac-test-gateway.sh) with a verified static fortiswired package and a dedicated /opt/fw-london chroot. This setup is separate from the base image and PID 1. The chroot holds /fortiswired, /dev/net/tun and /var/lib/fortis/fortiswire (0711). The gateway key stays on that node. Transfer only its P-256 CSR to the test issuer and install the returned server.test certificate and CA. Keep server.key root-owned and 0600.
+
+The dedicated fortis account accepts only the test issuer's pinned public key from the approved website host. Its root-owned authorized_keys uses restrict and a forced doas command. The sole doas grant for that user is /usr/sbin/chroot /opt/fw-london /fortiswired --manage with exact arguments. The issuer verifies the node's SSH host key through the fixed relay. Never use an operator key for this endpoint.
+
+The root supervisor takes the gateway IPv4 and a single approved testing IPv4 as arguments. It permits eight slot ports and only DNS test traffic to 1.1.1.1 through fwpoint interfaces. Its temporary nft rules carry the fw-london-test tag. It requires idle interfaces and forwarding disabled at startup. After verifying the PID in /run/fw-london.pid, send TERM to the supervisor to stop the gateway and restore forwarding. Verify no tagged rules, NAT table or fwpoint interfaces remain. Check the discovery agent independently. Both test processes need restarting after a reboot.
