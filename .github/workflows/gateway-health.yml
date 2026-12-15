@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: FortisNet/fortiswire
-          ref: aaddfc177cc8715f8cd8aa3cb4c33a689a8b68ba
+          ref: 8ec2a81bdfbb7c24c9143114be91f85583691696
           path: fortiswire
           persist-credentials: false
           sparse-checkout: |

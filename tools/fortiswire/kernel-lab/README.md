@@ -46,3 +46,14 @@ The diagnostic loader and driver share a guest-private 80-byte write format. The
 Both ends receive the earlier of their two deadlines. The kernel rejects expired or overlong grants, inconsistent role order and wrong socket types. It checks expiry at interface activation, submission, encryption and delivery. The guest uses the same Linux monotonic clock throughout. Expiry stops forwarding. Closing the interface performs key erasure. This fixture assumes a trusted init and has no independent revocation feed or suspend-aware clock.
 
 The ARM lease check uses a second handshake and the address pair 192.0.2.3 and 192.0.2.4 on lab3 and lab4. It verifies delivery on both links, rejection of a third pair, refusal to reuse transferred endpoints, expiry of the short lease and continued delivery on the first link. Slots are never recycled during a boot. These are independent test sessions with the same lab certificate identities. Seamless replacement of an existing flow remains untested in the kernel.
+
+## London internet exit
+
+On 15 December 2026 the Android emulator used the normal debug client and a temporary device certificate. The shared gateway granted slot 11. Three separate HTTPS requests to Cloudflare returned 138.68.172.190. The gateway recorded successful kernel IP reads and writes. Disconnect restored the baseline public IP. This checks IPv4 connectivity and record processing. It does not measure throughput, sustained renewal, DNS or IPv6 leakage.
+
+The London host kept its original kernel. For an authorised repeat, use a disposable KVM guest on a test host with the prerequisites in [london-udp.sh](../london-udp.sh).
+
+1. Build the x86-64 kernel with the pinned driver. The test kernel SHA-256 was `817144571d37abeb20b11207c591bfecd76b7daaf5b08280936fd18c7a95c55f`. In an empty local directory run the Flutter repository's `sh /path/to/vpn/tool/build-aegis-ssh-peer.sh london-guest`.
+2. Verify the signed x86-64 VM root archive and its configured digest. We used snapshot 2026-12-14.2. Extract it offline, populate the BusyBox applet links, install [exit-init](exit-init) as /init and the resulting london executable as /gateway, both mode 0755. Create a 128 MiB ext4 image with mkfs.ext4 -d. Keep credentials off this disk.
+3. Stage exit.raw, bzImage, the QEMU executable (qemu), loader (ld), libraries (libs), firmware (fw) and an empty jail in a root-owned, mode 0700 temporary directory created by mktemp -d /tmp/fwvmXXXXXXXX. We capped libslirp 4.9.1 TCP_MAXSEG_MAX at 1200 bytes to prevent the virtual network from synthesizing oversized TCP segments. This is a guest test constraint.
+4. Follow the Flutter DEVELOPMENT.md instructions. The launcher supplies a read-only temporary credential disk and a source-limited UDP rule. Confirm cleanup, then delete the separately staged guest directory. Keep the host kernel and workstation routes unchanged.

@@ -19,7 +19,7 @@ CHECKS_ONLY_FILES = {
     b'CHANGELOG.md', b'CLOUD_PROVIDERS_REQUIREMENTS.md', b'CODE_OF_CONDUCT.md',
     b'CONTRIBUTING.md', b'GOVERNANCE.md', b'OPERATING_SYSTEM.md', b'README.md', b'SECURITY.md',
 }
-FORTISWIRE = ('Makefile', 'crypto.c', 'crypto.h', 'driver.c', 'upstream.h')
+FORTISWIRE = ('Makefile', 'crypto.c', 'crypto.h', 'driver.c', 'gateway.h', 'upstream.h')
 KERNEL_RECIPES = (
     *(f'image/kernel/fortiswire/{name}' for name in FORTISWIRE),
     'image/kernel/fortiswire/source.lock', 'tools/fortiswire/vendor.py',

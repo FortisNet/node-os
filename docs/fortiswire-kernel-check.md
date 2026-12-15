@@ -2,13 +2,15 @@
 
 The [x86-64 VM build](../image/kernel/build-kernel.sh) links the [FortisWire driver](../image/kernel/fortiswire) into Linux by default. It preserves TUN, UDP and provider networking. Containers use their host's kernel. Previously signed images are unchanged.
 
-On AES-capable CPUs Linux checks AEGIS-128L before registering the root-only control device. The boot argument `fortiswire=off` disables registration. No interface, public listener or route starts automatically. The current driver accepts fresh, privileged loopback sessions on a fixed IPv4 UDP route. It protects one packet per record. See the [guest tests](../tools/fortiswire/kernel-lab/README.md).
+On AES-capable CPUs Linux checks AEGIS-128L before registering the root-only control device. The boot argument `fortiswire=off` disables registration. No interface, public listener or route starts automatically. The diagnostic device accepts fresh, privileged loopback sessions on a fixed IPv4 UDP route. It protects one packet per record. See the [guest tests](../tools/fortiswire/kernel-lab/README.md).
 
-The standalone fixed-route worker prefers AEGIS-128L for eligible peers and can authenticate up to four queued packets together. The managed internet gateway uses its own userspace DTLS service and requires explicit activation.
+The standalone fixed-route worker prefers AEGIS-128L for eligible peers and can authenticate up to four queued packets together. The managed internet gateway requires explicit activation. Build the worker with the FortisWire static build script and the pinned libaegis dependency. The worker opens `/dev/fortiswire-gateway` before dropping privileges. After a mutually authenticated DTLS handshake with an eligible client, the worker installs fresh keys and a connected socket on a new session descriptor. The kernel handles UDP records, AEGIS-128L and replay checks. Each record protects one packet. Userspace still applies device permissions and IP policy and transfers packets through TUN.
+
+Without a negotiated extension, the session uses DTLS. If the negotiated kernel handoff fails, the connection closes. Test for bidirectional kernel records as well as the expected public IP. An IP check alone cannot distinguish the two paths. See [London verification](../tools/fortiswire/kernel-lab/README.md#london-internet-exit).
 
 ## Source ownership
 
-The [FortisWire repository](https://github.com/FortisNet/fortiswire) owns the driver, portable library, standalone workers, wire specification and paper. Node OS keeps [five pinned driver inputs](../image/kernel/fortiswire/README.md#updating-the-source-pin) for offline builds. Run `python3 -B tools/fortiswire/vendor.py` to check their digest or add `--compare ../fortiswire` to compare them with the committed source. Integration tests additionally use the sibling fortiswire checkout. Node OS owns the kernel configuration, guest harness, firewall and gateway services.
+The [FortisWire repository](https://github.com/FortisNet/fortiswire) owns the driver, portable library, standalone workers, wire specification and paper. Node OS keeps [six pinned driver inputs](../image/kernel/fortiswire/README.md#updating-the-source-pin) for offline builds. Run `python3 -B tools/fortiswire/vendor.py` to check their digest or add `--compare ../fortiswire` to compare them with the committed source. Integration tests additionally use the sibling fortiswire checkout. Node OS owns the kernel configuration, guest harness, firewall and gateway services.
 
 ## What changed in the x86-64 image
 

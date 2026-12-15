@@ -39,4 +39,5 @@ if grep -F 'FWLAB-FAIL' "$out/guest.log"; then exit 1; fi
 test "$(grep -c '^FWLAB-RTT,' "$out/guest.log")" = 4
 grep -F 'fortiswire: AEGIS-128L KAT passed' "$out/guest.log"
 grep -F 'FWLAB-RTT,' "$out/guest.log"
+grep -F "FWLAB-GATEWAY-PASS" "$out/guest.log"
 grep -F 'FWLAB-PASS'  "$out/guest.log"

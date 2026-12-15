@@ -2,13 +2,19 @@
 
 The normal [x86-64 build](../build-kernel.sh) links this directory into Linux with Kbuild. No module loader, external source checkout or opt-in flag is needed. The optional boot argument `fortiswire=off` suppresses registration. CPU AES support and the AEGIS-128L known-answer test must succeed before `/dev/fortiswire` is registered. The check compares encryption and decryption with the pinned 16-byte-tag test vector.
 
-The control device is restricted to PID 1 with CAP_NET_ADMIN. No listener, default route or VPN interface is created at startup. A diagnostic init can supply a fresh authenticated loopback socket, directional secrets and an absolute deadline. The driver accepts one unfragmented IPv4 UDP packet per record on a fixed address pair. Its queues and session slots are bounded. See the [test harness and control contract](../../../tools/fortiswire/kernel-lab/README.md). This interface is for isolated testing. It cannot serve the managed internet gateway.
+The original /dev/fortiswire control device is restricted to PID 1 with CAP_NET_ADMIN. No listener, default route or VPN interface is created at startup. A diagnostic init can supply a fresh authenticated loopback socket, directional secrets and an absolute deadline. The driver accepts one unfragmented IPv4 UDP packet per record on a fixed address pair. Its queues and session slots are bounded. See the [test harness and control contract](../../../tools/fortiswire/kernel-lab/README.md). This interface is for isolated testing. It cannot serve the managed internet gateway.
 
-The separate standalone worker can aggregate up to four packets. The managed gateway runs in userspace. Neither path requires the kernel interface.
+## Internet gateway
+
+The same hardware and known-answer tests gate a separate root-only device, `/dev/fortiswire-gateway`. The managed dispatcher opens it with CAP_NET_ADMIN before dropping privileges. It negotiates a dedicated AEGIS-128L extension for internet profiles. After mutual DTLS authentication and peer pinning, each connection gets a separate descriptor, including during renewal. The worker binds the connected IPv4 UDP socket and fresh directional keys exactly once. It clears exported key material on both success and failure.
+
+The kernel handles UDP record I/O, AEGIS-128L, nonce assignment and the 64-record replay window. A mutex serializes each session. Records carry 1–1435 plaintext bytes, a 5-byte authenticated prefix and a 16-byte tag. Only authenticated sequences advance the window. Writes consume their sequence even if the socket is congested. The gateway hands off a four-minute lifetime and the kernel also limits each direction to 2²⁰ records. Closing the last descriptor releases the socket and clears session memory.
+
+The daemon still authenticates clients, checks lease status, validates inner IP routes and moves packets through TUN. The standalone four-packet aggregation benchmark does not describe this path. There is no automatic listener. Peers that do not negotiate the gateway extension use the existing DTLS transport. Once selected, a failed installation ends the connection. This path needs independent review before release.
 
 ## Source integrity
 
-The kernel build includes only Makefile, crypto.c, crypto.h, driver.c and upstream.h. It hashes the SHA-256 manifest of those five inputs into kernel.provenance. CI independently checks the manifest and keys its cache on the inputs. The implementation and integration glue are GPL-2.0-only. The one-shot implementation in upstream.h retains the upstream MIT licence.
+The kernel build includes only Makefile, crypto.c, crypto.h, driver.c, gateway.h and upstream.h. It hashes the SHA-256 manifest of those six inputs into kernel.provenance. CI independently checks the manifest and keys its cache on the inputs. The implementation and integration glue are GPL-2.0-only. The one-shot implementation in upstream.h retains the upstream MIT licence.
 
 To verify the imported header, use a local [libaegis checkout](https://github.com/aegis-aead/libaegis/tree/fb173f3ea32e16c1c93c43035804ba6daf3adc59) containing that commit. From node-os run
 
@@ -22,7 +28,7 @@ The importer reads the committed update routine, common one-shot functions and l
 
 ## Updating the source pin
 
-Edit the [FortisWire driver](https://github.com/FortisNet/fortiswire/tree/main/kernel) upstream. This directory is an offline source package. The kernel build checks [source.lock](source.lock) before compilation and records the five-file digest in kernel.provenance. CI compares the files against Git blobs at the pinned revision.
+Edit the [FortisWire driver](https://github.com/FortisNet/fortiswire/tree/main/kernel) upstream. This directory is an offline source package. The kernel build checks [source.lock](source.lock) before compilation and records the six-file digest in kernel.provenance. CI compares the files against Git blobs at the pinned revision.
 
 From the Node OS root, after reviewing the full upstream commit, run
 

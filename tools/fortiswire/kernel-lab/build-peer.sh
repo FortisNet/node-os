@@ -13,5 +13,5 @@ docker run --rm --platform linux/amd64 --network none --cap-drop ALL \
   cmake -S src -B lib -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
   cmake --build lib -j4
   g++ -static -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I/vpn/include \
-    -Isrc/src/include -DFW_AEGIS_LOOPBACK -DFW_REQUIRE_AEGIS -DFW_KERNEL_GUEST_TEST \
+    -Isrc/src/include -DFW_AEGIS_LOOPBACK -DFW_REQUIRE_AEGIS -DFW_KERNEL_GUEST_TEST -DFW_KERNEL_GATEWAY \
     /vpn/src/fortiswired.cpp lib/libaegis.a -lssl -lcrypto -o /artifacts/guest-init'

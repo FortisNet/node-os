@@ -51,7 +51,7 @@ docker run --rm --init --network none \
     tar -xf /kernel.tar.xz -C /tmp/linux --strip-components=1
     cd /tmp/linux
     mkdir drivers/net/fortiswire
-    cp /fortiswire/Makefile /fortiswire/crypto.c /fortiswire/crypto.h /fortiswire/driver.c /fortiswire/upstream.h drivers/net/fortiswire/
+    cp /fortiswire/Makefile /fortiswire/crypto.c /fortiswire/crypto.h /fortiswire/driver.c /fortiswire/gateway.h /fortiswire/upstream.h drivers/net/fortiswire/
     echo "obj-y += fortiswire/" >> drivers/net/Makefile
     cp /kernel.config .config
     make "$@" olddefconfig
@@ -68,7 +68,7 @@ docker run --rm --init --network none \
       printf "toolchain=%s\n" "$TOOLCHAIN_ID"
       printf "source_sha256=%s\n" "$(sha256sum /kernel.tar.xz | cut -d " " -f 1)"
       printf "config_sha256=%s\n" "$(sha256sum /kernel.config | cut -d " " -f 1)"
-      printf "fortiswire_sha256=%s\n" "$(cd drivers/net/fortiswire && sha256sum Makefile crypto.c crypto.h driver.c upstream.h | sha256sum | cut -d " " -f 1)"
+      printf "fortiswire_sha256=%s\n" "$(cd drivers/net/fortiswire && sha256sum Makefile crypto.c crypto.h driver.c gateway.h upstream.h | sha256sum | cut -d " " -f 1)"
     } > /artifacts/kernel.provenance
     cd /artifacts
     sha256sum bzImage kernel.release kernel.provenance > SHA256SUMS

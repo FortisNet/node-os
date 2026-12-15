@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Disposable guest only. Two bounded pairs, no routing to a NIC.
- * The test init provisions the two directions exactly once. No live API. */
+/* Two independent interfaces. The PID 1 lab adapter is loopback-only.
+ * gateway.h provides per-session UDP record processing to fortiswired. */
 #include <linux/etherdevice.h>
 #include <linux/file.h>
 #include <linux/if_arp.h>
@@ -303,6 +303,7 @@ static const struct file_operations control_ops = { .write = install };
 static struct miscdevice control = {
 	.minor = MISC_DYNAMIC_MINOR, .name = "fortiswire", .fops = &control_ops, .mode = 0600,
 };
+#include "gateway.h"
 static bool enabled = true;
 static int __init disable_fortiswire(char *unused)
 {
@@ -330,6 +331,12 @@ static int __init fortiswire_init(void)
 	if (err || memcmp(expected, out, 32) || memcmp(plain, recovered, 16))
 		return -EKEYREJECTED;
 	pr_info("fortiswire: AEGIS-128L KAT passed\n");
-	return misc_register(&control);
+	err = misc_register(&control);
+	if (err)
+		return err;
+	err = misc_register(&gateway);
+	if (err)
+		misc_deregister(&control);
+	return err;
 }
 late_initcall(fortiswire_init);

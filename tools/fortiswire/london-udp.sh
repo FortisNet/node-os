@@ -28,6 +28,9 @@ cleanup() {
   awk -v tag="$tag" 'index($0, tag) && $(NF-1)=="handle" {print "delete rule inet fortis input handle", $NF}' rules >remove.nft
   if test -s remove.nft; then nft -f remove.nft; fi
   grep -F "$tag" rules || true
+  if test -f auth.raw; then unlink auth.raw; fi
+  if test -f gateway.digest; then unlink gateway.digest; fi
+  if test -f source; then unlink source; fi
   if test -f server.key; then unlink server.key; fi
 }
 trap cleanup EXIT
@@ -35,7 +38,30 @@ trap 'exit 1' HUP INT TERM
 echo "add rule inet fortis input iifname \"eth0\" ip saddr $source_ip ip daddr 138.68.172.190 udp dport 41212 counter accept comment \"$tag\"" >add.nft
 nft -c -f add.nft
 nft -f add.nft
-FORTIS_DISPOSABLE_LAB=yes ./london --exit 138.68.172.190 41212 "$source_ip" &
+if test -n "${3:-}"; then
+  vm=$3
+  case "$vm" in /tmp/fwvm????????) ;; *) exit 2 ;; esac
+  case "${vm#/tmp/fwvm}" in *[!a-zA-Z0-9]*) exit 2 ;; esac
+  test "${2:-no}" = no
+  test -c /dev/kvm
+  test "$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)" -gt 246000
+  echo "$source_ip" >source
+  sha256sum london | cut -d " " -f1 >gateway.digest
+  tar cf auth.raw gateway.digest source client.id ca.pem server.pem server.key client-1.pem
+  # Give the guest only a read-only test credential disk. QEMU drops root
+  # and chroots before executing guest code. No TAP, host routes or mounts.
+  "$vm/ld" --library-path "$vm/libs" "$vm/qemu" -L "$vm/fw" \
+    -nodefaults -no-reboot -machine q35,accel=kvm -cpu host -smp 1 -m 168 \
+    -display none -serial stdio -run-with "user=65534:65534,chroot=$vm/jail" \
+    -netdev user,id=n,hostfwd=udp:138.68.172.190:41212-10.0.2.15:41212 \
+    -device virtio-net-pci,netdev=n,romfile= \
+    -drive "file=$vm/exit.raw,if=virtio,format=raw,readonly=on" \
+    -drive "file=$PWD/auth.raw,if=virtio,format=raw,readonly=on" \
+    -kernel "$vm/bzImage" -append "root=/dev/vda ro console=ttyS0 init=/init panic=1 nr_cpus=1 swiotlb=1024 cma=0 quiet" &
+else
+  test -c /dev/fortiswire-gateway
+  FORTIS_DISPOSABLE_LAB=yes ./london --exit 138.68.172.190 41212 "$source_ip" &
+fi
 pid=$!
 i=0
 while test "$i" -lt "$ticks"; do
