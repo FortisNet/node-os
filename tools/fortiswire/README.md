@@ -13,6 +13,18 @@ The image includes the package root, base layout and BusyBox links. It uses Dock
 
 For Linux-only checks, run `sh tools/fortiswire/internet-test.sh STATIC_PACKAGE LOCAL_IMAGE` using the matching architecture and the output from `sh vpn/point/build-static.sh aarch64 NEW_DIRECTORY` in Node. The script checks DNS and web forwarding counters, disconnect, reconnection and peer loss. The interactive launcher skips forced peer loss. Disposable sessions expire after four minutes and containers after 30 minutes.
 
+## Persistent SSH trust for staging
+
+Keep each verified host public key in a dedicated file under `~/.ssh` with mode 0600. A Git worktree or release output directory can disappear during cleanup. On the London test Mac use `ssh fortiswire-london`. Its alias and both local launchers use the same file. For scripts that take explicit arguments, set
+
+```sh
+export PINNED_HOSTS="$HOME/.ssh/fortiswire-london.known_hosts"
+export SSH_IDENTITY="$HOME/.ssh/digitalocean_id_ed25519"
+ssh-keygen -lf "$PINNED_HOSTS"
+```
+
+After a rebuild verify the droplet name and IP in DigitalOcean. Compare the ED25519 fingerprint with the **Fortis SSH host key** line in the recovery console boot messages, or run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` from a trusted console shell. Replace the dedicated file only after an exact match. Keep strict checking enabled and preserve unrelated known hosts.
+
 ## Temporary cloud test
 
 Use only on an approved, dedicated x86-64 Node OS test droplet with the standard drop-policy firewall, no active forwarding, an idle UDP port 41202, TUN, nftables NAT, and passwordless doas for the alpine operator. Verify the host key independently before recording it. The operator needs a stable public IPv4 address shared by SSH and the Docker client. Use trusted builds from the same Node revision for both architectures. The local client uses the Docker image described above to set routes in its own namespace.
@@ -148,3 +160,15 @@ Create `failover.json` beside `accounts.json`. The following example uses placeh
 * Revocation targets the original pool even if the configuration changes. Keep the original management destinations, host pins and credentials until outstanding revocations are acknowledged. A pending revoke can leave a disconnected gateway authorized until it receives the operation or the certificate expires. Monitor retries. Never repoint the primary management address while profiles remain outstanding.
 
 Run `python3 -B -m unittest test_enrollment` from this directory. Before enabling a real pool, verify an authenticated failover in staging, the new exit IP, DNS, failed-directory behavior, recovery after a network change, manual disconnect during recovery and revocation on every gateway.
+
+## AEGIS-128L qualification
+
+Run `sh tools/fortiswire/check-aegis.sh arm64` and `sh tools/fortiswire/check-aegis.sh amd64` from Node OS with the matching sibling Node checkout. The build fetches a pinned libaegis source and Alpine build dependencies. The test container runs with networking disabled except loopback, no capabilities and no TUN. Confirm that the output explicitly reports AEGIS. A fallback-only result does not qualify the accelerated path. Emulation only checks functionality.
+
+This exercises the experimental Linux userspace transport with disposable credentials. It does not boot Node OS or change the stock image, kernel configuration, signed packages or gateway. No kernel crypto driver is required. See the [experimental wire specification](../../../node/docs/protocol/specification.md#isolated-aegis-128l-experiment).
+
+### Temporary London direct UDP test
+
+Use the [Android test launcher](../../../vpn/DEVELOPMENT.md#direct-london-udp-exit-test) with a newly built strict AEGIS gateway. This test targets the existing London NAT setup only. It needs eth0 forwarding already enabled, the existing fwpoint forwarding restrictions and masquerade rule, free UDP 41212 and an unused fwpoint10 interface. It adds a uniquely tagged input rule for the SSH client's verified source IP and starts one time-limited process from a private tmpfs directory. Only fwpoint10 gets a temporary forwarding setting. Teardown checks for removal of the listener, interface, tagged firewall rule and credentials. Existing listeners and host forwarding settings must stay untouched.
+
+The optional [one-hour Android test](../../../vpn/DEVELOPMENT.md#one-hour-android-stability-and-leak-test) uses a 4,200-second process alarm instead of the usual 150 seconds. Its temporary input drop precedes established-flow acceptance and matches only the verified test source, London destination, eth0 and UDP 41212. The supervisor removes it after 15 seconds. Both test rules carry the unique directory tag so the exit trap can remove either. Check the drop counter and the final cleanup result. A missing SSH session or a process alarm alone does not prove cleanup.

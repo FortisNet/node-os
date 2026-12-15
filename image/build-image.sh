@@ -279,6 +279,10 @@ case "$architecture" in
   x86_64) platform=linux/amd64 ;;
   aarch64) platform=linux/arm64 ;;
 esac
+# Reuse the checked x86 library for the VM and container in this build only.
+if [ ! -d "$work/libaegis-$architecture" ]; then
+  sh "$image_dir/libaegis/build.sh" "$architecture" "$work/libaegis-$architecture"
+fi
 output_name=fortis-node-os-$architecture-$short.qcow2
 if [ "$2" = yes ] && [ -n "${FORTISWIRE_PACKAGE:-}" ]; then
   output_name=fortis-node-os-$architecture-$short-fortiswire-$(printf %.12s "$FORTISWIRE_MANIFEST_SHA256").qcow2
@@ -399,6 +403,7 @@ if [ "$vm_no_apk" = yes ] && [ -z "$runtime_snapshot" ]; then
   mkdir -p "$apk_legacy_keys"
 fi
 docker run --rm --platform "$tool_platform" --network none \
+  -v "$work/libaegis-$architecture:/aegis:ro" \
   -v "$snapshot:/snapshot:ro" \
   -v "$lock:/image.lock:ro" \
   -v "$apk_public_key:/apk-project.pub:ro" \
@@ -539,6 +544,14 @@ docker run --rm --platform "$tool_platform" --network none \
       manifest=$(sha256sum /mnt/root/usr/share/fortis/fortiswire/SHA256SUMS | cut -d" " -f1)
       printf "fortiswire_manifest_sha256=%s\n" "$manifest" >> /mnt/root/etc/fortis-image
     fi
+    (cd /aegis && sha256sum -c SHA256SUMS)
+    dest=/mnt/root/usr/lib/libaegis.so.0
+    test ! -e "$dest" && test ! -L "$dest" || exit 1
+    install -m 755 /aegis/libaegis.so.0 "$dest"
+    install -d -m 755 /mnt/root/usr/share/fortis/libaegis
+    install -m 644 /aegis/LICENSE /aegis/provenance /mnt/root/usr/share/fortis/libaegis/
+    cmp /aegis/libaegis.so.0 "$dest"
+    printf "libaegis_sha256=%s\n" "$(sha256sum "$dest" | cut -d" " -f1)" >> /mnt/root/etc/fortis-image
     chmod 644 /mnt/root/etc/fortis-image
     for path in /usr/bin/crun /usr/sbin/nft /usr/libexec/fortis/native-controller \
       /usr/libexec/fortis/fortis-keyd /usr/sbin/fortis \

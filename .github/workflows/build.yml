@@ -242,6 +242,11 @@ jobs:
         with:
           name: x86-kernel
           path: dist/kernel/verified
+      - name: Enable ARM64 library build and known-answer test on the x86 image runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static
+          grep -q '^enabled' /proc/sys/fs/binfmt_misc/qemu-aarch64
       - name: Build the disk and containers from pinned signed runtime inputs
         id: build
         timeout-minutes: 30
