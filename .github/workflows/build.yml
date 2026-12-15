@@ -162,9 +162,15 @@ jobs:
       - name: Identify the kernel inputs and resolved toolchain packages
         id: inputs
         run: |
-          toolchain=$(docker build -q - < image/kernel/Dockerfile)
-          docker run --rm --network none "$toolchain" dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\n' > "$RUNNER_TEMP/kernel-packages.tsv"
-          key=$(python3 tools/ci_build.py kernel-key "$RUNNER_TEMP/kernel-packages.tsv")
+          if docker build --progress=plain --iidfile "$RUNNER_TEMP/kernel-toolchain.id" - < image/kernel/Dockerfile; then
+            toolchain=$(cat "$RUNNER_TEMP/kernel-toolchain.id")
+            docker run --rm --network none "$toolchain" dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\n' > "$RUNNER_TEMP/kernel-packages.tsv"
+            key=$(python3 tools/ci_build.py kernel-key "$RUNNER_TEMP/kernel-packages.tsv")
+          else
+            echo "::warning::Toolchain unavailable. Requiring exact pinned main kernel and provenance."
+            toolchain=''
+            key=$(python3 tools/ci_build.py baseline-key)
+          fi
           echo "key=fortis-x86-kernel-v1-${RUNNER_ARCH}-$key" >> "$GITHUB_OUTPUT"
           echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
       - name: Restore an exact verified kernel
@@ -180,7 +186,11 @@ jobs:
           TOOLCHAIN: ${{ steps.inputs.outputs.toolchain }}
         run: |
           verified=dist/kernel/verified
-          if [ "$CACHE_HIT" = true ] && release=$(python3 tools/ci_build.py verify-kernel "$verified"); then
+          if [ -z "$TOOLCHAIN" ]; then
+            test "$CACHE_HIT" = true
+            release=$(python3 tools/ci_build.py verify-kernel --baseline "$verified")
+            echo 'Verified the pinned main kernel manifest, recipes and source during a toolchain outage.' >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$CACHE_HIT" = true ] && release=$(python3 tools/ci_build.py verify-kernel "$verified"); then
             echo 'Reusing a verified kernel for these exact inputs.' >> "$GITHUB_STEP_SUMMARY"
           else
             if [ -e "$verified" ] || [ -L "$verified" ]; then

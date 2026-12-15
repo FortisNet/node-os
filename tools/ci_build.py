@@ -57,6 +57,21 @@ def kernel_source(root):
     return load_sources(root / 'image/sources.json')['linux']['sha256']
 
 
+# Pinned from main build 49468262931. The cache key includes the sorted
+# toolchain inventory. Pin the independently downloaded artifact manifest
+# too, so even a self-consistent substitution in the cache is rejected.
+BASELINE_INPUTS = 'f1a386d8b0e643eff533cde5ad443703652542f2a36abf07abfe0ee2fa7df95b'
+BASELINE_KEY = 'fb0f0f3b138a9baab9dccd5e46bf5ca5d99edc1d9223c26e52a4ae3c330b8c35'
+BASELINE_MANIFEST = '8565314d15e62cb836e4ae0c205ad105d5d1c90ec073120a0fa9916a594492da'
+
+
+def baseline_key(root):
+    inputs = [kernel_source(root), *[digest(root / name) for name in KERNEL_RECIPES]]
+    if hashlib.sha256(json.dumps(inputs).encode()).hexdigest() != BASELINE_INPUTS:
+        raise ValueError('kernel inputs require a new toolchain build')
+    return BASELINE_KEY
+
+
 def kernel_key(root, inventory):
     packages = sorted(inventory.read_bytes().splitlines())
     if not packages:
@@ -69,7 +84,7 @@ def kernel_key(root, inventory):
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
-def verify_kernel(root, directory):
+def verify_kernel(root, directory, *, baseline=False):
     expected = {*KERNEL_FILES, 'SHA256SUMS'}
     if (directory.is_symlink() or {path.name for path in directory.iterdir()} != expected
             or any(path.is_symlink() or not path.is_file() for path in directory.iterdir())):
@@ -78,6 +93,11 @@ def verify_kernel(root, directory):
     checksums = ''.join(f'{digest(directory / name)}  {name}\n' for name in KERNEL_FILES)
     if (directory / 'SHA256SUMS').read_text(encoding='ascii') != checksums:
         raise ValueError('kernel artifact checksums differ')
+
+    if baseline:
+        baseline_key(root)
+        if digest(directory / 'SHA256SUMS') != BASELINE_MANIFEST:
+            raise ValueError('kernel differs from verified main baseline')
 
     release = (directory / 'kernel.release').read_text(encoding='ascii')
     if not re.fullmatch(r'[A-Za-z0-9._+-]{1,128}\n', release):
@@ -97,18 +117,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('pr-images')
+    commands.add_parser('baseline-key')
     key = commands.add_parser('kernel-key')
     key.add_argument('inventory', type=Path)
     verify = commands.add_parser('verify-kernel')
     verify.add_argument('directory', type=Path)
+    verify.add_argument('--baseline', action='store_true')
     args = parser.parse_args()
     try:
         if args.command == 'pr-images':
             print('yes' if pr_images() else 'no')
+        elif args.command == 'baseline-key':
+            print(baseline_key(ROOT))
         elif args.command == 'kernel-key':
             print(kernel_key(ROOT, args.inventory))
         else:
-            print(verify_kernel(ROOT, args.directory))
+            print(verify_kernel(ROOT, args.directory, baseline=args.baseline))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'ci build: {error}\n')
 

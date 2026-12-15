@@ -70,6 +70,19 @@ class VerifiedKernelTest(unittest.TestCase):
             for name in ci_build.KERNEL_FILES
         ))
 
+    def test_offline_baseline_requires_both_matching_inputs_and_manifest(self):
+        inputs = [ci_build.kernel_source(self.root),
+                  *[ci_build.digest(self.root / name) for name in ci_build.KERNEL_RECIPES]]
+        import json
+        expected = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+        with patch.object(ci_build, 'BASELINE_INPUTS', expected):
+            self.assertEqual(ci_build.baseline_key(self.root), ci_build.BASELINE_KEY)
+            with self.assertRaisesRegex(ValueError, 'baseline'):
+                ci_build.verify_kernel(self.root, self.output, baseline=True)
+            (self.root / 'image/kernel/compile-x86.sh').write_text('different')
+            with self.assertRaisesRegex(ValueError, 'inputs'):
+                ci_build.baseline_key(self.root)
+
     def test_key_ignores_package_order_but_changes_with_packages_and_recipes(self):
         baseline = ci_build.kernel_key(self.root, self.inventory)
         self.inventory.write_bytes(b'make\t4\tarm64\ngcc\t13\tarm64\n')

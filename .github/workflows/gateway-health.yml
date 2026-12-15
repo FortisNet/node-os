@@ -1,0 +1,34 @@
+name: FortisWire gateway health
+on:
+  pull_request:
+    paths:
+      - 'tools/fortiswire/**'
+      - '.github/workflows/gateway-health.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  health:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: node-os
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: FortisNet/node
+          ref: 0fc8ab98403b5d36af114de61888a557e682f203
+          path: node
+          persist-credentials: false
+          sparse-checkout: vpn/tests
+      - name: Exercise enrollment, capacity, policy and discovery
+        working-directory: node-os/tools/fortiswire
+        run: |
+          python3 -B -m unittest test_enrollment test_device_api test_gateway_policy test_gateway_health
+          cd discovery
+          sh -n receipt.sh
+          go vet ./...
+          go test -race -count=1 ./...
+          CGO_ENABLED=0 GOARCH=arm64 go build ./...

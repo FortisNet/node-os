@@ -73,7 +73,15 @@ func main() {
 	var last cpuTimes
 	for {
 		current := readCPU()
-		r, err := client.Post(endpoint, "application/json", bytes.NewReader(heartbeat(key, id, time.Now().Unix(), cpuPercent(last, current))))
+		now := time.Now()
+		cpu := cpuPercent(last, current)
+		var body []byte
+		if path, ok := os.LookupEnv("FORTIS_GATEWAY_HEALTH"); ok {
+			body = healthHeartbeat(key, id, now.Unix(), cpu, readHealth(path, now))
+		} else {
+			body = heartbeat(key, id, now.Unix(), cpu)
+		}
+		r, err := client.Post(endpoint, "application/json", bytes.NewReader(body))
 		last = current
 		status := -1
 		if err == nil {

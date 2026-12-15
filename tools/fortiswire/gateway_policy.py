@@ -56,12 +56,12 @@ def render(config, uplink, public=False):
         rules.extend([
             f'add rule inet fortis input {admission}',
             f'{forward} ip daddr 1.1.1.1 udp dport 53 counter name outbound_dns accept',
+            f'{forward} ip daddr 1.1.1.1 tcp dport 53 counter name outbound_dns accept',
             f'add rule inet fortis forward iifname "{uplink}" oifname "{tun}" ip daddr {source} ct state established accept',
             f'add rule ip fw_exit post {match} masquerade',
         ])
         if public:
             rules.extend([
-                f'{forward} ip daddr 1.1.1.1 tcp dport 53 counter name outbound_dns accept',
                 f'{forward} tcp dport != 53 counter name outbound_tcp accept',
                 f'{forward} udp dport != 53 counter accept',
             ])
@@ -74,6 +74,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     parser.add_argument("uplink")
-    parser.add_argument("--public-transport", action="store_true")
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument("--public-transport", action="store_true", help="alias for --profile internet")
+    policy.add_argument("--profile", choices=["web", "internet"], default="web")
     args = parser.parse_args()
-    print(render(args.config.read_text(), args.uplink, args.public_transport))
+    print(render(args.config.read_text(), args.uplink, args.public_transport or args.profile == "internet"))

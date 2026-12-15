@@ -49,6 +49,14 @@ class ExitPolicyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 render("exit 10.0.0.1 10.0.0.2", name)
 
+    def test_both_profiles_support_dns_fallback_only_to_the_pinned_resolver(self):
+        for public in (False, True):
+            rules = render("exit 10.0.0.1 roam", "eth0", public)
+            for protocol in ("tcp", "udp"):
+                self.assertEqual(rules.count(f"{protocol} dport 53 "), 1)
+                self.assertIn(f"ip daddr 1.1.1.1 {protocol} dport 53 ", rules)
+            self.assertEqual("udp dport != 53" in rules, public)
+
     def test_public_transport_is_explicit(self):
         rules = render("exit 10.0.0.1 10.0.0.2", "eth0", True)
         for protocol in ("tcp", "udp"):
