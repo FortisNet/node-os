@@ -45,10 +45,16 @@ func identity(create bool) ed25519.PrivateKey {
 	}
 	return ed25519.NewKeyFromSeed(seed)
 }
-func heartbeat(key ed25519.PrivateKey, id string, now int64) []byte {
+func heartbeat(key ed25519.PrivateKey, id string, now int64, cpu *int) []byte {
 	msg := "FortisWire node presence v1\n" + id + "\n" + strconv.FormatInt(now, 10)
+	data := map[string]any{"id": id, "time": now}
+	if cpu != nil {
+		data["cpuPercent"] = *cpu
+		msg = "FortisWire node presence v2\n" + id + "\n" + strconv.FormatInt(now, 10) + "\n" + strconv.Itoa(*cpu)
+	}
 	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte(msg)))
-	raw, _ := json.Marshal(map[string]any{"id": id, "time": now, "signature": sig})
+	data["signature"] = sig
+	raw, _ := json.Marshal(data)
 	return raw
 }
 
@@ -64,8 +70,11 @@ func main() {
 	}
 	client := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	previous := 0
+	var last cpuTimes
 	for {
-		r, err := client.Post(endpoint, "application/json", bytes.NewReader(heartbeat(key, id, time.Now().Unix())))
+		current := readCPU()
+		r, err := client.Post(endpoint, "application/json", bytes.NewReader(heartbeat(key, id, time.Now().Unix(), cpuPercent(last, current))))
+		last = current
 		status := -1
 		if err == nil {
 			status = r.StatusCode
@@ -75,6 +84,6 @@ func main() {
 			log.Printf("registration status %d", status)
 			previous = status
 		}
-		time.Sleep(30 * time.Second)
+		time.Sleep(10 * time.Second)
 	}
 }

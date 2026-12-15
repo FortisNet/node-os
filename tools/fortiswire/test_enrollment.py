@@ -53,6 +53,63 @@ class IssuerTests(unittest.TestCase):
         signature = openssl("dgst", "-sha256", "-sign", key, data=transcript)
         return dict(slot=1, challenge=challenge, device=encoded(point), proof=encoded(signature))
 
+    def test_pool_requires_all_grants_and_revokes_original_peers(self):
+        peer = "138.68.172.190"
+        Path("backups").mkdir()
+        Path("failover.json").write_text(json.dumps(dict(
+            primary="127.0.0.1", location="London, UK", backups=[peer])))
+        Path("ext").write_text("basicConstraints=CA:FALSE\nsubjectAltName=DNS:server.test\nextendedKeyUsage=serverAuth\n")
+        openssl("x509", "-req", "-in", "outsider.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+                "-extfile", "ext", "-out", f"backups/{peer}.pem")
+        sent = []
+        def send(message, address=None):
+            sent.append((address, message.split()[0]))
+            if len(sent) == 2:
+                raise OSError()
+            return self.send(message)
+        self.authority.send = send
+        req = self.app_request()
+        with self.assertRaises(ValueError):
+            self.authority.exchange(req)
+        self.assertEqual(self.authority.device(1)["state"], "grant")
+        result = self.authority.exchange(req)
+        body = json.loads(base64.b64decode(result["body"]))
+        self.assertEqual(list(body["backups"]), [peer])
+        self.assertEqual(body["location"], "London, UK")
+        Path("failover.json").unlink()
+        self.request("revoke", fingerprint=self.authority.device(1)["fingerprint"])
+        self.assertEqual(sent[-2:], [(None, b"revoke"), (peer, b"revoke")])
+
+    def test_single_gateway_renewal_ignores_new_pool(self):
+        envelope = self.authority.exchange(self.app_request())
+        body = json.loads(base64.b64decode(envelope["body"]))
+        self.now = body["renewAfter"]
+        Path("failover.json").write_text("{}")
+        renewed = self.authority.exchange(self.app_request(body["nextChallenge"]))
+        self.assertNotIn("backups", json.loads(base64.b64decode(renewed["body"])))
+
+    def test_partial_retirement_still_revokes_current_generation(self):
+        envelope = self.authority.exchange(self.app_request())
+        body = json.loads(base64.b64decode(envelope["body"]))
+        self.now = body["renewAfter"]
+        old = self.request("status")["fingerprint"]
+
+        def partial(message):
+            if message == f"revoke 1 {old}\n".encode():
+                raise OSError()
+            return self.send(message)
+
+        self.authority.send = partial
+        with self.assertRaises(ValueError):
+            self.authority.exchange(self.app_request(body["nextChallenge"]))
+        new = self.request("status")["fingerprint"]
+        with self.assertRaises(ValueError):
+            self.request("revoke", fingerprint=new)
+        self.assertIn(f"revoke 1 {new}\n".encode(), self.messages)
+        self.assertEqual(self.request("status")["state"], "revoke")
+        self.authority.send = self.send
+        self.assertEqual(self.request("retry"), dict(state="revoked"))
+
     def test_passwordless_enrollment(self):
         exchange = self.authority.exchange
         key = openssl("pkey", "-in", "client.key", "-pubout", "-outform", "DER")

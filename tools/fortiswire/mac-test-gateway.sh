@@ -1,5 +1,5 @@
 #!/bin/sh
-# Dedicated, pre-provisioned test host. Forward only authenticated DNS probes.
+# Dedicated, pre-provisioned test host. Restricted FortisWire IPv4 internet exit.
 set -eu
 cd /opt/fw-london
 umask 077
@@ -36,9 +36,10 @@ create table ip fw_london_test
 add chain ip fw_london_test post { type nat hook postrouting priority srcnat; policy accept; }
 insert rule inet fortis input iifname "fwpoint*" drop comment "fw-london-test"
 add rule inet fortis input iifname "eth0" ip saddr $tester ip daddr $local udp dport 41202-41209 counter accept comment "fw-london-test"
-add rule inet fortis forward iifname "fwpoint*" oifname "eth0" ip saddr 192.0.2.0/28 ip daddr 1.1.1.1 udp dport 53 counter accept comment "fw-london-test"
+add rule inet fortis forward iifname "fwpoint*" ip daddr { 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/3 } drop comment "fw-london-test"
+add rule inet fortis forward iifname "fwpoint*" oifname "eth0" ip saddr 192.0.2.0/28 counter accept comment "fw-london-test"
 add rule inet fortis forward iifname "eth0" oifname "fwpoint*" ip daddr 192.0.2.0/28 ct state established,related counter accept comment "fw-london-test"
-add rule ip fw_london_test post iifname "fwpoint*" oifname "eth0" ip saddr 192.0.2.0/28 ip daddr 1.1.1.1 udp dport 53 counter masquerade
+add rule ip fw_london_test post iifname "fwpoint*" oifname "eth0" ip saddr 192.0.2.0/28 counter masquerade
 RULES
 nft -c -f start.nft
 nft -f start.nft

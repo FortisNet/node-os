@@ -120,10 +120,31 @@ Use matching Node and Node OS sources and freshly rebuilt static packages. The o
 
 The Docker internet and emulator tests permit only specified addresses on a private bridge. The tests load the roaming gateway configuration without opening a UDP listener to the public internet. They use disposable credentials. The public firewall is tested separately. A physical carrier handover, public TLS enrollment and external load tests are separate release gates.
 
+### Discovery CPU samples
+
+The discovery agent reads the aggregate CPU row in /proc/stat every ten seconds. The used fraction counts steal as lost capacity and excludes idle and iowait. The first eight fields already include guest time. The v2 signature covers the integer percentage, node ID and timestamp. A first sample, reset or unreadable counter produces a v1 heartbeat with no measurement. No user addresses, packet contents or per-client counters are collected. Upgrade the directory to support both versions before updating the agent.
+
 ## Restricted Mac test gateway
 
 The London test node uses [mac-test-gateway.sh](mac-test-gateway.sh) with a verified static fortiswired package and a dedicated /opt/fw-london chroot. This setup is separate from the base image and PID 1. The chroot holds /fortiswired, /dev/net/tun and /var/lib/fortis/fortiswire (0711). The gateway key stays on that node. Transfer only its P-256 CSR to the test issuer and install the returned server.test certificate and CA. Keep server.key root-owned and 0600.
 
 The dedicated fortis account accepts only the test issuer's pinned public key from the approved website host. Its root-owned authorized_keys uses restrict and a forced doas command. The sole doas grant for that user is /usr/sbin/chroot /opt/fw-london /fortiswired --manage with exact arguments. The issuer verifies the node's SSH host key through the fixed relay. Never use an operator key for this endpoint.
 
-The root supervisor takes the gateway IPv4 and a single approved testing IPv4 as arguments. It permits eight slot ports and only DNS test traffic to 1.1.1.1 through fwpoint interfaces. Its temporary nft rules carry the fw-london-test tag. It requires idle interfaces and forwarding disabled at startup. After verifying the PID in /run/fw-london.pid, send TERM to the supervisor to stop the gateway and restore forwarding. Verify no tagged rules, NAT table or fwpoint interfaces remain. Check the discovery agent independently. Both test processes need restarting after a reboot.
+The root supervisor takes the gateway IPv4 and a single approved testing IPv4 as arguments. It admits UDP 41202–41209 from the approved address. Authenticated fwpoint sessions can reach public IPv4 destinations through eth0 with masquerading. The firewall blocks host input, private networks, link-local metadata and reserved destinations. Only established or related traffic may return. The Mac captures and drops IPv6 for this IPv4 test. Its temporary nft rules carry the fw-london-test tag. It requires idle interfaces and forwarding disabled at startup. After verifying the PID in /run/fw-london.pid, send TERM to the supervisor to stop the gateway and restore forwarding. Verify no tagged rules, NAT table or fwpoint interfaces remain. Check the discovery agent independently. Both test processes need restarting after a reboot.
+
+## Optional same-location recovery
+
+One issuer can provision a pool of up to four gateways. Leave the private issuer directory unchanged for single-gateway operation. For a new pool reserve the same client slots, tunnel addresses and port layout on every gateway. Each gateway needs its own private key and server certificate under the same CA. Register each gateway with identical location text and verify fresh CPU readings and VPN readiness.
+
+Create `failover.json` beside `accounts.json`. The following example uses placeholders for public IPv4 addresses.
+
+```json
+{"primary":"PRIMARY_IP","location":"London, UK","backups":["BACKUP_IP"]}
+```
+
+* Match the primary to the configured gateway. Keep its `server.pem` and `admin.ip` in place.
+* For each backup, put its public server certificate in `backups/BACKUP_IP.pem` and the SSH management IPv4 address in `backups/BACKUP_IP.ip`. Verify its host key independently and pin it in `gateway.hosts`. Authorize the issuer's existing management identity for the restricted gateway command. Keep server private keys on their respective gateways.
+* The issuer checks the CA, serverAuth usage, server.test identity and distinct keys. New profiles carry signed IP-to-certificate mappings. All members must acknowledge grants before a profile is returned. An outage may delay enrollment or renewal. Existing single-server devices retain their original membership on renewal. Revoke and re-enroll to change membership.
+* Revocation targets the original pool even if the configuration changes. Keep the original management destinations, host pins and credentials until outstanding revocations are acknowledged. A pending revoke can leave a disconnected gateway authorized until it receives the operation or the certificate expires. Monitor retries. Never repoint the primary management address while profiles remain outstanding.
+
+Run `python3 -B -m unittest test_enrollment` from this directory. Before enabling a real pool, verify an authenticated failover in staging, the new exit IP, DNS, failed-directory behavior, recovery after a network change, manual disconnect during recovery and revocation on every gateway.

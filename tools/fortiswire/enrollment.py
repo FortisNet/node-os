@@ -1,4 +1,5 @@
-"""Single-gateway enrollment authority. Run as an SSH forced command on a separate issuer host."""
+"""Gateway pool enrollment authority. Run as an SSH forced command on a separate issuer host."""
+from concurrent.futures import ThreadPoolExecutor
 import base64
 import binascii
 import hashlib
@@ -41,13 +42,40 @@ def openssl(*args, data=b""):
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
 
 
-def deliver(message):
+def pool(primary):
+    path = Path("failover.json")
+    if not path.exists():
+        return {}
+    cfg = json.loads(path.read_text())
+    require(cfg["primary"] == primary and isinstance(cfg["location"], str)
+            and 0 < len(cfg["location"]) <= 70 and cfg["location"].strip() == cfg["location"])
+    peers = cfg["backups"]
+    require(isinstance(peers, list) and 1 <= len(peers) <= 3)
+    keys = {openssl("x509", "-in", "server.pem", "-noout", "-pubkey")}
+    pins = {}
+    for peer in peers:
+        addr = ipaddress.IPv4Address(peer)
+        require(str(addr) == peer and addr.is_global and not addr.is_multicast and peer != primary)
+        pem = f"backups/{peer}.pem"
+        openssl("verify", "-CAfile", "ca.pem", "-purpose", "sslserver",
+                "-verify_hostname", "server.test", pem)
+        require(b"TLS Web Server Authentication" in openssl(
+            "x509", "-in", pem, "-noout", "-ext", "extendedKeyUsage"))
+        key = openssl("x509", "-in", pem, "-noout", "-pubkey")
+        require(key not in keys)
+        keys.add(key)
+        pins[peer] = encoded(openssl("x509", "-in", pem, "-outform", "DER"))
+    return dict(location=cfg["location"], backups=pins)
+
+
+def deliver(message, peer=None):
+    admin = Path("admin.ip") if peer is None else Path("backups", str(ipaddress.IPv4Address(peer)) + ".ip")
     # No account input ever becomes an SSH argument, host name or command.
     return subprocess.run(["ssh", "-F", "/dev/null", "-T", "-oBatchMode=yes",
                            "-oIdentitiesOnly=yes", "-oStrictHostKeyChecking=yes",
                            "-oUserKnownHostsFile=./gateway.hosts", "-oGlobalKnownHostsFile=/dev/null",
                            "-oConnectTimeout=5", "-i", "./gateway.identity",
-                           "fortis@" + str(ipaddress.IPv4Address(Path("admin.ip").read_text().strip())),
+                           "fortis@" + str(ipaddress.IPv4Address(admin.read_text().strip())),
                            "doas", "-n", "/usr/libexec/fortis/fortiswired", "--manage"],
                           input=message, capture_output=True, check=True, timeout=15).stdout
 
@@ -254,7 +282,9 @@ class Authority:
                 encoded(openssl("x509", "-in", "server.pem", "-outform", "DER")) == old["server"])
         successor = os.urandom(32)
         profile, pem, fingerprint = self.sign({"slot": slot, "challenge": challenge, "created": now},
-                                               request, old["gateway"], successor)
+                                               request, old["gateway"], successor, include_pool="backups" in old)
+        new = json.loads(decoded(json.loads(profile)["body"], 49152))
+        require(all(old.get(k) == new.get(k) for k in ("location", "backups")))
         # Sign outside the lock. Only the still-active generation may publish.
         with self.db:
             changed = self.db.execute("""UPDATE devices SET challenge=?,created=?,state='grant',
@@ -265,6 +295,29 @@ class Authority:
                             (challenge, successor, row["fingerprint"], slot))
             self.event(self.device(slot), "renew")
         return self.sync(slot, account, challenge, device_only=True)
+
+    def distribute(self, row, message):
+        # Persist membership in the issued envelope. A config edit must never
+        # remove a revocation destination or add an unapproved grant target.
+        body = json.loads(decoded(json.loads(row["profile"])["body"], 49152))
+        expected = b"ok " + message.splitlines(keepends=True)[0]
+        peers = [None, *body.get("backups", {})]
+
+        def acknowledged(peer):
+            try:
+                reply = self.send(message) if peer is None else self.send(message, peer)
+                return reply == expected
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return False
+
+        # One 15-second SSH deadline per round even for a four-gateway pool.
+        # Collect every reply before reducing so failed peers never suppress revokes.
+        if self.send is deliver and len(peers) > 1:
+            with ThreadPoolExecutor(max_workers=len(peers)) as workers:
+                replies = list(workers.map(acknowledged, peers))
+        else:
+            replies = [acknowledged(peer) for peer in peers]
+        return all(replies)
 
     def sync(self, slot, account, challenge, device_only=False):
         # Never hold the database write lock across an SSH round trip.
@@ -277,17 +330,20 @@ class Authority:
             return json.loads(row["profile"])
         require(verb == "grant" or (verb == "revoke" and not device_only))
         mobile = self.mobile(slot)
+        retired = True
         if mobile and mobile["challenge"] == challenge and mobile["previous"]:
             # A revoke during replacement must retire BOTH generations.
             retire = f"revoke {slot} {mobile['previous']}\n".encode("ascii")
-            require(self.send(retire) == b"ok " + retire)
-            with self.db:
-                self.db.execute("UPDATE mobile SET previous=NULL WHERE slot=? AND challenge=?", (slot, challenge))
+            retired = self.distribute(row, retire)
+            require(retired or verb == "revoke")
+            if retired:
+                with self.db:
+                    self.db.execute("UPDATE mobile SET previous=NULL WHERE slot=? AND challenge=?", (slot, challenge))
         current = self.device(slot)
         require(current and current["challenge"] == challenge and current["state"] == verb)
         line = f"{verb} {slot} {row['fingerprint']}\n".encode("ascii")
-        reply = self.send(line + (row["pem"] if verb == "grant" else b""))
-        require(reply == b"ok " + line)
+        applied = self.distribute(row, line + (row["pem"] if verb == "grant" else b""))
+        require(applied and retired)
         state = "active" if verb == "grant" else "revoked"
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -313,7 +369,7 @@ class Authority:
         return failed
 
     @staticmethod
-    def sign(row, request, gateway, successor=None):
+    def sign(row, request, gateway, successor=None, *, include_pool=True):
         device, proof = decoded(request["device"], 91), decoded(request["proof"], 72)
         openssl("verify", "-CAfile", "ca.pem", "-purpose", "sslserver",
                 "-verify_hostname", "server.test", "server.pem")
@@ -331,11 +387,13 @@ class Authority:
         der = openssl("x509", "-outform", "DER", data=pem)
         refresh = {} if successor is None else dict(nextChallenge=encoded(successor),
                                                     renewAfter=row["created"] + RENEW_AFTER)
-        body = json.dumps(dict(**refresh, challenge=encoded(row["challenge"]), gateway=gateway, slot=row["slot"],
+        peers = pool(gateway) if include_pool else {}
+        body = json.dumps(dict(**refresh, **peers, challenge=encoded(row["challenge"]), gateway=gateway, slot=row["slot"],
                                dual=False, client=encoded(der),
                                ca=encoded(openssl("x509", "-in", "ca.pem", "-outform", "DER")),
                                server=encoded(openssl("x509", "-in", "server.pem", "-outform", "DER"))),
                           separators=(",", ":")).encode()
+        require(len(body) <= 36000)
         signature = openssl("dgst", "-sha256", "-sign", "ca.key", data=b"FortisWire iOS profile v1\n" + body)
         return json.dumps(dict(body=encoded(body), signature=encoded(signature))), pem, hashlib.sha256(der).hexdigest()
 
