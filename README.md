@@ -245,6 +245,7 @@ Running hosts receive node releases through the signed update channel.
 | [docs/fortis-did.md](docs/fortis-did.md) | The node's post-quantum identity and the key service that keeps its keys from the node |
 | [OPERATING_SYSTEM.md](OPERATING_SYSTEM.md) | Host architecture and the components Node OS runs and supervises |
 | [image/README.md](image/README.md) | Exactly what is in the images, and why |
+| [Experimental FortisWire kernel interface](tools/fortiswire/kernel-lab/README.md) | Disposable x86-64 Node OS guest with in-kernel AEGIS-128L and a userspace TUN control. Release gateways still run the supervised userspace service. |
 | [FortisWire and the kernel](docs/fortiswire-kernel-check.md) | Driver removal, retained cloud networking, packet path and boot evidence |
 | [docs/kernel.md](docs/kernel.md) | Build and boot the source-pinned Linux kernel used by the VM disk |
 | [docs/sources.md](docs/sources.md) | Upstream source pins, archive verification, and the signed package snapshot |

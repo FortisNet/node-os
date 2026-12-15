@@ -1,6 +1,8 @@
 # How FortisWire uses the Node OS kernel
 
-The x86_64 guest kernel now provides TUN and standard networking for userspace tunnels. Node OS starts no VPN service. The aarch64 and x86_64 containers use the host's kernel. Building a container cannot remove a driver from its host.
+The release x86_64 guest kernel provides TUN and standard networking for userspace tunnels. The VPN gateway requires explicit activation. The aarch64 and x86_64 containers use the host's kernel. Building a container cannot remove a driver from its host.
+
+The [experimental kernel build](../tools/fortiswire/kernel-lab/README.md) adds an encrypted network interface only in an isolated guest. Release images do not contain this driver.
 
 ## What changed in the x86-64 image
 
