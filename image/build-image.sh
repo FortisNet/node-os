@@ -221,8 +221,10 @@ if [ -n "$root_url" ]; then disk_dockerfile=$image_dir/kernel/Dockerfile.root-di
 disk_tools=$(docker build --platform "$tool_platform" -q - < "$disk_dockerfile")
 mkdir -p "$work/boot/kernel" "$work/boot/limine"
 if [ -n "${FORTISWIRE_PACKAGE:-}${FORTISWIRE_MANIFEST_SHA256:-}" ]; then
-  [ "$vm_init" = yes ] && [ "$containers_only" = no ] && [ "$build_architectures" != aarch64 ] ||
-    { echo 'FortisWire requires the x86_64 direct-init VM profile.' >&2; exit 2; }
+  if [ "$vm_init" != yes ] || [ "$containers_only" != no ] || [ "$build_architectures" = aarch64 ]; then
+    echo 'FortisWire requires the x86_64 direct-init VM profile.' >&2
+    exit 2
+  fi
   python3 -B "$image_dir/stage-fortiswire.py" "${FORTISWIRE_PACKAGE:?}" \
     "$work/boot/fortiswire" "${FORTISWIRE_MANIFEST_SHA256:?}"
 fi
