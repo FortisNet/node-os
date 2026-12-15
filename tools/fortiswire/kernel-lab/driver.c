@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Disposable guest only. One ephemeral pair, no routing to a NIC.
+/* Disposable guest only. Two bounded pairs, no routing to a NIC.
  * The test init provisions the two directions exactly once. No live API. */
 #include <linux/etherdevice.h>
 #include <linux/file.h>
@@ -35,28 +35,29 @@ struct fw_state {
 	struct task_struct *reader;
 	struct work_struct sender;
 	struct sk_buff_head pending;
-	unsigned long expires;
+	u64 expires;
 	u32 next, highest;
 	u64 seen;
 	bool spent, server;
+	u32 first_ip;
 	u8 plain[MTU + 6], out[WIRE], in[WIRE + 1], decoded[MTU + 6];
 };
 
 /* The fixture deliberately accepts only unfragmented UDP between two
  * documentation addresses. Check lengths before reading either header. */
-static bool permitted(const u8 *p, unsigned int n, bool from_peer)
+static bool permitted(const struct fw_state *s, const u8 *p, unsigned int n, bool from_peer)
 {
 	return n >= 28 && n <= MTU && p[0] == 0x45 && p[8] && p[9] == IPPROTO_UDP &&
 		get_unaligned_be16(p+2) == n && !(get_unaligned_be16(p+6) & 0xbfff) &&
 		get_unaligned_be16(p+24) == n-20 &&
-		get_unaligned_be32(p+12) == (from_peer ? 0xc0000202 : 0xc0000201) &&
-		get_unaligned_be32(p+16) == (from_peer ? 0xc0000201 : 0xc0000202) &&
+		get_unaligned_be32(p+12) == s->first_ip + from_peer &&
+		get_unaligned_be32(p+16) == s->first_ip + !from_peer &&
 		!ip_compute_csum(p, 20);
 }
 
 static bool active(struct fw_state *s)
 {
-	return time_before(jiffies, s->expires);
+	return ktime_get_ns() < s->expires;
 }
 
 /* Only this work item reserves transmit sequence numbers. Failed sends
@@ -74,7 +75,7 @@ static void transmit(struct work_struct *work)
 
 		if (!active(s) || s->next >= LIMIT || n > MTU ||
 		    skb_copy_bits(skb, 0, s->plain+6, n) ||
-		    !permitted(s->plain+6, n, s->server))
+		    !permitted(s, s->plain+6, n, s->server))
 			goto done;
 		put_unaligned_be32(0x01010000, s->plain);
 		put_unaligned_be16(n, s->plain+4);
@@ -143,7 +144,7 @@ static void receive_one(struct net_device *dev, int bytes)
 	len -= 6;
 	if (get_unaligned_be32(s->decoded) != 0x01010000 ||
 	    get_unaligned_be16(s->decoded+4) != len ||
-	    !permitted(s->decoded+6, len, !s->server) || !active(s))
+	    !permitted(s, s->decoded+6, len, !s->server) || !active(s))
 		return;
 	skb = netdev_alloc_skb_ip_align(dev, len);
 	if (!skb)
@@ -182,7 +183,8 @@ static int start_lab(struct net_device *dev)
 	if (s->spent)
 		return -EKEYREVOKED;
 	s->udp->sk->sk_rcvtimeo = HZ / 10;
-	s->expires = jiffies + 300*HZ;
+	if (!active(s))
+		return -EKEYEXPIRED;
 	s->reader = kthread_run(receiver, dev, "fwlab-rx");
 	if (IS_ERR(s->reader))
 		return PTR_ERR(s->reader);
@@ -228,18 +230,31 @@ static ssize_t install(struct file *file, const char __user *buf, size_t n, loff
 	struct net_device *dev;
 	struct fw_state *s;
 	struct sockaddr_in addr;
-	int err, fd;
+	struct {
+		u64 deadline;
+		int fd;
+		u32 role;
+	} metadata;
+	u64 now;
+	int err;
 
 	if (task_pid_nr(current) != 1 || !capable(CAP_NET_ADMIN) ||
-	    n != 2*sizeof(struct direction) + sizeof(fd))
+	    n != 2*sizeof(struct direction) + sizeof(metadata))
 		return -EPERM;
-	if (copy_from_user(&fd, buf + 2*sizeof(struct direction), sizeof(fd)))
+	if (copy_from_user(&metadata, buf + 2*sizeof(struct direction), sizeof(metadata)))
 		return -EFAULT;
+	now = ktime_get_ns();
+	if (metadata.deadline <= now || metadata.deadline - now > 300ULL * NSEC_PER_SEC)
+		return -EKEYEXPIRED;
+	if (metadata.role != (installed & 1))
+		return -EINVAL;
 #ifdef CONFIG_ARM64
 	/* The matched ARM comparison uses both ends of one session. */
-	if (installed >= 2)
+	if (installed >= 4)
 		return -EBUSY;
-	dev = alloc_netdev(sizeof(*s), installed ? "lab2" : "lab1", NET_NAME_UNKNOWN, setup);
+	dev = alloc_netdev(sizeof(*s), "lab%d", NET_NAME_ENUM, setup);
+	if (dev)
+		snprintf(dev->name, IFNAMSIZ, "lab%u", installed + 1);
 #else
 	if (installed)
 		return -EBUSY;
@@ -248,7 +263,9 @@ static ssize_t install(struct file *file, const char __user *buf, size_t n, loff
 	if (!dev)
 		return -ENOMEM;
 	s = netdev_priv(dev);
-	s->server = installed != 0;
+	s->server = metadata.role;
+	s->first_ip = 0xc0000201 + (installed & 2);
+	s->expires = metadata.deadline;
 	INIT_WORK(&s->sender, transmit);
 	skb_queue_head_init(&s->pending);
 	err = -EFAULT;
@@ -258,7 +275,7 @@ static ssize_t install(struct file *file, const char __user *buf, size_t n, loff
 	err = -EINVAL;
 	if (!memcmp(s->tx.key, s->rx.key, 16))
 		goto fail;
-	s->udp = sockfd_lookup(fd, &err);
+	s->udp = sockfd_lookup(metadata.fd, &err);
 	if (!s->udp)
 		goto fail;
 	err = -EINVAL;
