@@ -1,0 +1,9 @@
+*
+!device_api.py
+!enrollment.py
+!issue-device.sh
+!service
+service/*
+!service/nginx.conf
+!service/sshd_config
+!service/enrollment_ssh_config

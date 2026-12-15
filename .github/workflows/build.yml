@@ -214,7 +214,7 @@ jobs:
     name: Images
     needs: [plan, orchestrator, kernel]
     if: needs.plan.outputs.images == 'yes'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
       artifact-id: ${{ steps.image-artifact.outputs.artifact-id }}
@@ -242,6 +242,11 @@ jobs:
         with:
           name: x86-kernel
           path: dist/kernel/verified
+      - name: Enable ARM64 library build and known-answer test on the x86 image runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static binfmt-support
+          grep -q '^enabled' /proc/sys/fs/binfmt_misc/qemu-aarch64
       - name: Build the disk and containers from pinned signed runtime inputs
         id: build
         timeout-minutes: 30

@@ -15,11 +15,16 @@ test -c /dev/net/tun
 ip route show default | grep -q 'dev eth0 '
 nft list chain inet fortis forward | grep -q 'policy drop'
 ! grep -qi ':A0F2 ' /proc/net/udp || exit 1
-pid= applied=
+pid=''
+applied=''
+jail=''
+managed=${3:-0}
 cleanup() {
   trap - EXIT
   set +e
   if test -n "$pid"; then kill "$pid"; wait "$pid"; fi
+  if test -n "$jail"; then rm -rf "$jail"; fi
+  rm -f server.key
   if test -n "$applied"; then
     echo 0 >"$uplink"
     for chain in input forward; do
@@ -31,10 +36,22 @@ cleanup() {
     echo "delete table ip $tag" >>remove.nft
     nft -f remove.nft || exit 1
   fi
-  rm -f server.key
 }
 trap cleanup EXIT
 trap 'exit 1' HUP TERM INT
+if test "$managed" = 1; then
+  # /run is nodev. Give this instance a private root and only the TUN
+  # character device. Never touch the node's persistent device registry.
+  mkdir -m 700 "/.$tag"
+  jail=/.$tag
+  d=$jail/var/lib/fortis/fortiswire
+  mkdir -p "$d" "$jail/dev/net"
+  chmod 711 "$d"
+  mknod "$jail/dev/net/tun" c 10 200
+  cp fortiswired "$jail/"
+  cp ca.pem server.pem server.key "$d/"
+  printf "exit %s %s\n" "$local_ip" "$client_ip" >"$d/gateway.conf"
+fi
 cat >add.nft <<RULES
 insert rule inet fortis input iifname "fwpoint0" drop comment "$tag"
 add rule inet fortis input iifname "eth0" ip saddr $client_ip ip daddr $local_ip udp dport 41202 counter accept comment "$tag"
@@ -51,7 +68,11 @@ nft -f add.nft
 applied=yes
 echo 1 >"$uplink"
 start_worker() {
-  FORTIS_DISPOSABLE_LAB=yes ./fortiswired --exit "$local_ip" 41202 "$client_ip" &
+  if test "$managed" = 1; then
+    chroot "$jail" /fortiswired --gateway &
+  else
+    FORTIS_DISPOSABLE_LAB=yes ./fortiswired --exit "$local_ip" 41202 "$client_ip" &
+  fi
   pid=$!
 }
 start_worker

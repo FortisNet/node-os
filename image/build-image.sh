@@ -36,6 +36,8 @@
 # FORTIS_VM_NO_APK=1 selects the state-volume VM and containers without on-host APK.
 # FORTIS_VM_BUSYBOX=1 selects the reduced BusyBox from the signed snapshot.
 # With no profile flags, build the APK-free state-volume image with reduced BusyBox.
+# FORTISWIRE_PACKAGE and FORTISWIRE_MANIFEST_SHA256 together add a signed
+# gateway only to the x86_64 VM. It remains disabled until provisioned.
 # FORTIS_RUNTIME_SNAPSHOT points to a local signed candidate for APK-free
 # qualification. Builds from it are marked as modified. In this mode only,
 # FORTIS_RUNTIME_ARCH can narrow a build to aarch64 or x86_64.
@@ -218,6 +220,14 @@ disk_dockerfile=$image_dir/kernel/Dockerfile.disk
 if [ -n "$root_url" ]; then disk_dockerfile=$image_dir/kernel/Dockerfile.root-disk; fi
 disk_tools=$(docker build --platform "$tool_platform" -q - < "$disk_dockerfile")
 mkdir -p "$work/boot/kernel" "$work/boot/limine"
+if [ -n "${FORTISWIRE_PACKAGE:-}${FORTISWIRE_MANIFEST_SHA256:-}" ]; then
+  if [ "$vm_init" != yes ] || [ "$containers_only" != no ] || [ "$build_architectures" = aarch64 ]; then
+    echo 'FortisWire requires the x86_64 direct-init VM profile.' >&2
+    exit 2
+  fi
+  python3 -B "$image_dir/stage-fortiswire.py" "${FORTISWIRE_PACKAGE:?}" \
+    "$work/boot/fortiswire" "${FORTISWIRE_MANIFEST_SHA256:?}"
+fi
 
 if [ "$vm_init" = yes ] && [ "$build_architectures" != aarch64 ]; then
   init_tools=$(docker build --platform linux/amd64 -q - < "$image_dir/kernel/Dockerfile.init")
@@ -271,7 +281,14 @@ case "$architecture" in
   x86_64) platform=linux/amd64 ;;
   aarch64) platform=linux/arm64 ;;
 esac
+# Reuse the checked x86 library for the VM and container in this build only.
+if [ ! -d "$work/libaegis-$architecture" ]; then
+  sh "$image_dir/libaegis/build.sh" "$architecture" "$work/libaegis-$architecture"
+fi
 output_name=fortis-node-os-$architecture-$short.qcow2
+if [ "$2" = yes ] && [ -n "${FORTISWIRE_PACKAGE:-}" ]; then
+  output_name=fortis-node-os-$architecture-$short-fortiswire-$(printf %.12s "$FORTISWIRE_MANIFEST_SHA256").qcow2
+fi
 container_name=fortis-node-os-$architecture-$short.docker.tar.gz
 container_tag=fortis-node-os:$short-$architecture
 if [ "$2" = no ]; then output_name=${container_name%.docker.tar.gz}.container; fi
@@ -388,6 +405,7 @@ if [ "$vm_no_apk" = yes ] && [ -z "$runtime_snapshot" ]; then
   mkdir -p "$apk_legacy_keys"
 fi
 docker run --rm --platform "$tool_platform" --network none \
+  -v "$work/libaegis-$architecture:/aegis:ro" \
   -v "$snapshot:/snapshot:ro" \
   -v "$lock:/image.lock:ro" \
   -v "$apk_public_key:/apk-project.pub:ro" \
@@ -455,6 +473,11 @@ docker run --rm --platform "$tool_platform" --network none \
       install -m 755 /image/files/grow-root.sh /mnt/root/usr/libexec/fortis/grow-root.sh
       if [ "$USE_VM_INIT" = yes ]; then
         install -m 755 /boot-artifacts/fortis-init /image/files/vm-start.sh /mnt/root/usr/libexec/fortis/
+        if [ -f /boot-artifacts/fortiswire/fortiswired ]; then
+          install -m 755 /boot-artifacts/fortiswire/fortiswired /mnt/root/usr/libexec/fortis/
+          install -d -m 755 /mnt/root/usr/share/fortis/fortiswire
+          install -m 644 /boot-artifacts/fortiswire/OpenSSL-LICENSE.txt /boot-artifacts/fortiswire/SHA256SUMS* /mnt/root/usr/share/fortis/fortiswire/
+        fi
         install -m 755 /image/files/vm-sandbox.sh /mnt/root/usr/libexec/fortis/
         install -m 644 /image/files/vm-mdev.conf /mnt/root/etc/mdev.conf
         if [ "$USE_VM_PROVISION" = yes ]; then
@@ -519,6 +542,18 @@ docker run --rm --platform "$tool_platform" --network none \
     if [ "$CONTAINER_ONLY" = yes ] && [ "$USE_HOST_NO_APK" = yes ]; then
       printf "container_os_updates=image-replacement\n" >> /mnt/root/etc/fortis-image
     fi
+    if [ -f /mnt/root/usr/share/fortis/fortiswire/SHA256SUMS ]; then
+      manifest=$(sha256sum /mnt/root/usr/share/fortis/fortiswire/SHA256SUMS | cut -d" " -f1)
+      printf "fortiswire_manifest_sha256=%s\n" "$manifest" >> /mnt/root/etc/fortis-image
+    fi
+    (cd /aegis && sha256sum -c SHA256SUMS)
+    dest=/mnt/root/usr/lib/libaegis.so.0
+    test ! -e "$dest" && test ! -L "$dest" || exit 1
+    install -m 755 /aegis/libaegis.so.0 "$dest"
+    install -d -m 755 /mnt/root/usr/share/fortis/libaegis
+    install -m 644 /aegis/LICENSE /aegis/provenance /mnt/root/usr/share/fortis/libaegis/
+    cmp /aegis/libaegis.so.0 "$dest"
+    printf "libaegis_sha256=%s\n" "$(sha256sum "$dest" | cut -d" " -f1)" >> /mnt/root/etc/fortis-image
     chmod 644 /mnt/root/etc/fortis-image
     for path in /usr/bin/crun /usr/sbin/nft /usr/libexec/fortis/native-controller \
       /usr/libexec/fortis/fortis-keyd /usr/sbin/fortis \

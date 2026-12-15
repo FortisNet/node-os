@@ -1,0 +1,10 @@
+Host issuer
+    HostName issuer
+    User enrollment
+    IdentityFile /run/web/issuer.identity
+    UserKnownHostsFile /run/web/issuer.hosts
+    GlobalKnownHostsFile /dev/null
+    StrictHostKeyChecking yes
+    IdentityAgent none
+    ClearAllForwardings yes
+    RequestTTY no

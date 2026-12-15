@@ -419,3 +419,11 @@ manager, on the running host, whether the database still matches the files.
 | [packages.remove](packages.remove) | What is taken out, with reasons |
 | [packages.why](packages.why) | Why each remaining package is there |
 | [readme_packages.py](readme_packages.py) | Writes the table above from those two files and the built image; `make verify` checks it |
+
+### Default AEGIS shared library
+
+The x86_64 disk and both container architectures include musl-linked libaegis 0.9.1 at `/usr/lib/libaegis.so.0`. The image builder stages it separately after verifying the signed base root. Find its SHA-256 in `/etc/fortis-image` and its license and source provenance in `/usr/share/fortis/libaegis/`. This is an image component, updated through image replacement. Existing installations need a new image to receive it.
+
+The [build recipe](libaegis/build.sh) verifies the pinned source archive, compiles without network access and runs a known-answer encryption, decryption and invalid-tag test against the stripped shared library. Docker needs target execution support for each requested architecture. For example, enable ARM64 binfmt on an x86 host building both containers. For a standalone test run `sh image/libaegis/build.sh aarch64 "$(mktemp -d)"` or substitute `x86_64`.
+
+Installing the library enables AEGIS-128L for dynamically linked applications. It does not change the cipher negotiated by an existing statically linked gateway, launch a VPN listener or require a kernel crypto module.

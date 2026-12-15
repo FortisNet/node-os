@@ -1,5 +1,7 @@
 # Local FortisWire internet test
 
+For operator enrollment, certificate revocation, the exit firewall and PID 1 tests, see the [managed gateway guide](../../docs/fortiswire-managed-gateway.md).
+
 Use a trusted Node OS package archive without wireguard-tools, the sibling Node and Flutter checkouts, Docker Desktop with Linux TUN, and the existing local build images `fortis-kernel-toolchain-qualification:20261202` and `fortis-node-native-build:local-aarch64`. The Node checkout needs its pinned OpenSSL 3.5.10 source archive. From the Node OS checkout on Apple Silicon run
 
 ```sh
@@ -10,6 +12,18 @@ FW_FLUTTER_TEST=1 ../vpn/tool/fortiswire-internet.command
 The image includes the package root, base layout and BusyBox links. It uses Docker's kernel. This test covers userspace, the repository firewall with temporary rules, and transient static workers. It does not boot the cloud image or install a service. The test loads the firewall only inside a new gateway container. Never load this ruleset into the host namespace. There are no published ports. The client has only an internal network, while the gateway has a second network for internet traffic.
 
 For Linux-only checks, run `sh tools/fortiswire/internet-test.sh STATIC_PACKAGE LOCAL_IMAGE` using the matching architecture and the output from `sh vpn/point/build-static.sh aarch64 NEW_DIRECTORY` in Node. The script checks DNS and web forwarding counters, disconnect, reconnection and peer loss. The interactive launcher skips forced peer loss. Disposable sessions expire after four minutes and containers after 30 minutes.
+
+## Persistent SSH trust for staging
+
+Keep each verified host public key in a dedicated file under `~/.ssh` with mode 0600. A Git worktree or release output directory can disappear during cleanup. On the London test Mac use `ssh fortiswire-london`. Its alias and both local launchers use the same file. For scripts that take explicit arguments, set
+
+```sh
+export PINNED_HOSTS="$HOME/.ssh/fortiswire-london.known_hosts"
+export SSH_IDENTITY="$HOME/.ssh/digitalocean_id_ed25519"
+ssh-keygen -lf "$PINNED_HOSTS"
+```
+
+After a rebuild verify the droplet name and IP in DigitalOcean. Compare the ED25519 fingerprint with the **Fortis SSH host key** line in the recovery console boot messages, or run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` from a trusted console shell. Replace the dedicated file only after an exact match. Keep strict checking enabled and preserve unrelated known hosts.
 
 ## Temporary cloud test
 
@@ -73,7 +87,7 @@ For the Linux internet test, `FW_SHARED_GATEWAY=yes` selects shared admission, `
 
 ### Device issuance and direct Linux client checks
 
-Run `sh tools/fortiswire/test-issue-device.sh` with OpenSSL 3. The local Android issuer takes a fresh 32-byte challenge from the host, a P-256 public key and a signature from the emulator. It consumes the challenge file before signature verification and issues a one-day client certificate with a fixed identity. Only this certificate is pinned for the device. Keep each issuer directory private and single-use. The test covers issuance, replay, changed challenges, wrong signatures and malformed input. This is local authorization through the disposable harness. A public registration endpoint would need separate account authentication, device registration, limits and revocation.
+Run `sh tools/fortiswire/test-issue-device.sh` with OpenSSL 3 and Python 3. The local Android and iOS issuer takes a fresh 32-byte challenge from the host, a P-256 public key and a signature from the device. The issuer accepts a challenge for ten minutes based on the original file modification time on the trusted operator host. It requires a filesystem with hard links and rejects future timestamps. It atomically claims the challenge before signature verification and issues a one-day client certificate with a fixed identity. Only this certificate is pinned for the device. Keep each issuer directory private and single-use. The test covers issuance, concurrent claims, expiry, replay, changed challenges, wrong signatures and malformed input. This is local authorization through the disposable harness. A public registration endpoint would need separate account authentication, device registration, limits and revocation.
 
 Run `FW_DESKTOP_TEST=yes FW_SHARED_GATEWAY=yes FW_PUBLIC_TRANSPORT=yes sh tools/fortiswire/internet-test.sh "$PACKAGE" "$NODE_OS_IMAGE"` with the static package and ARM64 image. The client container gets CHOWN to set socket ownership plus SETUID and SETGID to run the caller unprivileged. The gateway gets none of those extra capabilities. This exercises the Linux control path with a Python caller. The Flutter window needs a separate Linux environment.
 
@@ -96,3 +110,65 @@ The Linux exit check in `internet-test.sh` now requires the paired Node checkout
 ### Check Android traffic during temporary suspension
 
 On a connected local emulator with `FW_PUBLIC_TRANSPORT=yes`, enter `recovery` after any continuous stream has finished. The [recovery check](check-mobile-recovery.sh) uses the separate probe app. It requires the VPN transport, expected default routes and configured DNS, then tests an IPv4 TCP connection to port 80 without sending HTTP data. The check suspends the disposable slot, waits for gateway interface removal, requires a failed TCP connection and restores the slot. It requires a fresh gateway admission, another successful TCP connection and the same Android interface index throughout. A timeout without the routing and admission checks would be inconclusive. This test does not cover physical-network changes or the app process being killed.
+
+### Managed qualification paths
+
+Run the [isolated HTTPS and SSH stack](../../docs/fortiswire-mobile-enrollment.md#isolated-service-qualification) and [offline PID 1 reboot test](../../docs/fortiswire-managed-gateway.md#optional-vm-packaging-and-reboot-test) separately.
+
+For an authorized, dedicated staging droplet only, set `FW_MANAGED_TEST=1` on the five-argument staging-test.sh command with Linux client and server packages. The harness creates a temporary chroot, registry, TUN and source-restricted forwarding rules. A local test issuer advances its clock, replaces the pinned client and tests public DNS and HTTPS through the gateway. Revocation must remove the route while UDP 41202 remains bound. Verify the final cleanup message. This test uses privileged staging SSH, leaves the installed OS in place and does not deploy a public enrollment origin.
+
+### Android offline recovery
+
+Start the sibling VPN launcher with `FW_PUBLIC_TRANSPORT=yes sh tool/fortiswire-android.sh --local` from the VPN checkout. Once the emulator verifies HTTPS, enter **outage** for 50 seconds in airplane mode or **recovery** for a gateway suspension. Both require a successful independent TCP probe before and after, a failed probe during the interruption, the original VPN interface index and fresh gateway admission. Only use the disposable FortisLab emulator. The local relay keeps the source address stable.
+
+### Authenticated roaming qualification
+
+Use matching Node and Node OS sources and freshly rebuilt static packages. The opt-in service configuration is in the [managed gateway guide](../../docs/fortiswire-managed-gateway.md#authenticated-roaming).
+
+* In Node, run `FW_ROAM_TEST=dynamic FW_MANAGED_TEST=1 FW_POOL_TEST=1 FW_SHARED_GATEWAY=yes sh vpn/point/linux-test.sh` for mixed fixed and roaming slots, a wrong pin and revocation after a source change.
+* In Node OS, run `FW_ROAM_TEST=dynamic FW_MANAGED_TEST=1 FW_FLUTTER_TEST=1 sh tools/fortiswire/internet-test.sh "$ARM64_PACKAGE" fortis-node-os:fortiswire-exit-aarch64` for the managed exit, DNS policy and the Linux Flutter control tests.
+* Set `FW_ROAM_TEST=dynamic` on the managed-boot.sh command with a matching x86_64 package to load the roaming firewall rules and check persistent revocation over two offline boots.
+* From the VPN checkout, run `FW_ROAM_TEST=dynamic FW_MANAGED_TEST=1 FW_PUBLIC_TRANSPORT=yes sh tool/fortiswire-android.sh --local` and accept the emulator VPN prompt. Connect within three minutes. The automated check takes the emulator offline, changes relay address, checks the gateway UDP peer and revokes the device.
+
+The Docker internet and emulator tests permit only specified addresses on a private bridge. The tests load the roaming gateway configuration without opening a UDP listener to the public internet. They use disposable credentials. The public firewall is tested separately. A physical carrier handover, public TLS enrollment and external load tests are separate release gates.
+
+### Discovery CPU samples
+
+The discovery agent reads the aggregate CPU row in /proc/stat every ten seconds. The used fraction counts steal as lost capacity and excludes idle and iowait. The first eight fields already include guest time. The v2 signature covers the integer percentage, node ID and timestamp. A first sample, reset or unreadable counter produces a v1 heartbeat with no measurement. No user addresses, packet contents or per-client counters are collected. Upgrade the directory to support both versions before updating the agent.
+
+## Restricted Mac test gateway
+
+The London test node uses [mac-test-gateway.sh](mac-test-gateway.sh) with a verified static fortiswired package and a dedicated /opt/fw-london chroot. This setup is separate from the base image and PID 1. The chroot holds /fortiswired, /dev/net/tun and /var/lib/fortis/fortiswire (0711). The gateway key stays on that node. Transfer only its P-256 CSR to the test issuer and install the returned server.test certificate and CA. Keep server.key root-owned and 0600.
+
+The dedicated fortis account accepts only the test issuer's pinned public key from the approved website host. Its root-owned authorized_keys uses restrict and a forced doas command. The sole doas grant for that user is /usr/sbin/chroot /opt/fw-london /fortiswired --manage with exact arguments. The issuer verifies the node's SSH host key through the fixed relay. Never use an operator key for this endpoint.
+
+The root supervisor takes the gateway IPv4 and a single approved testing IPv4 as arguments. It admits UDP 41202–41209 from the approved address. Authenticated fwpoint sessions can reach public IPv4 destinations through eth0 with masquerading. The firewall blocks host input, private networks, link-local metadata and reserved destinations. Only established or related traffic may return. The Mac captures and drops IPv6 for this IPv4 test. Its temporary nft rules carry the fw-london-test tag. It requires idle interfaces and forwarding disabled at startup. After verifying the PID in /run/fw-london.pid, send TERM to the supervisor to stop the gateway and restore forwarding. Verify no tagged rules, NAT table or fwpoint interfaces remain. Check the discovery agent independently. Both test processes need restarting after a reboot.
+
+## Optional same-location recovery
+
+One issuer can provision a pool of up to four gateways. Leave the private issuer directory unchanged for single-gateway operation. For a new pool reserve the same client slots, tunnel addresses and port layout on every gateway. Each gateway needs its own private key and server certificate under the same CA. Register each gateway with identical location text and verify fresh CPU readings and VPN readiness.
+
+Create `failover.json` beside `accounts.json`. The following example uses placeholders for public IPv4 addresses.
+
+```json
+{"primary":"PRIMARY_IP","location":"London, UK","backups":["BACKUP_IP"]}
+```
+
+* Match the primary to the configured gateway. Keep its `server.pem` and `admin.ip` in place.
+* For each backup, put its public server certificate in `backups/BACKUP_IP.pem` and the SSH management IPv4 address in `backups/BACKUP_IP.ip`. Verify its host key independently and pin it in `gateway.hosts`. Authorize the issuer's existing management identity for the restricted gateway command. Keep server private keys on their respective gateways.
+* The issuer checks the CA, serverAuth usage, server.test identity and distinct keys. New profiles carry signed IP-to-certificate mappings. All members must acknowledge grants before a profile is returned. An outage may delay enrollment or renewal. Existing single-server devices retain their original membership on renewal. Revoke and re-enroll to change membership.
+* Revocation targets the original pool even if the configuration changes. Keep the original management destinations, host pins and credentials until outstanding revocations are acknowledged. A pending revoke can leave a disconnected gateway authorized until it receives the operation or the certificate expires. Monitor retries. Never repoint the primary management address while profiles remain outstanding.
+
+Run `python3 -B -m unittest test_enrollment` from this directory. Before enabling a real pool, verify an authenticated failover in staging, the new exit IP, DNS, failed-directory behavior, recovery after a network change, manual disconnect during recovery and revocation on every gateway.
+
+## AEGIS-128L qualification
+
+Run `sh tools/fortiswire/check-aegis.sh arm64` and `sh tools/fortiswire/check-aegis.sh amd64` from Node OS with the matching sibling Node checkout. The build fetches a pinned libaegis source and Alpine build dependencies. The test container runs with networking disabled except loopback, no capabilities and no TUN. Confirm that the output explicitly reports AEGIS. A fallback-only result does not qualify the accelerated path. Emulation only checks functionality.
+
+This exercises the experimental Linux userspace transport with disposable credentials. It does not boot Node OS or change the stock image, kernel configuration, signed packages or gateway. No kernel crypto driver is required. See the [experimental wire specification](../../../node/docs/protocol/specification.md#isolated-aegis-128l-experiment).
+
+### Temporary London direct UDP test
+
+Use the [Android test launcher](../../../vpn/DEVELOPMENT.md#direct-london-udp-exit-test) with a newly built strict AEGIS gateway. This test targets the existing London NAT setup only. It needs eth0 forwarding already enabled, the existing fwpoint forwarding restrictions and masquerade rule, free UDP 41212 and an unused fwpoint10 interface. It adds a uniquely tagged input rule for the SSH client's verified source IP and starts one time-limited process from a private tmpfs directory. Only fwpoint10 gets a temporary forwarding setting. Teardown checks for removal of the listener, interface, tagged firewall rule and credentials. Existing listeners and host forwarding settings must stay untouched.
+
+The optional [one-hour Android test](../../../vpn/DEVELOPMENT.md#one-hour-android-stability-and-leak-test) uses a 4,200-second process alarm instead of the usual 150 seconds. Its temporary input drop precedes established-flow acceptance and matches only the verified test source, London destination, eth0 and UDP 41212. The supervisor removes it after 15 seconds. Both test rules carry the unique directory tag so the exit trap can remove either. Check the drop counter and the final cleanup result. A missing SSH session or a process alarm alone does not prove cleanup.

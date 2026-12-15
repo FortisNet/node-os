@@ -11,6 +11,7 @@ def bridge(udp, reader, writer, local, alternate=None):
     # across the Docker pipe. Bit 15 is local framing only.
     sources = [None, None]
     recent = 1
+    switch = os.environ.get("FW_SWITCH_FILE") if os.environ.get("FW_ROAM_TEST") == "dynamic" else None
     inputs = [reader, udp]
     if alternate is not None:
         inputs.append(alternate)
@@ -25,7 +26,12 @@ def bridge(udp, reader, writer, local, alternate=None):
             packet, source = endpoint.recvfrom(65536)
             if 0 < len(packet) <= 1500:
                 if local:
-                    lane = sources.index(source) if source in sources else 1 - recent
+                    if switch:
+                        if packet[0] == 22:
+                            recent = int(os.path.exists(switch))
+                        lane = recent
+                    else:
+                        lane = sources.index(source) if source in sources else 1 - recent
                     sources[lane] = source
                     recent = lane
                 header = (lane << 15) | len(packet)
@@ -56,6 +62,9 @@ if __name__ == "__main__":
         if len(sys.argv) == 2:
             sock.connect((sys.argv[1], 41202))
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as alternate:
+                if os.path.exists("/run/fw/alternate-source"):
+                    with open("/run/fw/alternate-source", encoding="ascii") as address:
+                        alternate.bind((address.read(), 0))
                 alternate.connect((sys.argv[1], 41202))
                 bridge(sock, sys.stdin.buffer, sys.stdout.buffer, False, alternate)
         else:
