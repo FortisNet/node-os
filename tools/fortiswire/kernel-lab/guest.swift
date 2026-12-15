@@ -7,7 +7,7 @@ final class Runner: NSObject, VZVirtualMachineDelegate {
     init(_ args: [String]) throws {
         let loader = VZLinuxBootLoader(kernelURL: URL(fileURLWithPath: args[1]))
         loader.initialRamdiskURL = URL(fileURLWithPath: args[2])
-        loader.commandLine = "console=hvc0 panic=-1 rdinit=/init fortiswire_lab=1 fwtest=" + args[3]
+        loader.commandLine = "console=hvc0 panic=-1 rdinit=/init fwtest=" + args[3]
         let port = VZVirtioConsoleDeviceSerialPortConfiguration()
         port.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: nil,
                                                            fileHandleForWriting: .standardOutput)

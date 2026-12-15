@@ -13,7 +13,7 @@ for trial in 1 2 3; do
     for mode in $modes; do
       log="$out/$mode-$trial-$size.log"
       "$out/native" "$out/Image" "$out/ramdisk" "$mode,$trial,$size" >"$log" 2>&1 || { tail -25 "$log" >&2; exit 1; }
-      grep -q 'fwlab: AEGIS-128L KAT passed' "$log"
+      grep -q 'fortiswire: AEGIS-128L KAT passed' "$log"
       grep -q '^NATIVE-PASS' "$log"
       if grep -E 'NATIVE-FAIL|BUG:|Kernel panic|Oops:|WARNING:' "$log" >&2; then exit 1; fi
       grep "^$mode,$trial," "$log" | tr -d '\r' >>"$csv"

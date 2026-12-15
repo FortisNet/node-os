@@ -21,9 +21,10 @@ for option in 64BIT MMU PRINTK BUG MULTIUSER POSIX_TIMERS \
   scripts/config -e "$option"
 done
 scripts/config --set-val NR_CPUS 4
-mkdir drivers/net/fwlab
-cp /lab/Makefile /lab/driver.c /lab/crypto.[ch] /out/gen/upstream.h drivers/net/fwlab/
-echo "obj-y += fwlab/" >> drivers/net/Makefile
+cmp /out/gen/upstream.h /driver/upstream.h
+mkdir drivers/net/fortiswire
+cp /driver/Makefile /driver/driver.c /driver/crypto.[ch] /driver/upstream.h drivers/net/fortiswire/
+echo "obj-y += fortiswire/" >> drivers/net/Makefile
 if test "${SANITIZE:-0}" = 1; then
   scripts/config -e DEBUG_KERNEL -e KASAN -e KASAN_GENERIC -e KASAN_OUTLINE -e UBSAN -e UBSAN_BOUNDS
 fi

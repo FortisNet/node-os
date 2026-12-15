@@ -10,3 +10,6 @@ image/busybox/patches/*.patch -whitespace
 image/crun/argp-gnu89-inline.patch -whitespace
 image/busybox/bbsuid.c -whitespace
 image/busybox/files/* -whitespace
+
+# Retain the exact terminating whitespace from the MIT libaegis source slice.
+image/kernel/fortiswire/upstream.h whitespace=-blank-at-eof

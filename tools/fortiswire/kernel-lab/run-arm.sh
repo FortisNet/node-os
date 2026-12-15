@@ -23,7 +23,7 @@ codesign --sign - --entitlements guest.entitlements "$out/native"
 docker build -t fw-lab-cross:local - <"$root/image/kernel/Dockerfile" >&2
 docker build -t fortiswire-compare:local - <"$vpn/bench/Dockerfile.compare" >&2
 docker run --rm --network none -e SANITIZE="${SANITIZE:-0}" -v "$archive:/src.tar.xz:ro" \
-  -v "$lab:/lab:ro" -v "$out:/out" fw-lab-cross:local sh /lab/arm-kernel.sh >&2
+  -v "$lab:/lab:ro" -v "$root/image/kernel/fortiswire:/driver:ro" -v "$out:/out" fw-lab-cross:local sh /lab/arm-kernel.sh >&2
 sh arm-peer.sh "$vpn" "$out" >&2
 sh arm-disk.sh "$out" >&2
 shasum -a 256 "$out/Image" "$out/arm.config" "$out/compare" "$out/fortiswire" >&2

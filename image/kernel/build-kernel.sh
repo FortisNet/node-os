@@ -32,6 +32,7 @@ trap 'rm -rf -- "$stage"' EXIT
 
 docker run --rm --init --network none \
   -v "$archive:/kernel.tar.xz:ro" \
+  -v "$here/fortiswire:/fortiswire:ro" \
   -v "$here/config.x86_64:/kernel.config:ro" \
   -v "$here/compile-x86.sh:/kernel-cc:ro" \
   -v "$stage:/artifacts" \
@@ -48,6 +49,9 @@ docker run --rm --init --network none \
     mkdir /tmp/linux
     tar -xf /kernel.tar.xz -C /tmp/linux --strip-components=1
     cd /tmp/linux
+    mkdir drivers/net/fortiswire
+    cp /fortiswire/Makefile /fortiswire/crypto.c /fortiswire/crypto.h /fortiswire/driver.c /fortiswire/upstream.h drivers/net/fortiswire/
+    echo "obj-y += fortiswire/" >> drivers/net/Makefile
     cp /kernel.config .config
     make "$@" olddefconfig
     if ! cmp -s /kernel.config .config; then
@@ -56,12 +60,14 @@ docker run --rm --init --network none \
       exit 1
     fi
     make "$@" -j"$BUILD_JOBS" bzImage
+    grep -q " fortiswire_init$" System.map
     make "$@" -s kernelrelease > /artifacts/kernel.release
     cp arch/x86/boot/bzImage /artifacts/bzImage
     {
       printf "toolchain=%s\n" "$TOOLCHAIN_ID"
       printf "source_sha256=%s\n" "$(sha256sum /kernel.tar.xz | cut -d " " -f 1)"
       printf "config_sha256=%s\n" "$(sha256sum /kernel.config | cut -d " " -f 1)"
+      printf "fortiswire_sha256=%s\n" "$(cd drivers/net/fortiswire && sha256sum Makefile crypto.c crypto.h driver.c upstream.h | sha256sum | cut -d " " -f 1)"
     } > /artifacts/kernel.provenance
     cd /artifacts
     sha256sum bzImage kernel.release kernel.provenance > SHA256SUMS

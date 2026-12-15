@@ -60,7 +60,7 @@ class VerifiedKernelTest(unittest.TestCase):
         (self.output / 'kernel.release').write_text('6.18.66-fortis\n')
         config = ci_build.digest(self.root / 'image/kernel/config.x86_64')
         (self.output / 'kernel.provenance').write_text(
-            f'toolchain=sha256:{"a" * 64}\nsource_sha256={ci_build.kernel_source(self.root)}\nconfig_sha256={config}\n',
+            f'toolchain=sha256:{"a" * 64}\nsource_sha256={ci_build.kernel_source(self.root)}\nconfig_sha256={config}\nfortiswire_sha256={ci_build.fortiswire_digest(self.root)}\n',
         )
         self.write_checksums()
 
@@ -69,6 +69,18 @@ class VerifiedKernelTest(unittest.TestCase):
             f'{hashlib.sha256((self.output / name).read_bytes()).hexdigest()}  {name}\n'
             for name in ci_build.KERNEL_FILES
         ))
+
+    def test_driver_inputs_are_part_of_provenance_and_cache(self):
+        for filename in ci_build.FORTISWIRE:
+            with self.subTest(filename=filename):
+                source = self.root / 'image/kernel/fortiswire' / filename
+                current = source.read_bytes()
+                key = ci_build.kernel_key(self.root, self.inventory)
+                source.write_bytes(current + b' ')
+                self.assertNotEqual(ci_build.kernel_key(self.root, self.inventory), key)
+                with self.assertRaisesRegex(ValueError, 'provenance'):
+                    ci_build.verify_kernel(self.root, self.output)
+                source.write_bytes(current)
 
     def test_offline_baseline_requires_both_matching_inputs_and_manifest(self):
         inputs = [ci_build.kernel_source(self.root),

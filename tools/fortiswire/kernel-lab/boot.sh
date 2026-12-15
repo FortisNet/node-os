@@ -3,11 +3,11 @@
 set -eu
 umask 077
 test "$#" = 3
-flag=fortiswire_lab=1
+flag=
 cpu=max
 case "$3" in
   tun|kernel) order=$3 ;;
-  disabled) order=gated; flag= ;;
+  disabled) order=gated; flag=fortiswire=off ;;
   no-aes) order=gated; cpu=max,-aes ;;
   *) exit 2 ;;
 esac
@@ -31,12 +31,12 @@ docker run --rm --network none --cap-drop ALL -v "$out/bzImage:/kernel:ro" \
 if grep -E 'BUG:|Kernel panic|WARNING:|Oops:' "$out/guest.log"; then exit 1; fi
 if test "$3" = disabled || test "$3" = no-aes; then
   grep -Fq 'FWLAB-ABSENT' "$out/guest.log"
-  if grep -E 'fwlab:|FWLAB-RTT|FWLAB-PASS|FWLAB-FAIL' "$out/guest.log"; then exit 1; fi
+  if grep -E 'fortiswire:|FWLAB-RTT|FWLAB-PASS|FWLAB-FAIL' "$out/guest.log"; then exit 1; fi
   echo "FWLAB-GATED $3"
   exit 0
 fi
 if grep -F 'FWLAB-FAIL' "$out/guest.log"; then exit 1; fi
 test "$(grep -c '^FWLAB-RTT,' "$out/guest.log")" = 4
-grep -F 'fwlab: AEGIS-128L KAT passed' "$out/guest.log"
+grep -F 'fortiswire: AEGIS-128L KAT passed' "$out/guest.log"
 grep -F 'FWLAB-RTT,' "$out/guest.log"
 grep -F 'FWLAB-PASS'  "$out/guest.log"

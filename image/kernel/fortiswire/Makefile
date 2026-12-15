@@ -1,4 +1,4 @@
-# Only included in a disposable source tree. SIMD must stay out of the driver.
+# SIMD must stay out of the driver.
 obj-y += driver.o crypto.o
 ifeq ($(CONFIG_ARM64),y)
 CFLAGS_REMOVE_crypto.o += $(CC_FLAGS_NO_FPU)

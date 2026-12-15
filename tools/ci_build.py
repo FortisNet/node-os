@@ -19,7 +19,9 @@ CHECKS_ONLY_FILES = {
     b'CHANGELOG.md', b'CLOUD_PROVIDERS_REQUIREMENTS.md', b'CODE_OF_CONDUCT.md',
     b'CONTRIBUTING.md', b'GOVERNANCE.md', b'OPERATING_SYSTEM.md', b'README.md', b'SECURITY.md',
 }
+FORTISWIRE = ('Makefile', 'crypto.c', 'crypto.h', 'driver.c', 'upstream.h')
 KERNEL_RECIPES = (
+    *(f'image/kernel/fortiswire/{name}' for name in FORTISWIRE),
     'image/kernel/Dockerfile', 'image/kernel/build-kernel.sh',
     'image/kernel/compile-x86.sh', 'image/kernel/config.x86_64', 'image/kernel/forbidden.why',
     'image/kernel/hardware.why', 'image/kernel/required.why', 'tools/kernel_config.py', 'tools/fetch_sources.py',
@@ -51,6 +53,12 @@ def pr_images():
 def digest(path):
     with path.open('rb') as file:
         return hashlib.file_digest(file, 'sha256').hexdigest()
+
+
+def fortiswire_digest(root):
+    directory = root / 'image/kernel/fortiswire'
+    manifest = ''.join(f'{digest(directory/name)}  {name}\n' for name in FORTISWIRE)
+    return hashlib.sha256(manifest.encode('ascii')).hexdigest()
 
 
 def kernel_source(root):
@@ -106,7 +114,7 @@ def verify_kernel(root, directory, *, baseline=False):
     config = digest(root / 'image/kernel/config.x86_64')
     provenance = (directory / 'kernel.provenance').read_text(encoding='ascii')
     if not re.fullmatch(
-        f'toolchain=sha256:{HEX}\nsource_sha256={kernel_source(root)}\nconfig_sha256={config}\n',
+        f'toolchain=sha256:{HEX}\nsource_sha256={kernel_source(root)}\nconfig_sha256={config}\nfortiswire_sha256={fortiswire_digest(root)}\n',
         provenance,
     ):
         raise ValueError('kernel artifact provenance differs from the pinned source or configuration')

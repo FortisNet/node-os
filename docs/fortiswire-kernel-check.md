@@ -1,8 +1,10 @@
 # How FortisWire uses the Node OS kernel
 
-The release x86_64 guest kernel provides TUN and standard networking for userspace tunnels. The VPN gateway requires explicit activation. The aarch64 and x86_64 containers use the host's kernel. Building a container cannot remove a driver from its host.
+The [x86-64 VM build](../image/kernel/build-kernel.sh) links the [FortisWire driver](../image/kernel/fortiswire) into Linux by default. It preserves TUN, UDP and provider networking. Containers use their host's kernel. Previously signed images are unchanged.
 
-The [experimental kernel build](../tools/fortiswire/kernel-lab/README.md) adds an encrypted network interface only in an isolated guest. Release images do not contain this driver.
+On AES-capable CPUs Linux checks AEGIS-128L before registering the root-only control device. The boot argument `fortiswire=off` disables registration. No interface, public listener or route starts automatically. The current driver accepts fresh, privileged loopback sessions on a fixed IPv4 UDP route. It protects one packet per record. See the [guest tests](../tools/fortiswire/kernel-lab/README.md).
+
+The standalone fixed-route worker prefers AEGIS-128L for eligible peers and can authenticate up to four queued packets together. The managed internet gateway uses its own userspace DTLS service and requires explicit activation.
 
 ## What changed in the x86-64 image
 
@@ -11,13 +13,13 @@ Commit `6212ed4` changed the [release config](../image/kernel/config.x86_64). Th
 | Layer | Change | Consequence |
 |---|---|---|
 | Kernel driver | `CONFIG_WIREGUARD=y` became unset. Its debug option disappeared. | The VM image no longer provides the WireGuard driver. |
-| Kernel crypto | Kconfig dropped `CONFIG_CRYPTO_LIB_CHACHA20POLY1305`, `CONFIG_CRYPTO_LIB_CURVE25519`, `CONFIG_CRYPTO_LIB_CURVE25519_ARCH` and `CONFIG_CRYPTO_LIB_CURVE25519_GENERIC`. | Those kernel selections were dependencies of the retired driver. OpenSSL supplies FortisWire cryptography independently in userspace. |
+| Kernel crypto | Kconfig dropped `CONFIG_CRYPTO_LIB_CHACHA20POLY1305`, `CONFIG_CRYPTO_LIB_CURVE25519`, `CONFIG_CRYPTO_LIB_CURVE25519_ARCH` and `CONFIG_CRYPTO_LIB_CURVE25519_GENERIC`. | Those kernel selections were dependencies of the retired driver. The built-in FortisWire path uses AEGIS-128L. The managed gateway uses OpenSSL in userspace. |
 | Virtual interface | Kept `CONFIG_TUN=y`, `CONFIG_INET=y`, `CONFIG_IPV6=y` and `CONFIG_NET_NS=y`. | The gateway can create a temporary IP interface. The default exit carries IPv4. The optional exit/2 also carries IPv6 inside IPv4 DTLS. |
 | UDP | Kept normal UDP sockets and `CONFIG_NET_UDP_TUNNEL=y`. | FortisWire uses a normal UDP socket. The supervised benchmark can also use UDP segmentation and receive aggregation. The exit client sends individual records. |
 | Forwarding | Kept `CONFIG_NETFILTER`, `CONFIG_NF_TABLES`, `CONFIG_NF_CONNTRACK`, `CONFIG_NF_NAT`, `CONFIG_NFT_NAT` and `CONFIG_NFT_MASQ` built in. | The test gateway can permit selected traffic and translate client addresses. Building support does not switch on forwarding or grant access. |
 | Cloud hardware | The removal diff changed no network or storage driver. | VirtIO, ENA, gVNIC, Hyper-V networking and NVMe remain available. See [hardware rationale](../image/kernel/hardware.why) and the [provider matrix](../CLOUD_PROVIDERS_REQUIREMENTS.md). |
 
-### Follow a packet
+### Follow a managed internet gateway packet
 
 1. The client routes an inner IP packet to TUN. The userspace worker checks the packet, encrypts it and sends a UDP datagram to the gateway.
 2. The gateway worker authenticates the record, checks the leased source and destination policy, and writes the inner packet to `fwpoint0`.
@@ -134,3 +136,9 @@ The optional [routed IPv6 check](../tools/fortiswire/routed-v6.sh) exercises for
 The direct kernel runner passed virtio block, virtio SCSI and NVMe with Linux 6.18.66-fortis, kernel SHA-256 `1aa0c79916476d2babe3b518070e043eb07c0019b7e6d3ac88abe535e7f2fa8b`. The original VM root archive was unavailable. The temporary disk used a container export of the cached x86_64 Node OS test root `fortis-node-os:fortiswire-exit-x86_64` (image ID `sha256:663b23950f345ea7d12c8ea2f0f738c25f3686359ca35f460fa858d35b751a70`) plus the runner's own init, credentials and fresh x86-64 test binaries. These were offline kernel boots without a NIC. The guest checked the absence of WireGuard and exercised TUN and local packet fixtures. The release VM package set, normal initialization, provider hardware, firmware boot and release signatures were outside this run.
 
 The [Android stream test](../tools/fortiswire/README.md#android-ipv6-and-uninterrupted-tcp) ran separately with the Docker host kernel. The Android client kept one TCP connection through scheduled renewal using a routed IPv6 endpoint behind the gateway. The QEMU guest did not carry this traffic. No kernel configuration was changed.
+
+### Default build verification, 15 December 2026
+
+The standard x86-64 build produced Linux 6.18.66-fortis with SHA-256 `96022094ad43d86f26116bf6b44180710436c5fd1e6813ff85a1064b0dd7a8ca`. The driver input manifest digest was `38cb0396cb80e8730ae94ae118f6b276a8b0f1f8867575c6e33c905e8ffcc7c2`. CI's local verifier accepted the kernel, configuration and driver provenance.
+
+Four QEMU boots without an opt-in flag passed the AEGIS-128L vector, DTLS handoff, bidirectional UDP at 13 sizes, replay rejection and shutdown checks. Two negative boots confirmed that the control device was absent with AES instructions disabled and with the explicit boot opt-out. The separate native ARM64 research kernel passed five KASAN and UBSAN checks for lease isolation, stress, mixed bursts, small and large packets. These boots used disposable roots. The managed service and cloud provider images were not deployed.

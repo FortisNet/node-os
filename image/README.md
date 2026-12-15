@@ -420,6 +420,10 @@ manager, on the running host, whether the database still matches the files.
 | [packages.why](packages.why) | Why each remaining package is there |
 | [readme_packages.py](readme_packages.py) | Writes the table above from those two files and the built image; `make verify` checks it |
 
+### FortisWire in the x86-64 VM kernel
+
+The [default build](kernel/build-kernel.sh) links [FortisWire](kernel/fortiswire) into Linux and records the driver source digest in kernel.provenance. AEGIS-128L is the driver's only record cipher. The control device appears on supported CPUs after the self-test unless disabled with `fortiswire=off`. No gateway or route is enabled by the build. See [the supported scope](../docs/fortiswire-kernel-check.md).
+
 ### Default AEGIS shared library
 
 The x86_64 disk and both container architectures include musl-linked libaegis 0.9.1 at `/usr/lib/libaegis.so.0`. The image builder stages it separately after verifying the signed base root. Find its SHA-256 in `/etc/fortis-image` and its license and source provenance in `/usr/share/fortis/libaegis/`. This is an image component, updated through image replacement. Existing installations need a new image to receive it.

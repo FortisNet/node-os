@@ -185,7 +185,7 @@ static int start_lab(struct net_device *dev)
 	s->udp->sk->sk_rcvtimeo = HZ / 10;
 	if (!active(s))
 		return -EKEYEXPIRED;
-	s->reader = kthread_run(receiver, dev, "fwlab-rx");
+	s->reader = kthread_run(receiver, dev, "fortiswire-rx");
 	if (IS_ERR(s->reader))
 		return PTR_ERR(s->reader);
 	s->spent = true;
@@ -258,7 +258,7 @@ static ssize_t install(struct file *file, const char __user *buf, size_t n, loff
 #else
 	if (installed)
 		return -EBUSY;
-	dev = alloc_netdev(sizeof(*s), "fwlab0", NET_NAME_UNKNOWN, setup);
+	dev = alloc_netdev(sizeof(*s), "fortiswire0", NET_NAME_UNKNOWN, setup);
 #endif
 	if (!dev)
 		return -ENOMEM;
@@ -301,16 +301,17 @@ fail:
 }
 static const struct file_operations control_ops = { .write = install };
 static struct miscdevice control = {
-	.minor = MISC_DYNAMIC_MINOR, .name = "fwlab", .fops = &control_ops, .mode = 0600,
+	.minor = MISC_DYNAMIC_MINOR, .name = "fortiswire", .fops = &control_ops, .mode = 0600,
 };
-static bool lab;
-static int __init enable_lab(char *unused)
+static bool enabled = true;
+static int __init disable_fortiswire(char *unused)
 {
-	lab = !*unused;
+	if (!*unused)
+		enabled = false;
 	return 1;
 }
-__setup("fortiswire_lab=1", enable_lab);
-static int __init fwlab_init(void)
+__setup("fortiswire=off", disable_fortiswire);
+static int __init fortiswire_init(void)
 {
 	/* Same draft 15 A.2.2 test vector as the userspace library. */
 	static const u8 key[16] = {0x10, 1}, nonce[16] = {0x10, 0, 2};
@@ -320,7 +321,7 @@ static int __init fwlab_init(void)
 	u8 out[32], recovered[16], plain[16] = {};
 	int err;
 
-	if (!lab || !has_aes())
+	if (!enabled || !has_aes())
 		return 0;
 	kernel_fpu_begin();
 	err = fw_seal(out, plain, 16, NULL, 0, nonce, key);
@@ -328,7 +329,7 @@ static int __init fwlab_init(void)
 	kernel_fpu_end();
 	if (err || memcmp(expected, out, 32) || memcmp(plain, recovered, 16))
 		return -EKEYREJECTED;
-	pr_info("fwlab: AEGIS-128L KAT passed\n");
+	pr_info("fortiswire: AEGIS-128L KAT passed\n");
 	return misc_register(&control);
 }
-late_initcall(fwlab_init);
+late_initcall(fortiswire_init);
