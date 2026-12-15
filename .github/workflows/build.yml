@@ -162,7 +162,8 @@ jobs:
       - name: Identify the kernel inputs and resolved toolchain packages
         id: inputs
         run: |
-          toolchain=$(docker build -q - < image/kernel/Dockerfile)
+          docker build --progress=plain --iidfile "$RUNNER_TEMP/kernel-toolchain.id" - < image/kernel/Dockerfile
+          toolchain=$(cat "$RUNNER_TEMP/kernel-toolchain.id")
           docker run --rm --network none "$toolchain" dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\n' > "$RUNNER_TEMP/kernel-packages.tsv"
           key=$(python3 tools/ci_build.py kernel-key "$RUNNER_TEMP/kernel-packages.tsv")
           echo "key=fortis-x86-kernel-v1-${RUNNER_ARCH}-$key" >> "$GITHUB_OUTPUT"
