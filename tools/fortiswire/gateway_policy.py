@@ -15,7 +15,7 @@ def render(config, uplink, public=False):
     if len(config.encode()) > 4096:
         raise ValueError("gateway configuration exceeds registry limit")
     mode, local, *peers = config.split()
-    if mode != "exit" or not 1 <= len(peers) <= 32 or local in peers:
+    if mode not in ("exit", "paid-exit") or not 1 <= len(peers) <= 32 or local in peers:
         raise ValueError("expected exit, local IPv4 and 1 to 32 peer IPv4 addresses")
     # Only a whole slot can request roaming. Never interpret an invalid
     # address, an empty list, or a wildcard as permission to roam.

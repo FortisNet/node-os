@@ -102,3 +102,7 @@ sh tools/fortiswire/managed-boot.sh "$KERNEL_DIR" "$ROOT_ARCHIVE" "$X86_PACKAGE"
 ```
 
 The test uses a disposable signing key for the package and rejects a modified binary. Two offline QEMU boots share one temporary filesystem. The first verifies disabled startup, enables the supervised listener and revokes a grant. The second checks that the old grant stays denied, accepts a replacement and stops the listener when disabled. Expect MANAGED-REVOKED and MANAGED-RECOVERED. This exercises PID 1 with a test startup job. A signed cloud disk still needs boot, upgrade and rollback qualification with preserved denial records.
+
+## FortisNet Account qualification
+
+With the matching node build, paid-exit preserves the existing exit firewall rules and adds signed lease enforcement in fortiswired. Paid-private is for isolated gateway tests and cannot render an Internet exit policy. The additional command `fortiswired --leases` requires a separate restricted publisher identity and a root-owned lease.pub in the managed state directory. Keep the issuer's --manage identity separate. A certificate alone cannot activate a paid slot. See the sibling account-page/docs/operations.md for the public key format, rollout checks and incident handling. This feature does not enable the service in the stock image.
