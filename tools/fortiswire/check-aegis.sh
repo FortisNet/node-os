@@ -21,7 +21,11 @@ openssl version
 cmake -S /src -B lib -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
 cmake --build lib -j4
 sh /vpn/tests/credentials.sh
-c++ -O2 -std=c++20 -I/vpn/include -DFW_AEGIS_LOOPBACK -I/src/src/include \
-  /vpn/tests/aegis.cpp lib/libaegis.a -lssl -lcrypto -o test-aegis
-./test-aegis
+for mode in compatible strict; do
+  set --
+  if test "$mode" = strict; then set -- -DFW_REQUIRE_AEGIS; fi
+  c++ -O2 -std=c++20 -I/vpn/include -DFW_AEGIS_LOOPBACK "$@" -I/src/src/include \
+    /vpn/tests/aegis.cpp lib/libaegis.a -lssl -lcrypto -o test-aegis
+  ./test-aegis
+done
 '
