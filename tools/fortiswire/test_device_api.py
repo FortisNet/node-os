@@ -31,8 +31,10 @@ class ApiTests(unittest.TestCase):
     def https_post(self, raw):
         # Disposable CA and loopback only. Require trust and the correct server SAN.
         server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_tls.minimum_version = ssl.TLSVersion.TLSv1_3
         server_tls.load_cert_chain("server.pem", "server.key")
         client_tls = ssl.create_default_context(cafile="ca.pem")
+        client_tls.minimum_version = ssl.TLSVersion.TLSv1_3
         with make_server("127.0.0.1", 0, device_api.application) as server:
             server.base_environ["HTTPS"] = "on"
             server.socket = server_tls.wrap_socket(server.socket, server_side=True)
@@ -41,6 +43,7 @@ class ApiTests(unittest.TestCase):
             worker.start()
             with socket.create_connection(server.server_address, timeout=10) as sock:
                 with client_tls.wrap_socket(sock, server_hostname="server.test") as tls:
+                    self.assertEqual(tls.version(), "TLSv1.3")
                     tls.sendall(b"POST /api/enroll HTTP/1.0\r\nHost: server.test\r\n"
                                 b"Content-Type: application/json\r\nContent-Length: " +
                                 str(len(raw)).encode() + b"\r\n\r\n" + raw)
