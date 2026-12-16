@@ -17,7 +17,7 @@ migration. Approve the DID and public identity through a trusted channel.
 2. On the issuer run `/opt/fortis/health EXPECTED_EXIT CANARY_ADMIN_IP GATEWAY_ADMIN_IP`
    in the private issuer directory every ten seconds without overlapping.
    The C++23 binary reads accounts.json and counts unassigned slots in
-   registry.sqlite3 read-only. Revoked slots stay reserved.
+   registry.sqlite3 read-only. Revoked slots stay reserved unless the issuer recycling policy below is enabled.
 3. Provision independent SSH keys canary.identity and receipt.identity
    in the issuer state directory with mode 0600. Pin the two management
    hosts in health.hosts after independent verification. Restrict each
@@ -43,3 +43,69 @@ receiver acknowledges a snapshot only after the gateway accepts it.
 
 For rollback disable advertising before reverting either binary. Preserve
 issuer reservations and revocations.
+
+## London paid gateway with a dedicated monitor
+
+The signed directory entry uses the verified Node agent and a pinned DID.
+The agent signs the same record with ML-DSA-87, SQIsign-V and secp256k1.
+Run only one agent. Remove the legacy directory override, preserve the
+approved public identity and use the registration service provided by init.
+The London 0.9.0 installation uses a supervised startup hook instead.
+An HTTP 204 acknowledges the update. Check for increasing timestamps and
+a matching DID on GET /api/nodes with X-Fortis-Details set to 1.
+
+The London gateway has 32 UDP listeners from 41202 through 41233.
+Each slot is bound to a distinct device certificate. Slot 32 is the
+monitor, with gateway TUN fwpoint31 and client address 192.0.2.33.
+The issuer must set monitorSlot to 32 and list only 1 through 31 in
+automaticSlots and the automatic account map. The advertised free count
+is the number of unallocated customer slots. A disconnected device with
+a valid reservation continues to occupy its slot. The count is independent
+of CPU load and does not predict throughput.
+
+Build the monitor image from tools/fortiswire with
+`docker build -f discovery/Dockerfile -t fortis-monitor:renew32 .`.
+Build fortis-link from the corresponding FortisWire revision. Use a
+dedicated client certificate signed by the gateway CA with clientAuth
+and DNS SAN client.test. Keep its private key in the monitor directory.
+Pin the DER SHA-256 fingerprint with the authenticated gateway management
+command for slot 32. Configure the same fingerprint and a bounded expiry
+in the account publisher. Verify the signed lease reaches the gateway.
+
+The [London units](london/) assume the Docker names, interface, management
+relay and network addresses of the staging hosts. Review them before use.
+The monitor container uses a separate bridge namespace and must run as PID 1.
+Mount only client.key, client.pem, ca.pem and server.pem under /identity.
+Never mount issuer keys, a host network namespace or a Docker socket there.
+
+```sh
+docker run -d --name fortis-london-monitor --restart unless-stopped --read-only --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun --security-opt no-new-privileges --pids-limit 12 --memory 48m -v /opt/fortis-monitor/private:/identity:ro -v /opt/fortis-monitor/fortis-link:/bin/fortis-link:ro fortis-monitor:renew32 138.68.172.190
+```
+
+The client supervises a nonpersistent TUN and requests a clean close after
+210 seconds. The restart policy starts the next session. The health timer
+binds DNS and HTTPS to that TUN every six seconds. The issuer receives the
+bounded result over stdin, counts free slots and forwards a receipt over
+pinned SSH. In this mode the relay uses the fortis user with a dedicated
+key restricted to the receipt command and a fixed source IP. The forced
+command on London ends in `fortis-receipt 138.68.172.190 eth0 32`.
+It checks forwarding, default drop and masquerading before publishing.
+Never issue a receipt from CPU, process presence or registration alone.
+
+### Retiring a device
+
+Set recycleRevoked to true only on an issuer with fingerprint-bound
+gateway revocation. Run `/opt/fortis/issuer /srv/issuer --recycle` as the
+issuer user. The London timer runs every minute. Bootstrap also checks for
+eligible slots. A pending revoke, incomplete rotation or missing matching
+revoked event keeps a slot unavailable. Retry pending revocations separately.
+The issuer commits retirement of the device key digest, old certificate
+fingerprint and event history in the same transaction as slot release.
+The retirement sequence invalidates earlier unclaimed tickets for the slot.
+Keep the retired table, event history and gateway deny files during recovery.
+
+For rollback stop the timers and withdraw registration first. Disable new
+enrollment before reducing capacity. Check for active assignments above
+the old limit. Retain all grants and denials, restore the previous service
+configuration and verify the live lease revision before advertising.
+Do not roll back a database over newer revocations.

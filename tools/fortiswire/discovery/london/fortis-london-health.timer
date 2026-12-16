@@ -1,0 +1,8 @@
+[Unit]
+Description=Sample the London FortisWire path
+[Timer]
+OnBootSec=10
+OnUnitActiveSec=6
+AccuracySec=500ms
+[Install]
+WantedBy=timers.target

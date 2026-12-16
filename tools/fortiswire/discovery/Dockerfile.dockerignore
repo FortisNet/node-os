@@ -1,0 +1,9 @@
+*
+!service
+service/*
+!service/common.h
+!discovery
+discovery/*
+!discovery/monitor.cpp
+!discovery/canary.cpp
+!discovery/receipt.cpp

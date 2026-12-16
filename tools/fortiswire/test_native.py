@@ -128,3 +128,53 @@ class NativeIssuer(unittest.TestCase):
             backups=[backup],location="London, UK")))
         (self.root/"backups"/(backup+".pem")).write_bytes((self.root/"server.pem").read_bytes())
         self.call(self.request(),ok=False)
+
+    def test_recycle_after_ack_only(self):
+        self.policy["recycleRevoked"] = True
+        self.configure()
+        req = self.request()
+        stale = self.request(key="alternate.key")
+        self.call(req)
+        old = self.call(dict(action="status", slot=1), "automatic")["fingerprint"]
+        revoke = dict(action="revoke", slot=1, fingerprint=old)
+        (self.root/"offline").touch()
+        self.call(revoke, "automatic", False)
+        self.call(dict(device=stale["device"]), ok=False)
+        (self.root/"offline").unlink()
+        self.call({}, "--retry-revocations")
+        fresh = self.request(key="alternate.key")
+        self.call(stale, ok=False)
+        self.call(req, ok=False)
+        self.call(dict(device=req["device"]), ok=False)
+        self.call(fresh)
+        self.call(revoke, "automatic", False)
+        self.call(req, ok=False)
+        self.assertEqual(self.call(dict(action="status", slot=1), "automatic")["state"], "active")
+
+    def test_reserved_monitor(self):
+        self.policy["monitorSlot"] = 1
+        self.configure()
+        self.call(dict(device=base64.b64encode(
+            self.ssl("pkey","-in","client.key","-pubout","-outform","DER")).decode()), ok=False)
+
+    def test_recycle_job_requires_matching_ack_and_opt_in(self):
+        self.call(self.request())
+        old = self.call(dict(action="status", slot=1), "automatic")["fingerprint"]
+        self.call(dict(action="revoke", slot=1, fingerprint=old), "automatic")
+        self.call({}, "--recycle")
+        db = sqlite3.connect(self.root/"registry.sqlite3")
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT state FROM devices").fetchone(), ("revoked",))
+        self.policy["recycleRevoked"] = True
+        self.configure()
+        with db:
+            db.execute("UPDATE events SET fingerprint=NULL WHERE operation='revoked'")
+        self.call({}, "--recycle")
+        self.assertEqual(db.execute("SELECT count(*) FROM retired").fetchone(), (0,))
+        with db:
+            db.execute("UPDATE events SET fingerprint=? WHERE operation='revoked'", (old,))
+        self.call({}, "--recycle")
+        self.call({}, "--recycle")
+        self.assertEqual(db.execute("SELECT fingerprint FROM retired").fetchall(), [(old,)])
+        for table in ("automatic", "mobile", "devices"):
+            self.assertEqual(db.execute("SELECT count(*) FROM "+table).fetchone(), (0,))
