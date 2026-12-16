@@ -43,9 +43,9 @@ Server('/run/app/http.sock', Handler).serve_forever()
 '''
 
 
-def python_image():
+def python_image(image='python-v1'):
     """A runtime image made from this container's Python: the interpreter, its library and what they load."""
-    root = Path('/opt/fortis-sandboxes/images/python-v1/rootfs')
+    root = Path('/opt/fortis-sandboxes/images') / image / 'rootfs'
     for directory in ('', 'proc', 'tmp', 'dev', 'work', 'run/app', 'usr/bin', 'usr/lib'):
         (root / directory).mkdir(parents=True, exist_ok=True)
     for link in ('lib', 'lib64', 'bin'):

@@ -1,9 +1,12 @@
 *
-!device_api.py
-!enrollment.py
-!issue-device.sh
 !service
 service/*
 !service/nginx.conf
 !service/sshd_config
 !service/enrollment_ssh_config
+!service/common.h
+!service/certificates.h
+!service/store.h
+!service/api.cpp
+!service/issuer.cpp
+!service/health.cpp

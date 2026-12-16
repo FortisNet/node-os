@@ -1,9 +1,8 @@
 {
   "schemaVersion": 2,
   "id": "example-job",
-  "image": "python-v1",
+  "image": "native-v1",
   "args": [
-    "/usr/bin/python3",
     "/bundle"
   ],
   "cpuLimitMillicores": 100,

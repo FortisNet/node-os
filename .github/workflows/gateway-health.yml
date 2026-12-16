@@ -32,8 +32,17 @@ jobs:
         working-directory: node-os/tools/fortiswire
         run: |
           python3 -B -m unittest test_enrollment test_device_api test_gateway_policy test_gateway_health
-          cd discovery
-          sh -n receipt.sh
-          go vet ./...
-          go test -race -count=1 ./...
-          CGO_ENABLED=0 GOARCH=arm64 go build ./...
+          sudo apt-get update
+          sudo apt-get install -y nlohmann-json3-dev libssl-dev libsqlite3-dev libcurl4-openssl-dev
+          c++ -std=c++23 -Wall -Wextra -Werror service/mock_gateway.cpp -o "$RUNNER_TEMP/mock"
+          c++ -std=c++23 -pthread -DFORTIS_TEST_SSH="\"$RUNNER_TEMP/mock\"" service/issuer.cpp -lcrypto -lsqlite3 -o "$RUNNER_TEMP/issuer-test"
+          FORTIS_TEST_ISSUER="$RUNNER_TEMP/issuer-test" python3 -B -m unittest test_native
+          c++ -std=c++23 discovery/monitor.cpp -lcrypto -lcurl -o "$RUNNER_TEMP/monitor"
+          "$RUNNER_TEMP/monitor" --self-test
+          c++ -std=c++23 -Wall -Wextra -Werror discovery/receipt.cpp -o "$RUNNER_TEMP/receipt"
+          "$RUNNER_TEMP/receipt" --self-test
+          docker build -f service/Dockerfile --target api -t fortiswire-api:ci .
+          docker build -f service/Dockerfile --target issuer -t fortiswire-issuer:ci .
+          for name in api issuer; do
+            docker run --rm --entrypoint /bin/sh "fortiswire-$name:ci" -c '! command -v python3 && ! command -v go'
+          done

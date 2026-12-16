@@ -1,4 +1,4 @@
-"""Gateway pool enrollment authority. Run as an SSH forced command on a separate issuer host."""
+"""Offline reference model for tests only. Never deploy this module."""
 from concurrent.futures import ThreadPoolExecutor
 import base64
 import binascii
@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 
-ISSUE = Path(__file__).resolve().with_name("issue-device.sh")
+ISSUE = Path(__file__).resolve().parents[1] / "issue-device.sh"
 TTL = 600
 RENEW_AFTER = 18 * 3600
 

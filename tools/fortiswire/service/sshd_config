@@ -11,4 +11,4 @@ PermitUserRC no
 MaxSessions 1
 MaxStartups 8:30:20
 LoginGraceTime 10
-ForceCommand /usr/bin/python3 -I /opt/fortis/enrollment.py /srv/issuer --device
+ForceCommand /opt/fortis/issuer /srv/issuer --device
