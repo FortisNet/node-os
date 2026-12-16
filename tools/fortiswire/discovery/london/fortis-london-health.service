@@ -1,0 +1,12 @@
+[Unit]
+Description=Verify FortisWire DNS and HTTPS egress and publish measured spare slots
+After=docker.service
+Requires=docker.service
+[Service]
+Type=oneshot
+TimeoutStartSec=17
+ExecStart=/bin/bash -eo pipefail -c 'docker exec fortis-london-monitor /bin/monitor fwpoint0 138.68.172.190 | docker exec -i -u 10002 -w /srv/issuer fortis-vpn-page-issuer-1 /opt/fortis/health 138.68.172.190 --stdin 172.29.249.4'
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

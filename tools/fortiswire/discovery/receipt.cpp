@@ -109,7 +109,10 @@ int main(int argc, char** argv) try {
     test();
     return 0;
   }
-  require(argc == 3 && geteuid() == 0);
+  require((argc == 3 || argc == 4) && geteuid() == 0);
+  const auto slot = argc == 4 ? number(argv[3]) : 1;
+  require(slot >= 1 && slot <= 32);
+  const auto tunnel = "fwpoint" + std::to_string(slot - 1);
   alarm(10);
   string iface = argv[2];
   require(iface != "lo" && !iface.starts_with("fwpoint") &&
@@ -123,7 +126,7 @@ int main(int argc, char** argv) try {
   input.resize(std::cin.gcount());
   auto data = receipt(input, argv[1], time(nullptr));
   require(access("/etc/fortis/fortiswire.enabled", F_OK) == 0 &&
-          forwarding(iface) && forwarding("fwpoint0"));
+          forwarding(iface) && forwarding(tunnel));
   const char* daemon[] = {"/bin/busybox", "pidof", "fortiswired", nullptr};
   const char* nft =
       access("/usr/sbin/nft", X_OK) == 0 ? "/usr/sbin/nft" : "/sbin/nft";

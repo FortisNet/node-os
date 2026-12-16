@@ -1,16 +1,18 @@
+#include <iostream>
 #include <sstream>
 
 #include "certificates.h"
 #include "store.h"
 using namespace fw;
-static string ssh(const string& role, string ip, string payload) {
+static string ssh(const string& role, string ip, string payload,
+                  bool relay = false) {
   ipv4(ip);
   return run({"/usr/bin/ssh", "-T", "-F", "/dev/null", "-oBatchMode=yes",
               "-oIdentitiesOnly=yes", "-oStrictHostKeyChecking=yes",
               "-oUserKnownHostsFile=./health.hosts",
               "-oGlobalKnownHostsFile=/dev/null", "-oConnectTimeout=3",
               "-oClearAllForwardings=yes", "-i", "./" + role + ".identity",
-              "monitor@" + ip},
+              (relay ? "fortis@" : "monitor@") + ip},
              payload, 11, 64);
 }
 int main(int argc, char** argv) try {
@@ -18,7 +20,16 @@ int main(int argc, char** argv) try {
   check(argc == 4);
   string expected = argv[1];
   publicIP(expected);
-  auto response = ssh("canary", argv[2], "");
+  const bool local = string(argv[2]) == "--stdin";
+  string response;
+  if (local) {
+    alarm(15);
+    char data[65]{};
+    std::cin.read(data, sizeof(data));
+    check(std::cin.eof() && !std::cin.bad());
+    response.assign(data, std::cin.gcount());
+  } else
+    response = ssh("canary", argv[2], "");
   std::istringstream evidence(response);
   int64_t stamp = 0;
   string ip, extra;
@@ -36,7 +47,8 @@ int main(int argc, char** argv) try {
   auto now = time(nullptr);
   check(stamp > now - 20 && stamp <= now);
   ssh("receipt", argv[3],
-      to_string(stamp) + " " + expected + " " + to_string(free.size()) + "\n");
+      to_string(stamp) + " " + expected + " " + to_string(free.size()) + "\n",
+      local);
   return 0;
 } catch (...) {
   return 1;

@@ -1,0 +1,10 @@
+[Unit]
+Description=Retire acknowledged FortisWire device keys
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker exec -u 10002 fortis-vpn-page-issuer-1 /opt/fortis/issuer /srv/issuer --recycle
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

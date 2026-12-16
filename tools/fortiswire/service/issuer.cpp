@@ -12,13 +12,14 @@ constexpr auto sshPath = FORTIS_TEST_SSH;
 #else
 constexpr auto sshPath = "/usr/bin/ssh";
 #endif
-string ticket(const string& device, int slot, uint64_t now) {
+string ticket(const string& device, int slot, uint64_t now, string generation) {
   auto key = readFile("automatic.key", 32);
   check(key.size() == 32);
   string stamp;
   for (int i = 7; i >= 0; --i)
     stamp.push_back(static_cast<char>(now >> (8 * i)));
-  auto input = "FortisWire automatic v1\n" + stamp + char(slot) + device;
+  auto input =
+      "FortisWire automatic v1\n" + stamp + char(slot) + device + generation;
   unsigned char mac[32];
   unsigned len = 0;
   check(HMAC(EVP_sha256(), key.data(), 32, bytes(input), input.size(), mac,
@@ -133,6 +134,7 @@ struct Authority {
     auto row = db.device(slot);
     int64_t now = time(nullptr);
     if (action == "invite" || action == "app-invite") {
+      check(owner != "automatic");
       check(row.empty() || row.at("state") == "revoked" ||
             (row.at("account") == owner &&
              (row.at("state") == "pending" || row.at("state") == "issuing") &&
@@ -199,6 +201,39 @@ struct Authority {
     }
     return sync(slot, owner, challenge, !expected.empty());
   }
+  // Run under BEGIN IMMEDIATE. Only sync() records "revoked", after
+  // all gateways acknowledged the fingerprint-specific tombstone.
+  void recycle(const vector<int>& slots, int64_t now) {
+    if (!policy.value("recycleRevoked", false)) return;
+    for (int n : slots) {
+      auto row = db.device(n);
+      if (row["state"] != "revoked" || row["account"] != "automatic") continue;
+      auto link = db.query("SELECT digest FROM automatic WHERE slot=?", {n});
+      auto event = db.query(
+          "SELECT operation,fingerprint FROM events WHERE slot=? "
+          "ORDER BY rowid DESC LIMIT 1",
+          {n});
+      if (link["digest"].size() != 32 || event["operation"] != "revoked" ||
+          row["fingerprint"].size() != 64 ||
+          event["fingerprint"] != row["fingerprint"] ||
+          !db.mobile(n)["previous"].empty())
+        continue;
+      db.query(
+          "INSERT INTO retired(digest,slot,fingerprint,retired_at) "
+          "VALUES(?,?,?,?)",
+          {Blob{link.at("digest")}, n, row.at("fingerprint"), now});
+      db.event(n, "recycled");
+      db.query("DELETE FROM mobile WHERE slot=?", {n});
+      db.query("DELETE FROM automatic WHERE slot=?", {n});
+      db.query("DELETE FROM devices WHERE slot=? AND state='revoked'", {n});
+      check(db.changes() == 1);
+    }
+  }
+  void rejectRetired(const string& key) {
+    check(
+        db.query("SELECT slot FROM retired WHERE digest=?", {Blob{digest(key)}})
+            .empty());
+  }
   Json exchange(const Json& req) {
     bool bootstrap = deviceRequest(req);
     auto key = decode(req.at("device"), 91);
@@ -207,6 +242,9 @@ struct Authority {
     int64_t now = time(nullptr);
     if (bootstrap) {
       auto slots = automatic(policy);
+      Transaction tx(db);
+      recycle(slots, now);
+      rejectRetired(key);
       int slot = 0;
       string challenge;
       auto known = db.query("SELECT slot FROM automatic WHERE digest=?",
@@ -224,8 +262,11 @@ struct Authority {
             break;
           }
         check(slot > 0);
-        challenge = ticket(key, slot, now);
+        auto last = db.query(
+            "SELECT max(id) AS stamp FROM retired WHERE slot=?", {slot});
+        challenge = ticket(key, slot, now, last["stamp"]);
       }
+      tx.commit();
       return Json{{"slot", slot},
                   {"issuer", issuer()},
                   {"host", policy.at("enrollmentHost")},
@@ -239,12 +280,16 @@ struct Authority {
       uint64_t stamp = 0;
       for (int i = 0; i < 8; ++i)
         stamp = (stamp << 8) | static_cast<unsigned char>(challenge[i]);
-      check(stamp <= uint64_t(now) && uint64_t(now) - stamp < 600 &&
-            CRYPTO_memcmp(ticket(key, slot, stamp).data(), challenge.data(),
-                          32) == 0);
+      check(stamp <= uint64_t(now) && uint64_t(now) - stamp < 600);
       auto next = randomBytes(32);
       Transaction tx(db);
       check(db.device(slot).empty());
+      rejectRetired(key);
+      // A ticket issued before recycling must not win the replacement race.
+      auto last =
+          db.query("SELECT max(id) AS stamp FROM retired WHERE slot=?", {slot});
+      check(CRYPTO_memcmp(ticket(key, slot, stamp, last["stamp"]).data(),
+                          challenge.data(), 32) == 0);
       db.query("INSERT INTO automatic VALUES(?,?)", {Blob{digest(key)}, slot});
       auto result = issue(slot, req, gateway, challenge, now, next);
       db.query("INSERT INTO devices VALUES(?,'automatic',?,?,'grant',?,?,?)",
@@ -323,6 +368,14 @@ int main(int argc, char** argv) try {
   struct stat st{};
   check(stat(".", &st) == 0 && st.st_uid == geteuid() && !(st.st_mode & 0077));
   string role = argv[2];
+  if (role == "--recycle") {
+    check(std::filesystem::is_regular_file("registry.sqlite3"));
+    Authority auth;
+    Transaction tx(auth.db);
+    auth.recycle(automatic(auth.policy), time(nullptr));
+    tx.commit();
+    return 0;
+  }
   if (role == "--retry-revocations") {
     alarm(600);
     check(std::filesystem::is_regular_file("registry.sqlite3"));

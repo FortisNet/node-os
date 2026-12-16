@@ -26,6 +26,7 @@ class Store {
  CREATE TABLE IF NOT EXISTS devices(slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 32),account TEXT NOT NULL,challenge BLOB UNIQUE NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','issuing','grant','active','revoke','revoked')),fingerprint TEXT UNIQUE,pem BLOB,profile TEXT);
  CREATE TABLE IF NOT EXISTS mobile(slot INTEGER PRIMARY KEY,challenge BLOB UNIQUE NOT NULL,successor BLOB UNIQUE NOT NULL,previous TEXT);
  CREATE TABLE IF NOT EXISTS events(at INTEGER NOT NULL,account TEXT NOT NULL,slot INTEGER NOT NULL,operation TEXT NOT NULL,fingerprint TEXT);
+ CREATE TABLE IF NOT EXISTS retired(id INTEGER PRIMARY KEY AUTOINCREMENT,digest BLOB UNIQUE NOT NULL,slot INTEGER NOT NULL,fingerprint TEXT UNIQUE NOT NULL,retired_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS automatic(digest BLOB PRIMARY KEY,slot INTEGER UNIQUE NOT NULL);)",
                        nullptr, nullptr, nullptr) == SQLITE_OK);
   }
@@ -103,9 +104,12 @@ inline vector<int> automatic(const Json& policy) {
   check(policy.at("enrollmentHost") == "vpn.fortisnet.io" && slots.is_array() &&
         !slots.empty() && slots.size() <= 32);
   vector<int> result;
+  const int reserved =
+      policy.contains("monitorSlot") ? slotOf(policy.at("monitorSlot")) : 0;
   for (const auto& item : slots) {
     int n = slotOf(item);
     check(policy.at("slots").at(to_string(n)) == "automatic");
+    check(n != reserved && std::ranges::find(result, n) == result.end());
     result.push_back(n);
   }
   return result;
