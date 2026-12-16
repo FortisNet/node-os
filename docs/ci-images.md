@@ -58,6 +58,10 @@ keys. The hosted VM boot tests exercise an x86-64 guest only.
 Both images compiled static C++23 init and passed ext4, QCOW2, FAT and
 AEGIS-128L known-answer tests. The local x86-64 build used emulation on
 Apple silicon. Hosted source jobs check native compilation on each architecture.
+Both hosts build libaegis for their respective target and bootstrap the native
+musl compiler in source checks. The x86-64 image job enables ARM64 emulation
+for the library test. It requires the musl dependency and rejects a glibc
+dependency. With no host override, the standalone library builder still works.
 The signed host supplies the disk tools for signed roots, init compiler and
 QEMU/OVMF. Explicit APK-based profiles still need their APK v3 builder.
 The separately pinned kernel toolchain and orchestrator gate remain independent.
