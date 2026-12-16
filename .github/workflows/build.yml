@@ -237,6 +237,17 @@ jobs:
           pattern: orchestrator-*
           path: ${{ runner.temp }}/orchestrator
           merge-multiple: true
+      - name: Load signed Node OS test host
+        timeout-minutes: 6
+        run: |
+          url=$(sed -n 's/^url=//p' tools/ci-images.conf)
+          pin=$(sed -n 's/^sha256=//p' tools/ci-images.conf)
+          dir=$(mktemp -d)
+          for file in manifest.json manifest.json.sig fortis-node-os-ci-amd64.tar.zst; do
+            curl --proto '=https' -fsS --retry 3 "$url/$file" -o "$dir/$file"
+          done
+          id=$(python3 tools/stage_ci_images.py --verify "$dir" amd64 "$pin")
+          echo "FORTIS_CI_AMD64=$id" >> "$GITHUB_ENV"
       - name: Unpack the orchestrator releases
         env:
           PACKED: ${{ runner.temp }}/orchestrator
@@ -486,6 +497,17 @@ jobs:
         with:
           artifact-ids: ${{ needs.images.outputs.artifact-id }}
           path: dist/image
+      - name: Load signed Node OS test host
+        timeout-minutes: 6
+        run: |
+          url=$(sed -n 's/^url=//p' tools/ci-images.conf)
+          pin=$(sed -n 's/^sha256=//p' tools/ci-images.conf)
+          dir=$(mktemp -d)
+          for file in manifest.json manifest.json.sig fortis-node-os-ci-amd64.tar.zst; do
+            curl --proto '=https' -fsS --retry 3 "$url/$file" -o "$dir/$file"
+          done
+          id=$(python3 tools/stage_ci_images.py --verify "$dir" amd64 "$pin")
+          echo "FORTIS_CI_AMD64=$id" >> "$GITHUB_ENV"
       - name: Boot the checksummed release artifact through Limine
         env:
           EXPECTED_KERNEL: ${{ needs.kernel.outputs.release }}
@@ -497,7 +519,7 @@ jobs:
           [ "$#" -eq 1 ]
           [ -f "$1" ]
           (cd dist/image && sha256sum -c "$(basename "$1").sha256")
-          boot_tools=$(docker build -q - < image/kernel/Dockerfile.boot)
+          boot_tools=$FORTIS_CI_AMD64
           mkdir -p build-boot "$RUNNER_TEMP/boot-state"
           case "$IMAGE_PROFILE" in
             fortis-init)

@@ -232,7 +232,12 @@ tool_platform=linux/amd64
 if [ "$build_architectures" = aarch64 ]; then tool_platform=linux/arm64; fi
 disk_dockerfile=$image_dir/kernel/Dockerfile.disk
 if [ -n "$root_url" ]; then disk_dockerfile=$image_dir/kernel/Dockerfile.root-disk; fi
-disk_tools=$(docker build --platform "$tool_platform" -q - < "$disk_dockerfile")
+# The signed test host provides the root archive tools, but not APK v3.
+if [ -n "${FORTIS_CI_AMD64:-}" ] && [ "$tool_platform" = linux/amd64 ] && [ -n "$root_url" ]; then
+  disk_tools=$FORTIS_CI_AMD64
+else
+  disk_tools=$(docker build --platform "$tool_platform" -q - < "$disk_dockerfile")
+fi
 mkdir -p "$work/boot/kernel" "$work/boot/limine"
 if [ -n "${FORTISWIRE_PACKAGE:-}${FORTISWIRE_MANIFEST_SHA256:-}" ]; then
   if [ "$vm_init" != yes ] || [ "$containers_only" != no ] || [ "$build_architectures" = aarch64 ]; then
@@ -250,7 +255,7 @@ if [ -n "${FORTIS_REGISTRATION_PACKAGE:-}${FORTIS_REGISTRATION_MANIFEST_SHA256:-
 fi
 
 if [ "$vm_init" = yes ] && [ "$build_architectures" != aarch64 ]; then
-  init_tools=$(docker build --platform linux/amd64 -q - < "$image_dir/kernel/Dockerfile.init")
+  init_tools=${FORTIS_CI_AMD64:-$(docker build --platform linux/amd64 -q - < "$image_dir/kernel/Dockerfile.init")}
   docker run --rm --platform linux/amd64 --network none \
     -v "$image_dir/kernel:/src:ro" -v "$root_dir/lib:/lib-src:ro" -v "$work/boot:/out" \
     -e "FORTIS_PROVISION=$vm_provision" "$init_tools" sh -ec '
