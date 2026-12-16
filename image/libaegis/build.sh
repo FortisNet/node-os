@@ -34,8 +34,8 @@ docker run --rm --pull=never "$@" --platform "$platform" --network none --cap-dr
     cmake --build build -j4
     strip --strip-unneeded -o /out/libaegis.so.0 build/libaegis.so.0.9.1
     readelf -d /out/libaegis.so.0 > dynamic.txt
-    grep -Eq 'NEEDED.*\[libc\.so\]' dynamic.txt
-    if grep -Fq 'libc.so.6' dynamic.txt; then exit 1; fi
+    grep -Eq "NEEDED.*\[libc\.so\]" dynamic.txt
+    if grep -Fq "libc.so.6" dynamic.txt; then exit 1; fi
     cc -Isrc/include /check.c -L/out -l:libaegis.so.0 -o check
     LD_LIBRARY_PATH=/out ./check
     cp LICENSE /out/LICENSE
