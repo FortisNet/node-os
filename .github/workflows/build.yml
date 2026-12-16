@@ -243,11 +243,15 @@ jobs:
           url=$(sed -n 's/^url=//p' tools/ci-images.conf)
           pin=$(sed -n 's/^sha256=//p' tools/ci-images.conf)
           dir=$(mktemp -d)
-          for file in manifest.json manifest.json.sig fortis-node-os-ci-amd64.tar.zst; do
+          for file in manifest.json manifest.json.sig; do
             curl --proto '=https' -fsS --retry 3 "$url/$file" -o "$dir/$file"
           done
-          id=$(python3 tools/stage_ci_images.py --verify "$dir" amd64 "$pin")
-          echo "FORTIS_CI_AMD64=$id" >> "$GITHUB_ENV"
+          for arch in amd64 arm64; do
+            file="fortis-node-os-ci-$arch.tar.zst"
+            curl --proto '=https' -fsS --retry 3 "$url/$file" -o "$dir/$file"
+            id=$(python3 tools/stage_ci_images.py --verify "$dir" "$arch" "$pin")
+            echo "FORTIS_CI_${arch^^}=$id" >> "$GITHUB_ENV"
+          done
       - name: Unpack the orchestrator releases
         env:
           PACKED: ${{ runner.temp }}/orchestrator

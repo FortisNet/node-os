@@ -36,6 +36,15 @@ done
 archive=$(python3 "$here/fetch_sources.py" fortify-headers)
 ln "$archive" "$stage/fortify-headers.tar.gz" 2>/dev/null || cp "$archive" "$stage/fortify-headers.tar.gz"
 if [ "$fetch_only" = yes ]; then exit 0; fi
-docker build --platform "linux/$1" --build-arg "GCC_VERSION=$gcc_version" --build-arg "BUILD_JOBS=${FORTIS_SOURCE_JOBS:-4}" \
+bootstrap=bootstrap
+if [ -z "$mode" ] && [ -n "${FORTIS_CI_HOST:-}" ]; then
+  printf '%s\n' "$FORTIS_CI_HOST" | grep -Eq '^sha256:[0-9a-f]{64}$' || exit 2
+  actual=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "io.fortisnet.purpose"}}' "$FORTIS_CI_HOST")
+  [ "$actual" = "$FORTIS_CI_HOST linux/$1 node-os-ci" ] || exit 2
+  # A missing local base must never resolve through a public registry.
+  bootstrap="localhost/fortis-ci:${FORTIS_CI_HOST#sha256:}"
+  docker tag "$FORTIS_CI_HOST" "$bootstrap"
+fi
+docker build --build-arg "BOOTSTRAP=$bootstrap" --platform "linux/$1" --build-arg "GCC_VERSION=$gcc_version" --build-arg "BUILD_JOBS=${FORTIS_SOURCE_JOBS:-4}" \
   --iidfile "$stage/image.id" -f "$here/Dockerfile.musl" "$stage" >&2
 cat "$stage/image.id"
