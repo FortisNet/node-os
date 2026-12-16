@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from gateway_health import cycle
+from test_support.gateway_health import cycle
 
 
 class GatewayHealthTest(unittest.TestCase):

@@ -13,8 +13,8 @@ import unittest
 from unittest.mock import patch
 from wsgiref.simple_server import make_server
 
-import device_api
-from enrollment import decoded, encoded, openssl
+from test_support import device_api
+from test_support.enrollment import decoded, encoded, openssl
 
 
 class ApiTests(unittest.TestCase):
@@ -84,7 +84,7 @@ class ApiTests(unittest.TestCase):
                 Path("admin.ip").write_text("127.0.0.1")
                 Path("ssh").chmod(0o700)
                 def invoke(account, raw):
-                    return subprocess.run([sys.executable, "-I", tools / "enrollment.py", tmp, account],
+                    return subprocess.run([sys.executable, "-I", tools / "test_support/enrollment.py", tmp, account],
                                           input=raw, capture_output=True, check=True,
                                           env=dict(os.environ, PATH=tmp + ":" + os.environ["PATH"])).stdout
 

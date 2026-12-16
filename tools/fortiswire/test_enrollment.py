@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from enrollment import Authority, TTL, encoded, openssl
+from test_support.enrollment import Authority, TTL, encoded, openssl
 
 
 class IssuerTests(unittest.TestCase):

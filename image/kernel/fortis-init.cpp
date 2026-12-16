@@ -21,7 +21,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
-enum class StartAfter { Immediate, Mounts, Setup, Sandbox, Gateway };
+enum class StartAfter { Immediate, Mounts, Setup, Sandbox, Gateway, Registration };
 
 struct Service {
   const char *name;
@@ -158,7 +158,7 @@ int main() {
   for (const int signal : {SIGINT, SIGTERM, SIGUSR1, SIGUSR2}) sigaction(signal, &action, nullptr);
   if (sigprocmask(SIG_BLOCK, &signals, nullptr) < 0) std::perror("fortis-init: signal mask");
 
-  std::array<Service, 10> services{{
+  std::array<Service, 11> services{{
       {"boot", nullptr, {"/usr/libexec/fortis/vm-start.sh"}},
       {"serial login", nullptr, {"/sbin/getty", "-L", "115200", "ttyS0", "vt100"}},
       {"VGA login", nullptr, {"/sbin/getty", "38400", "tty1", "linux"}},
@@ -171,6 +171,8 @@ int main() {
        {"/usr/libexec/fortis/vm-sandbox.sh", "broker"}, StartAfter::Sandbox},
       {"FortisWire", "/var/log/fortiswire.log",
        {"/usr/libexec/fortis/fortiswired", "--gateway"}, StartAfter::Gateway},
+      {"Service registration", "/var/log/fortis-registration.log",
+       {"/usr/libexec/fortis/fortis-register"}, StartAfter::Registration},
       {"Node OS", "/var/log/fortis-orchestrator.log",
        {"/usr/libexec/fortis/run-native-service.sh", "/etc/fortis/orchestrator.conf"}, StartAfter::Setup},
   }};
@@ -188,8 +190,12 @@ int main() {
       }
       for (std::size_t i = 0; i < services.size(); ++i) {
         auto &service = services[i];
-        if (service.after == StartAfter::Gateway &&
+        const bool registration = service.after == StartAfter::Registration;
+        if ((service.after == StartAfter::Gateway || registration) &&
             (!booted || access("/etc/fortis/fortiswire.enabled", F_OK) != 0 ||
+             (registration &&
+              (access("/etc/fortis/registration.json", R_OK) != 0 ||
+               access("/run/fortis-keys/node.sock", F_OK) != 0)) ||
              access(service.args[0], X_OK) != 0)) {
           if (service.pid > 0) kill(service.pid, SIGTERM);
           continue;

@@ -44,7 +44,7 @@ def start(stack, role, network, mounts, *extra):
         args.extend(["--cap-drop", "ALL"])
     for mount in mounts:
         args.extend(["-v", mount])
-    docker(*args, *extra, "fortiswire-" + role + ":qualification")
+    docker(*args, *extra, "fortiswire-" + role + ":" + os.environ.get("FW_SERVICE_TAG", "qualification"))
     stack.callback(cleanup, "rm", "-f", name)
     return name
 
@@ -78,8 +78,8 @@ def main(stack):
         "admin.ip": ip.encode(), "gateway.hosts": ip.encode() + b" " + read("host.pub"),
         "accounts.json": json.dumps(policy).encode(), "automatic.key": secrets.token_bytes(32)})
     host = volume(stack, "issuer", 0, {
-        "host": read("issuer"), "authorized_keys": b'restrict,command="/usr/bin/python3 -I '
-        b'/opt/fortis/enrollment.py /srv/issuer --device" ' + read("web.pub")})
+        "host": read("issuer"), "authorized_keys": b'restrict,command="'
+        b'/opt/fortis/issuer /srv/issuer --device" ' + read("web.pub")})
     # OpenSSH checks authorized_keys as the unprivileged account.
     docker("run", "--rm", "--network", "none", "-v", host + ":/auth", "alpine:3.24", "sh", "-ec",
            "chmod 711 /auth; chmod 644 /auth/authorized_keys")
@@ -108,8 +108,8 @@ def main(stack):
                      "--network-alias", "vpn.fortisnet.io")
 
     def operator(action, **fields):
-        return json.loads(docker("exec", "-i", "-u", "10002", issuer, "python3", "-I",
-                                 "/opt/fortis/enrollment.py", "/srv/issuer", account,
+        return json.loads(docker("exec", "-i", "-u", "10002", issuer,
+                                 "/opt/fortis/issuer", "/srv/issuer", account,
                                  data=json.dumps(dict(action=action, slot=1, **fields)).encode()))
 
     def post(payload, path="/api/enroll"):
@@ -121,7 +121,7 @@ r=c.getresponse()
 print(r.status)
 if r.status==200: print(r.read().decode())"""
         response = docker("run", "--rm", "-i", "--network", front, "--entrypoint", "python3",
-                          "fortiswire-api:qualification", "-c", code, read("tls.pem").decode(), path, data=payload)
+                          "python:3.13-alpine", "-c", code, read("tls.pem").decode(), path, data=payload)
         return response.partition("\n")[::2]
 
     try:

@@ -1,4 +1,4 @@
-"""One private monitoring cycle. Run in the issuer state directory."""
+"""Offline reference model for testing capacity and evidence handling only."""
 import contextlib
 import ipaddress
 import json
@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from enrollment import Authority, pool, require
+from test_support.enrollment import Authority, pool, require
 
 
 def available(policy):

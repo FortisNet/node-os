@@ -1,4 +1,4 @@
-"""WSGI adapter for a TLS-only reverse proxy. No CA, SQLite or gateway access here."""
+"""Test-only WSGI reference for the enrollment protocol."""
 import base64
 import json
 import subprocess

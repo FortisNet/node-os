@@ -55,7 +55,7 @@ restrict,command="doas -n /usr/libexec/fortis/fortiswired --manage" ssh-ed25519 
 permit nopass fortis as root cmd /usr/libexec/fortis/fortiswired args --manage
 ```
 
-On the issuer machine install Python 3, OpenSSL 3, OpenSSH and the adjacent [enrollment.py](../tools/fortiswire/enrollment.py) and [issue-device.sh](../tools/fortiswire/issue-device.sh) under a trusted, read-only code path. Give a dedicated service user a private directory with mode 0700. Store `ca.pem`, `ca.key`, `server.pem`, `gateway.identity` (private SSH key), `gateway.hosts` (independently verified SSH host key), `admin.ip` (management IPv4) and `accounts.json` there. Protect private keys with mode 0600. Example account policy for a gateway reachable at 10.10.0.1 follows.
+Install the [C++23 issuer](../tools/fortiswire/service/issuer.cpp) at `/opt/fortis/issuer` with OpenSSL 3, SQLite and OpenSSH. Keep the executable root-owned and read-only. Give a dedicated service user a private directory with mode 0700. Store `ca.pem`, `ca.key`, `server.pem`, `gateway.identity` (private SSH key), `gateway.hosts` (independently verified SSH host key), `admin.ip` (management IPv4) and `accounts.json` there. Protect private keys with mode 0600. Example account policy for a gateway reachable at 10.10.0.1 follows.
 
 ```json
 {"gateway":"10.10.0.1","slots":{"1":"team-a","2":"team-b"}}
@@ -64,7 +64,7 @@ On the issuer machine install Python 3, OpenSSL 3, OpenSSH and the adjacent [enr
 Bind each operator public key to an account with a fixed forced command. Disable all interactive and password access. Never pass a caller-provided account or command line. The example paths assume a dedicated issuer host.
 
 ```text
-restrict,command="/usr/bin/python3 -I /opt/fortis/enrollment.py /srv/issuer team-a" ssh-ed25519 <operator-public-key>
+restrict,command="/opt/fortis/issuer /srv/issuer team-a" ssh-ed25519 <operator-public-key>
 ```
 
 ## Enroll, revoke and recover
@@ -75,7 +75,7 @@ Send one JSON object of at most 2048 bytes on stdin per SSH connection, then clo
 2. Send `{"action":"issue","slot":1,"device":"…","proof":"…"}` using the two base64 strings returned by the app. The issuer commits the grant request before delivery. After gateway acknowledgement, transfer the resulting signed JSON to **Install profile**.
 3. Send `{"action":"status","slot":1}` to obtain the issuer state and certificate fingerprint. For replacement, compare that digest with **Show device ID for revocation** on a disconnected device or a previously verified inventory record. For a lost device, authenticate the owner separately.
 4. Send `{"action":"revoke","slot":1,"fingerprint":"…"}` using all 64 lowercase hex digits. The gateway persists a deny file keyed by the DER certificate digest. A delayed grant cannot restore that certificate. Replaying an old revoke leaves a new certificate untouched. **Revoked** acknowledges durable denial. The worker checks pins about every 200 ms. Confirm termination separately. Local profile removal alone does not revoke access.
-5. On a transport error, query status. Use `{"action":"retry","slot":1}` for an unacknowledged grant or revoke, or to recover an active signed profile. A pending revoke is unconfirmed and the device might still have access. Run `python3 -I /opt/fortis/enrollment.py /srv/issuer --retry-revocations` locally under the issuer identity on a monitored, non-overlapping schedule. It retries only revocations and exits with failure for unresolved slots. No scheduler is installed automatically.
+5. On a transport error, query status. Use `{"action":"retry","slot":1}` for an unacknowledged grant or revoke, or to recover an active signed profile. A pending revoke is unconfirmed and the device might still have access. Run `/opt/fortis/issuer /srv/issuer --retry-revocations` locally under the issuer identity on a monitored, non-overlapping schedule. It retries only revocations and exits with failure for unresolved slots. No scheduler is installed automatically.
 6. Keep account bindings until revocation succeeds. A failed claim in state `issuing` permits a new invitation after the original TTL. Revoke active credentials before re-enrollment. Back up the issuer SQLite registry and gateway state consistently. Restoring an old gateway snapshot without current deny files can restore revoked access. Keep the gateway offline until reconciled.
 
 ## Repeatable checks

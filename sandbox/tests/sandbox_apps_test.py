@@ -18,7 +18,7 @@ from sandbox_broker_test import python_image
 GRANT = 'grant-token-for-this-test-only'
 PORT = 18080
 
-CALCULATOR = b'''"""Adds numbers. It is its own web server: every path below its address is its own."""
+CALCULATOR = b'''#!/usr/bin/python3\n"""Adds numbers. It is its own web server: every path below its address is its own."""
 import json, socketserver
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -60,7 +60,7 @@ class Server(socketserver.UnixStreamServer):
 Server('/run/app/http.sock', Handler).serve_forever()
 '''
 
-NOTES = b'''"""Keeps its owner's notes. Only the owner may call it; the node says who is calling."""
+NOTES = b'''#!/usr/bin/python3\n"""Keeps its owner's notes. Only the owner may call it; the node says who is calling."""
 import json, socketserver
 from http.server import BaseHTTPRequestHandler
 notes = []
@@ -111,7 +111,7 @@ def main():
     for registry in ('/etc/subuid', '/etc/subgid'):
         Path(registry).write_text('fortis-sandbox:1048576:262144\n')
     spool = Path('/var/lib/fortis-sandbox-spool'); spool.mkdir(mode=0o700); os.chown(spool, 10001, 10001)
-    python_image()
+    python_image('native-v1')
     runtime = Path('/usr/local/bin/runsc')
     policy = Path('/root/policy.json')
     policy.write_text(json.dumps({'schemaVersion': 1, 'runtimeSha256': hashlib.sha256(runtime.read_bytes()).hexdigest(),
@@ -232,7 +232,7 @@ def main():
         offered = {app['id']: app for app in page['applications']}
         assert set(offered) == {'calc', 'notes'} and offered['calc']['title'] == 'Adds two numbers'
         assert offered['calc']['state'] == 'running' and offered['calc']['url'] == base + '/'
-        assert offered['notes']['access'] == 'owner' and offered['calc']['image'] == 'python-v1'
+        assert offered['notes']['access'] == 'owner' and offered['calc']['image'] == 'native-v1'
         assert 'ownerToken' not in json.dumps(page) and first['ownerToken'] not in json.dumps(page)
         assert request('GET', offered['calc']['url'] + 'sum?a=20&b=22')[1]['sum'] == 42
         assert request('GET', '/sandbox/s-0000000000000000000a')[0] == 404

@@ -7,7 +7,7 @@ import sqlite3
 import subprocess
 import sys
 
-from enrollment import Authority, decoded, deliver as ssh, encoded, openssl, require
+from test_support.enrollment import Authority, decoded, deliver as ssh, encoded, openssl, require
 
 
 def main(server, gateway, action, *staging):
