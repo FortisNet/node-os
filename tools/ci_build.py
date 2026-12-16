@@ -81,12 +81,12 @@ def kernel_source(root):
     return load_sources(root / 'image/sources.json')['linux']['sha256']
 
 
-# Pinned from main build 49468262931. The cache key includes the sorted
+# Pinned from main build 49836085432. The cache key includes the sorted
 # toolchain inventory. Pin the independently downloaded artifact manifest
 # too, so even a self-consistent substitution in the cache is rejected.
-BASELINE_INPUTS = 'f1a386d8b0e643eff533cde5ad443703652542f2a36abf07abfe0ee2fa7df95b'
-BASELINE_KEY = 'fb0f0f3b138a9baab9dccd5e46bf5ca5d99edc1d9223c26e52a4ae3c330b8c35'
-BASELINE_MANIFEST = '8565314d15e62cb836e4ae0c205ad105d5d1c90ec073120a0fa9916a594492da'
+BASELINE_INPUTS = '2d96e43484cd140e11dbd712141f9ae9673817c5bb7c62c0e2e0482de5ce2eb4'
+BASELINE_KEY = '49144b45d0d02b511e7c19d5b1b1fbafaa808c92dc9563bdcf2fd663977638d7'
+BASELINE_MANIFEST = '2a8ef1d55cbbf08af501930411d4c958a81cb431a1b3ad7ceac8d4f22b7cd062'
 
 
 def baseline_key(root):
