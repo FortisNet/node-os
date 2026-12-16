@@ -27,7 +27,9 @@ case "$version" in ''|*[!a-zA-Z0-9._+-]*) echo 'Invalid kernel release.' >&2; ex
 files=$(dirname -- "$0")/../files
 install -d -m 755 "$root/boot" "$root/var/lib/cloud"
 printf 'PARTUUID=%s / ext4 defaults,noatime 1 1\n' "$partuuid" > "$root/etc/fstab"
-printf 'LABEL=EFI /boot vfat defaults,noatime,uid=0,gid=0,umask=077 0 0\n' >> "$root/etc/fstab"
+# The kernel defaults to iocharset=utf8, which breaks VFAT case folding.
+# Use the built-in Latin-1 case table and VFAT's separate UTF-8 conversion.
+printf 'LABEL=EFI /boot vfat defaults,noatime,uid=0,gid=0,umask=077,iocharset=iso8859-1,utf8=1 0 0\n' >> "$root/etc/fstab"
 # Fortis grows the directly mounted root by its sysfs device number.
 cmdline="console=ttyS0,115200n8 console=tty0"
 if [ "${USE_VM_INIT:-no}" = yes ]; then

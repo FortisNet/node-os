@@ -5,7 +5,7 @@ its network and storage, verifies releases, and runs the Node in an isolated
 worker. The Node serves the application APIs. The host owns the boot process,
 machine configuration, process supervision, and recovery.
 
-The default profile is `no-apk-busybox`. It builds the VM and both
+The default profile is `single-disk`. It builds the VM and both
 containers from pinned, signed Fortis root archives. Fortis supplies the
 base layout, PID 1, first-boot provisioning, and disk configuration.
 The default runtime carries neither Alpine packages nor an APK installer.
@@ -16,7 +16,8 @@ The default runtime carries neither Alpine packages nor an APK installer.
 | --- | --- | --- |
 | Historical x86-64 `fortis-provision` QCOW2 | Limine, the Fortis Linux build, and `fortis-init` | State is on the root disk under `/var/lib/fortis`. This profile carries APK tooling. |
 | x86-64 `state-volume` QCOW2 | The same boot and first-boot stack | A separate ext4 block device labelled `fortis-state` holds `/var/lib/fortis`. |
-| x86-64 `no-apk` and default `no-apk-busybox` QCOW2 | The state-volume VM with whole-image maintenance. The reduced profile selects a distinct signed BusyBox revision. | The same state device moves between compatible root images. |
+| Default x86-64 `single-disk` QCOW2 | Fortis init and first boot with reduced BusyBox and no APK tooling | The root disk holds `/var/lib/fortis`. Preserve it before replacing the image. |
+| x86-64 `no-apk` and `no-apk-busybox` QCOW2 | The state-volume VM with whole-image maintenance. The reduced profile selects a distinct signed BusyBox revision. | The same state device moves between compatible root images. |
 | x86-64 and ARM64 OCI containers | The host runtime launches `container-start.sh`. The enclosing Linux host supplies the kernel, clock and network. | Attach a persistent volume at `/var/lib/fortis`. Container artifacts from the no-APK profiles use whole-image maintenance and standard BusyBox. |
 
 The builder supports the intermediate direct VM profiles for diagnostics.
@@ -248,7 +249,7 @@ and consumes that input. [Job lifecycle and endpoint isolation](docs/sandbox.md#
   database writes. [Node release lifecycle](docs/releases.md) ·
   [Automatic rollback](docs/automatic-rollback.md)
 - **Node OS image replacement.** Validate the new image and keep a known
-  good replacement root available. For a VM, move the unmounted
+  good replacement root available. For a detached-state VM, move the unmounted
   `fortis-state` device between compatible stopped guests. Existing
   single-disk installations can use
   [`migrate-vm-state.sh`](image/migrate-vm-state.sh) on a clean offline

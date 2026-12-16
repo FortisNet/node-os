@@ -34,8 +34,9 @@
 # in the direct VM, or FORTIS_VM_PROVISION=1 to add Fortis first boot.
 # FORTIS_VM_STATE_VOLUME=1 also requires a dedicated ext4 state volume.
 # FORTIS_VM_NO_APK=1 selects the state-volume VM and containers without on-host APK.
+# FORTIS_VM_SINGLE_DISK=1 keeps APK-free VM state on the root disk instead.
 # FORTIS_VM_BUSYBOX=1 selects the reduced BusyBox from the signed snapshot.
-# With no profile flags, build the APK-free state-volume image with reduced BusyBox.
+# With no profile flags, build the APK-free single-disk image with reduced BusyBox.
 # FORTISWIRE_PACKAGE and FORTISWIRE_MANIFEST_SHA256 together add a signed
 # gateway only to the x86_64 VM. It remains disabled until provisioned.
 # FORTIS_RUNTIME_SNAPSHOT points to a local signed candidate for APK-free
@@ -76,7 +77,7 @@ done
 [ "$(field version "$node_release/x86_64/manifest")" = "$(field version "$node_release/aarch64/manifest")" ] ||
   { echo 'The two node releases are different versions.' >&2; exit 1; }
 
-# The default VM keeps the established provisioning and recovery behavior.
+# Decide at image build time. Never infer a new identity from a missing disk.
 containers_only=no
 if [ -z "${FORTIS_DIRECT_VM+x}${FORTIS_VM_INIT+x}${FORTIS_VM_PROVISION+x}${FORTIS_VM_STATE_VOLUME+x}${FORTIS_VM_NO_APK+x}" ]; then
   FORTIS_VM_NO_APK=1
@@ -84,6 +85,7 @@ if [ -z "${FORTIS_DIRECT_VM+x}${FORTIS_VM_INIT+x}${FORTIS_VM_PROVISION+x}${FORTI
     containers_only=yes
   else
     FORTIS_VM_BUSYBOX=1
+    FORTIS_VM_SINGLE_DISK=${FORTIS_VM_SINGLE_DISK:-1}
   fi
 fi
 
@@ -121,6 +123,17 @@ if [ "$direct_vm" = no ] && [ "${FORTIS_DIRECT_ROOTFS:-0}" != 1 ]; then
   echo 'Choose a direct VM profile or set FORTIS_DIRECT_ROOTFS=1 for containers.' >&2
   exit 2
 fi
+case "${FORTIS_VM_SINGLE_DISK:-0}" in
+  0) : ;;
+  1)
+    if [ "$vm_no_apk" != yes ] || [ "${FORTIS_VM_STATE_VOLUME:-0}" = 1 ] || [ "$containers_only" = yes ]; then
+      echo 'Single-disk requires an APK-free VM without an explicit state volume.' >&2
+      exit 2
+    fi
+    vm_state_volume=no
+    ;;
+  *) echo 'FORTIS_VM_SINGLE_DISK must be 0 or 1.' >&2; exit 2 ;;
+esac
 if [ "$containers_only" = yes ]; then
   direct_vm=no
   vm_init=no
@@ -198,6 +211,7 @@ short=$short-direct
 if [ "$vm_init" = yes ]; then short=$short-init; fi
 if [ "$vm_provision" = yes ]; then short=$short-provision; fi
 if [ "$vm_state_volume" = yes ]; then short=$short-state; fi
+if [ "${FORTIS_VM_SINGLE_DISK:-0}" = 1 ]; then short=$short-single; fi
 if [ "$vm_no_apk" = yes ]; then short=$short-no-apk; fi
 if [ "$vm_busybox" = yes ]; then short=$short-busybox-vm; fi
 if [ -n "$runtime_snapshot" ]; then short=$short-runtime-candidate; fi
@@ -218,7 +232,12 @@ tool_platform=linux/amd64
 if [ "$build_architectures" = aarch64 ]; then tool_platform=linux/arm64; fi
 disk_dockerfile=$image_dir/kernel/Dockerfile.disk
 if [ -n "$root_url" ]; then disk_dockerfile=$image_dir/kernel/Dockerfile.root-disk; fi
-disk_tools=$(docker build --platform "$tool_platform" -q - < "$disk_dockerfile")
+# The signed test host provides the root archive tools, but not APK v3.
+if [ -n "${FORTIS_CI_AMD64:-}" ] && [ "$tool_platform" = linux/amd64 ] && [ -n "$root_url" ]; then
+  disk_tools=$FORTIS_CI_AMD64
+else
+  disk_tools=$(docker build --platform "$tool_platform" -q - < "$disk_dockerfile")
+fi
 mkdir -p "$work/boot/kernel" "$work/boot/limine"
 if [ -n "${FORTISWIRE_PACKAGE:-}${FORTISWIRE_MANIFEST_SHA256:-}" ]; then
   if [ "$vm_init" != yes ] || [ "$containers_only" != no ] || [ "$build_architectures" = aarch64 ]; then
@@ -236,7 +255,7 @@ if [ -n "${FORTIS_REGISTRATION_PACKAGE:-}${FORTIS_REGISTRATION_MANIFEST_SHA256:-
 fi
 
 if [ "$vm_init" = yes ] && [ "$build_architectures" != aarch64 ]; then
-  init_tools=$(docker build --platform linux/amd64 -q - < "$image_dir/kernel/Dockerfile.init")
+  init_tools=${FORTIS_CI_AMD64:-$(docker build --platform linux/amd64 -q - < "$image_dir/kernel/Dockerfile.init")}
   docker run --rm --platform linux/amd64 --network none \
     -v "$image_dir/kernel:/src:ro" -v "$root_dir/lib:/lib-src:ro" -v "$work/boot:/out" \
     -e "FORTIS_PROVISION=$vm_provision" "$init_tools" sh -ec '

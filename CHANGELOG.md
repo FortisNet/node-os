@@ -10,6 +10,30 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.10.0] - 2026-12-16
+
+Node OS images bundle signed FortisNet Node `0.0.9`.
+
+### Changed
+
+- CI verifies signed x86-64 and ARM64 test hosts and shares one compiler
+  per architecture within each source workflow. [Qualification](docs/ci-images.md)
+- The optional FortisWire service tools now include C++23 registration,
+  account recovery and reserved monitoring capacity. The stock VM still
+  requires separate gateway provisioning.
+
+### Fixed
+
+- New default QCOW2 builds keep node state on the root disk, so a fresh
+  Droplet can start SSH and the Node without an attached volume. Existing
+  detached-state profiles continue to require their labelled disk.
+- EFI mounts use VFAT's UTF-8 conversion and preserve case-insensitive
+  loader lookup without the kernel charset warning.
+
+## [0.9.0] - 2026-12-13
+
+Node OS images bundle signed FortisNet Node `0.0.9`.
+
 ### Removed
 
 - Removed the optional WireGuard service, dashboard, CLI, firewall hooks,
@@ -18,10 +42,6 @@ their own history in the node repository.
   Existing data volumes and keys are not erased. The IPs tab is now 9,
   with 0 retained as a shortcut. No replacement VPN is enabled.
   [Kernel checks and upgrade scope](docs/fortiswire-kernel-check.md)
-
-## [0.9.0] - 2026-12-13
-
-Node OS images bundle signed FortisNet Node `0.0.9`.
 
 ### Changed
 

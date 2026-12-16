@@ -33,10 +33,17 @@ on:
       - 'image/crun/*.patch'
       - 'image/musl/patches/**'
       - 'image/util-linux/*.patch'
+      - 'tools/ci-images.conf'
+      - 'tests/ci_images_test.py'
+      - 'tools/Dockerfile.ci'
+      - 'tools/stage_ci_images.py'
       - 'tools/Dockerfile.musl'
       - 'tools/build-musl-toolchain.sh'
       - 'image/busybox/package-busybox.sh'
       - 'tools/fetch_sources.py'
+concurrency:
+  group: source-builds-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 env:
@@ -51,10 +58,68 @@ jobs:
       - name: Check source verification and HTTPS snapshot staging
         run: |
           python3 tests/sources_test.py
+          python3 tests/ci_images_test.py
           python3 tests/stage_apk_snapshot_test.py
       - name: Check package installation with networking disabled
         run: python3 tests/signed_apk_repository_test.py
+  compiler:
+    name: Bootstrap compiler (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Load signed Node OS test host
+        timeout-minutes: 6
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          url=$(sed -n 's/^url=//p' tools/ci-images.conf)
+          pin=$(sed -n 's/^sha256=//p' tools/ci-images.conf)
+          dir=$(mktemp -d)
+          for file in manifest.json manifest.json.sig "fortis-node-os-ci-$ARCH.tar.zst"; do
+            curl --proto '=https' -fsS --retry 3 "$url/$file" -o "$dir/$file"
+          done
+          id=$(python3 tools/stage_ci_images.py --verify "$dir" "$ARCH" "$pin")
+          echo "FORTIS_CI_HOST=$id" >> "$GITHUB_ENV"
+      - name: Check native C++23 and static init on the signed host
+        run: |
+          docker run --rm --network none --cap-drop ALL -v "$PWD/image/kernel:/src:ro" \
+            "$FORTIS_CI_HOST" sh -ec '
+              g++ -std=c++23 -Os -static-pie -o /tmp/init /src/fortis-init.cpp
+              readelf -l /tmp/init > /tmp/program-headers
+              if grep -q INTERP /tmp/program-headers; then exit 1; fi
+            '
+      - name: Build one compiler for this architecture
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          export FORTIS_SOURCE_JOBS=$(nproc)
+          mkdir compiler
+          ./tools/build-musl-toolchain.sh "$ARCH" > compiler/image.id
+          cd compiler
+          tag="fortis-source-compiler:${GITHUB_RUN_ID}-$ARCH"
+          docker tag "$(cat image.id)" "$tag"
+          docker save "$tag" | zstd -T2 -1 -o image.tar.zst
+          sha256sum image.tar.zst image.id > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source-compiler-${{ matrix.arch }}
+          path: compiler/
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: error
   rebuild:
+    needs: compiler
     name: ${{ matrix.component }} (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -65,11 +130,28 @@ jobs:
         platform: [linux/amd64, linux/arm64]
         include:
           - platform: linux/amd64
+            arch: amd64
             runner: ubuntu-latest
           - platform: linux/arm64
+            arch: arm64
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Same workflow run only. Never reuse a compiler across PRs or releases.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source-compiler-${{ matrix.arch }}
+          path: compiler
+      - name: Verify and import the compiler
+        shell: bash
+        working-directory: compiler
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          sha256sum --check SHA256SUMS
+          zstd -dc image.tar.zst | docker load
+          actual=$(docker image inspect --format '{{.Id}}' "fortis-source-compiler:${GITHUB_RUN_ID}-$ARCH")
+          test "$actual" = "$(cat image.id)"
       - name: Compare two offline builds
         shell: bash
         env:
@@ -77,7 +159,7 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           export FORTIS_SOURCE_JOBS=$(nproc)
-          ./image/check-source.sh "$COMPONENT" "$PLATFORM" dist/source-check
+          FORTIS_CI_COMPILER_ID=$(cat compiler/image.id) ./image/check-source.sh "$COMPONENT" "$PLATFORM" dist/source-check
           cat dist/source-check/first/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - name: Compare BusyBox APKs from both builds
         if: matrix.component == 'busybox'

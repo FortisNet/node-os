@@ -137,6 +137,9 @@ printf 'root_tail_sectors=%s\n' "$(($(cat "$volume/size") - $(cat "$partition/st
 printf 'root_partuuid=%s\n' "$(printf '%s' "$partuuid" | tr A-F a-f)"
 printf 'root_argument=%s\n' "$(tr ' ' '\n' </proc/cmdline | sed -n 's/^root=//p')"
 printf 'fstab_root=%s\n' "$(awk '$2 == "/" { print $1 }' /etc/fstab)"
+if grep -q ' /boot vfat ' /proc/mounts && [ -f /boot/efi/boot/bootx64.efi ]; then
+  printf 'efi_case_insensitive=yes\n'
+fi
 gzip -dc /proc/config.gz | grep -Ex '# CONFIG_(MODULES|BLK_DEV_INITRD|WIREGUARD) is not set|CONFIG_(TUN|NET_UDP_TUNNEL)=y'
 if [ -c /dev/net/tun ]; then printf 'tun_device=available\n'; fi
 if [ ! -e /proc/modules ]; then printf 'proc_modules=absent\n'; fi
@@ -299,6 +302,15 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
       if grep -qi 'kernel panic' "$report/serial.log" 2>/dev/null; then fail "kernel panic"; fi
       printf '%s/%s: healthy Node OS (%s)\n' "$firmware" "$bus" "$kernel"
       if [ "$check_reboot" -eq 1 ]; then reboot_probe; fi
+      if [ "${FORTIS_BOOT_CHECK_EFI:-0}" = 1 ]; then
+        grep -Fxq 'efi_case_insensitive=yes' "$report/health.txt" || fail "EFI file lookup failed on first boot"
+        if [ "$check_reboot" -eq 1 ]; then
+          grep -Fxq 'efi_case_insensitive=yes' "$report/after-reboot.txt" || fail "EFI file lookup failed after reboot"
+        fi
+        if grep -qi 'not a recommended IO charset for FAT' "$report/serial.log"; then
+          fail "unsupported EFI mount charset"
+        fi
+      fi
       if [ -n "$state_disk" ] || [ "$state_proof" = write-root ]; then finish_state_check; fi
       if [ -n "$state_disk" ] || [ "$state_proof" = write-root ] || [ "$check_acpi" -eq 1 ]; then poweroff_guest; fi
       if [ "$state_proof" = write-root ]; then

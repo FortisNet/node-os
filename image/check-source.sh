@@ -7,11 +7,25 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 [ "$#" -eq 3 ] || { echo "Usage: $0 COMPONENT linux/amd64|linux/arm64 NEW_OUTPUT_DIRECTORY" >&2; exit 2; }
 component=$1 platform=$2 output=$3
 case "$platform" in linux/amd64|linux/arm64) ;; *) exit 2 ;; esac
+source_compiler() {
+  if [ -z "${FORTIS_CI_COMPILER_ID:-}" ]; then
+    "$here/../tools/build-musl-toolchain.sh" "${platform#linux/}"
+    return
+  fi
+  # Never resolve a mutable tag or pull an image for this override.
+  printf '%s\n' "$FORTIS_CI_COMPILER_ID" | grep -Eq '^sha256:[0-9a-f]{64}$' || exit 2
+  actual=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$FORTIS_CI_COMPILER_ID")
+  if [ "$actual" != "$FORTIS_CI_COMPILER_ID $platform" ]; then
+    echo "Unexpected CI compiler identity or platform" >&2
+    exit 2
+  fi
+  printf '%s\n' "$FORTIS_CI_COMPILER_ID"
+}
 case "$component" in
   ca-certificates-bundle) dockerfile=$here/kernel/Dockerfile.disk ;;
-  busybox|chrony|crun|dhcpcd|doas|dosfstools|e2fsprogs|gmp|jansson|json-c|libcap|libeconf|libseccomp|musl|ncurses|nftables|nvme-cli|openssh|openssl|util-linux|zlib) toolchain=$("$here/../tools/build-musl-toolchain.sh" "${platform#linux/}") ;;
+  busybox|chrony|crun|dhcpcd|doas|dosfstools|e2fsprogs|gmp|jansson|json-c|libcap|libeconf|libseccomp|musl|ncurses|nftables|nvme-cli|openssh|openssl|util-linux|zlib) toolchain=$(source_compiler) ;;
   limine)
-    compiler=$("$here/../tools/build-musl-toolchain.sh" "${platform#linux/}")
+    compiler=$(source_compiler)
     compiler_tag=fortis-source-toolchain:${compiler#sha256:}
     docker tag "$compiler" "$compiler_tag"
     toolchain=$(docker build --platform "$platform" -q --build-arg "TOOLCHAIN_IMAGE=$compiler_tag" - < "$here/limine/Dockerfile")

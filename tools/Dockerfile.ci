@@ -1,0 +1,19 @@
+# Dedicated test host. Never copy this image into a Node OS runtime root.
+FROM mirror.gcr.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+LABEL io.fortisnet.purpose="node-os-ci"
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends && apt-get install -y --no-install-recommends \
+    bc binutils bison build-essential cmake e2fsprogs fdisk file flex genisoimage \
+    gzip libgmp-dev libmpc-dev libmpfr-dev linux-libc-dev mount mtools musl-tools \
+    openssh-client openssl ovmf python3 qemu-system-x86 qemu-utils rsync tar \
+    texinfo xz-utils zerofree zstd \
+    && test -s /usr/share/OVMF/OVMF_CODE_4M.fd && test -s /usr/share/OVMF/OVMF_VARS_4M.fd \
+    && mkdir /opt/aegis && ln -s /usr/bin/musl-gcc /opt/aegis/cc \
+    && rm -rf /var/lib/apt/lists/*
+# Native g++ remains the default. AEGIS uses PATH=/opt/aegis:$PATH and CC=musl-gcc.
+COPY check.c /check.c
+RUN --network=none set -eu; \
+    printf '#include <version>\nint main(){return __cplusplus < 202100L;}\n' | g++ -std=c++23 -x c++ - -o /tmp/cxx; \
+    /tmp/cxx; printf 'int main(void){return 0;}\n' | musl-gcc -x c - -o /tmp/musl; \
+    readelf -l /tmp/musl | grep ld-musl; /tmp/musl; \
+    qemu-system-x86_64 --version; qemu-img --version; \
+    rm /tmp/cxx /tmp/musl
