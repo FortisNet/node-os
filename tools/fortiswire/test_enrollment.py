@@ -179,6 +179,33 @@ class IssuerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             exchange(renewal)
 
+    def test_operator_approved_same_key_recovery(self):
+        Path("automatic.key").write_bytes(os.urandom(32))
+        policy = dict(slots={"1":"automatic"}, gateway="127.0.0.1",
+                      automaticSlots=[1], enrollmentHost="vpn.fortisnet.io")
+        Path("accounts.json").write_text(json.dumps(policy))
+        exchange = self.authority.exchange
+        device = openssl("pkey", "-in", "client.key", "-pubout", "-outform", "DER")
+        ticket = exchange(dict(device=encoded(device)))
+        first = exchange(self.app_request(ticket["challenge"]))
+        old = json.loads(base64.b64decode(first["body"]))
+        renewal = self.app_request(old["nextChallenge"])
+        self.now += 86401
+        with self.assertRaises(ValueError):
+            exchange(renewal)
+        policy["recoveryFingerprints"] = {"1":self.authority.device(1)["fingerprint"]}
+        Path("accounts.json").write_text(json.dumps(policy))
+        with self.assertRaises((ValueError,subprocess.CalledProcessError)):
+            exchange(dict(renewal,proof="AA=="))
+        second = exchange(renewal)
+        self.assertEqual(second,exchange(renewal))
+        new = json.loads(base64.b64decode(second["body"]))
+        self.assertNotEqual(old["client"],new["client"])
+        self.assertEqual(old["slot"],new["slot"])
+        self.now += 86401
+        with self.assertRaises(ValueError):
+            exchange(self.app_request(new["nextChallenge"]))
+
     def test_expired_or_reassigned_mobile_cannot_rotate(self):
         signed = self.authority.exchange(self.app_request())
         body = json.loads(base64.b64decode(signed["body"]))
