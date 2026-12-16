@@ -96,3 +96,9 @@ On the private issuer only, provision `automatic.key` once with 32 random bytes 
 4. Retry a lost response with the same device key. Renewal uses the signed successor challenge. Revoke using the current fingerprint under the automatic account. Revoked slots stay occupied to prevent silent reactivation. Removing automaticSlots stops new admission. Separately revoke active grants when withdrawing access.
 
 To exercise the website route locally, build the four service targets above and the sibling vpn-page image. Repeat the SSH test with `FW_PAGE_IMAGE=fortis-vpn-page:enroll FW_STACK_TEST=1`. This selects the Caddy and Unix socket path with a temporary HTTPS certificate, isolated networks and a disposable issuer. Omit FW_PAGE_IMAGE to test standalone nginx with a private invitation.
+
+### Operator-assisted recovery after expiry
+
+Use this only behind the authenticated account bridge. Default behavior continues to reject expired certificates. For an active, non-revoked automatic slot, verify the account binding and match the current certificate digest to the issuer. The operator can authorize that exact generation by adding a `recoveryFingerprints` object to accounts.json mapping the decimal slot string to its SHA-256 certificate fingerprint. Preserve file ownership and permissions. No signing key or device secret is needed by the operator.
+
+The existing device must prove the same private key over the successor challenge. The issuer accepts the exception only during the first seven days after issuance. The gateway never accepts an expired certificate. After recovery, confirm that the account service and issuer agree on the new certificate and slot, then remove the override. The old fingerprint cannot authorize another rotation. No exception is needed for ordinary renewal during the 18–24 hour window.

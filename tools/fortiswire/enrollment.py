@@ -275,8 +275,22 @@ class Authority:
                 openssl("dgst", "-sha256", "-verify", str(key), "-signature", str(sig),
                         data=b"FortisWire enrollment v1\n" + challenge + device)
             return self.sync(slot, account, challenge, device_only=True)
-        require(row["state"] == "active" and RENEW_AFTER <= now - row["created"] < 86400)
-        openssl("verify", "-CAfile", "ca.pem", "-purpose", "sslclient", data=row["pem"])
+        age = now - row["created"]
+        require(row["state"] == "active" and RENEW_AFTER <= age)
+        if age >= 86400:
+            # Opt-in only behind an authenticated account bridge. One exact
+            # retired fingerprint may identify the key for a new issuance.
+            # The expired certificate never authorizes traffic.
+            allowed = policy.get("recoveryFingerprints", {})
+            require(account == "automatic" and slot in self.automatic_slots(policy)
+                    and age < 7 * 86400 and isinstance(allowed, dict)
+                    and allowed.get(str(slot)) == row["fingerprint"])
+            der = openssl("x509", "-outform", "DER", data=row["pem"])
+            require(hashlib.sha256(der).hexdigest() == row["fingerprint"])
+            # The existing sign() path checks the fresh proof over the
+            # successor challenge, and validates the current server identity.
+        else:
+            openssl("verify", "-CAfile", "ca.pem", "-purpose", "sslclient", data=row["pem"])
         old = json.loads(decoded(json.loads(row["profile"])["body"], 49152))
         require(policy["gateway"] == old["gateway"] and
                 encoded(openssl("x509", "-in", "server.pem", "-outform", "DER")) == old["server"])
