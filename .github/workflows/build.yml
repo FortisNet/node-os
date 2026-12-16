@@ -518,6 +518,7 @@ jobs:
           esac
           set -o pipefail
           docker run --rm --init --network none \
+            -e FORTIS_BOOT_CHECK_EFI=1 \
             -e FORTIS_BOOT_JSON_METADATA -e FORTIS_BOOT_DHCP_ROUTE -e FORTIS_BOOT_REBOOT \
             -e FORTIS_BOOT_ACPI_POWEROFF -e FORTIS_BOOT_STATE_DISK \
             -v "$RUNNER_TEMP/boot-state:/state" \

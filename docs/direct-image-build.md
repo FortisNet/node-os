@@ -217,6 +217,13 @@ Check the disk labels and the image profile in the recovery console.
 Restore the original state volume on an existing node. Starting from
 empty state can create a new identity. Never run two copies of one identity.
 
+The EFI system partition at `/boot` uses VFAT. Its entry in `/etc/fstab`
+selects `iocharset=iso8859-1,utf8=1` for case-insensitive lookups and
+UTF-8 filename conversion. See the [Linux VFAT mount options](https://docs.kernel.org/filesystems/vfat.html).
+The hosted boot tests set `FORTIS_BOOT_CHECK_EFI=1` to look up the
+uppercase EFI loader by its lowercase path and check the serial log for
+the charset warning. These options leave the ext4 root and node data alone.
+
 See the [rollout runbook](state-volume-rollout.md) for DigitalOcean
 provisioning, verified recovery exports and rollback after writes.
 

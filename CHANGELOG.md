@@ -15,6 +15,8 @@ their own history in the node repository.
 - New default QCOW2 builds keep node state on the root disk, so a fresh
   Droplet can start SSH and the Node without an attached volume. Existing
   detached-state profiles continue to require their labelled disk.
+- EFI mounts use VFAT's UTF-8 conversion and preserve case-insensitive
+  loader lookup without the kernel charset warning.
 
 ### Removed
 
