@@ -18,8 +18,8 @@ on:
       image_profile:
         description: Image profile to qualify without publishing
         type: choice
-        default: no-apk-busybox
-        options: [direct, fortis-init, fortis-provision, state-volume, no-apk, no-apk-busybox]
+        default: single-disk
+        options: [direct, fortis-init, fortis-provision, state-volume, no-apk, no-apk-busybox, single-disk]
 permissions:
   contents: read
 env:
@@ -49,7 +49,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
-          IMAGE_PROFILE: ${{ inputs.image_profile || 'no-apk-busybox' }}
+          IMAGE_PROFILE: ${{ inputs.image_profile || 'single-disk' }}
         run: |
           commit=$(git rev-parse HEAD)
           short=$(printf '%.12s' "$commit")
@@ -272,12 +272,13 @@ jobs:
             state-volume) export FORTIS_VM_STATE_VOLUME=1; tag=$tag-direct-init-provision-state ;;
             no-apk) export FORTIS_VM_NO_APK=1; tag=$tag-direct-init-provision-state-no-apk ;;
             no-apk-busybox) export FORTIS_VM_NO_APK=1 FORTIS_VM_BUSYBOX=1; tag=$tag-direct-init-provision-state-no-apk-busybox-vm ;;
+            single-disk) export FORTIS_VM_NO_APK=1 FORTIS_VM_BUSYBOX=1 FORTIS_VM_SINGLE_DISK=1; tag=$tag-direct-init-provision-single-no-apk-busybox-vm ;;
             *) exit 2 ;;
           esac
           ./image/build-image.sh dist/node-release image/release-public.pem "dist/$VERSION"
           snapshot_pin=image/apk-snapshot.conf
           case "$IMAGE_PROFILE" in
-            no-apk|no-apk-busybox)
+            no-apk|no-apk-busybox|single-disk)
               snapshot_pin=image/apk-runtime-snapshot.conf
               sed -n 's/^url=/Signed runtime roots: /p' image/runtime-rootfs.conf >> "$GITHUB_STEP_SUMMARY"
               ;;
@@ -503,7 +504,7 @@ jobs:
               export FORTIS_BOOT_ACPI_POWEROFF=1
               if [ "$BUS" = virtio-blk ]; then export FORTIS_BOOT_REBOOT=1; fi
               ;;
-            fortis-provision|state-volume|no-apk|no-apk-busybox)
+            fortis-provision|state-volume|no-apk|no-apk-busybox|single-disk)
               export FORTIS_BOOT_ACPI_POWEROFF=1 FORTIS_BOOT_REBOOT=1
               export FORTIS_BOOT_JSON_METADATA=1 FORTIS_BOOT_DHCP_ROUTE=1
               ;;

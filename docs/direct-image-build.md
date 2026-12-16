@@ -1,7 +1,7 @@
 # Direct Node OS image build
 
-The default Node OS image profile is `no-apk-busybox`. It builds the
-state-volume VM with Fortis init, first boot and reduced BusyBox, plus
+The default Node OS image profile is `single-disk`. It builds a
+root-disk VM with Fortis init, first boot and reduced BusyBox, plus
 AMD64 and ARM64 containers. It starts from signed Fortis root archives.
 Use a previously tested image for recovery.
 
@@ -25,14 +25,15 @@ directory. See [the package snapshot workflow](sources.md#signed-apk-repository)
 
 | Build mode | Outputs |
 | --- | --- |
-| Default `image/build-image.sh` | State-volume Fortis VM with reduced BusyBox and both APK-free containers |
+| Default `image/build-image.sh` | Single-disk Fortis VM with reduced BusyBox and both APK-free containers |
 | `FORTIS_DIRECT_ROOTFS=1` | AMD64 and ARM64 containers built from fresh roots |
 | `FORTIS_DIRECT_VM=1` | Fresh x86-64 QCOW2 with OpenRC and Tiny Cloud, plus both direct containers |
 | `FORTIS_VM_INIT=1` | Direct VM with Fortis process 1 and Tiny Cloud provisioning |
 | `FORTIS_VM_PROVISION=1` | Fortis init, base filesystem and accounts, and Fortis first boot |
 | `FORTIS_VM_STATE_VOLUME=1` | Fortis provision VM with a required separate ext4 state volume |
 | `FORTIS_VM_NO_APK=1` | State-volume VM and both containers without runtime APK tooling and keys |
-| `FORTIS_VM_BUSYBOX=1 FORTIS_VM_NO_APK=1` | Same profile with reduced BusyBox on the VM, using an updated signed snapshot |
+| `FORTIS_VM_BUSYBOX=1 FORTIS_VM_NO_APK=1` | Detached state with reduced BusyBox, equivalent to `no-apk-busybox` |
+| `FORTIS_VM_BUSYBOX=1 FORTIS_VM_NO_APK=1 FORTIS_VM_SINGLE_DISK=1` | Explicit equivalent of the single-disk default |
 
 Pass the usual three arguments to [the image builder](../image/build-image.sh).
 
@@ -201,6 +202,20 @@ Qualify a fresh VM with Fortis init and first boot on DigitalOcean before
 changing the release default.
 
 ## State volume, replacement and rollback
+
+For a **new machine with only a root disk**, choose `single-disk` in the
+build workflow, or set `FORTIS_VM_NO_APK=1 FORTIS_VM_BUSYBOX=1
+FORTIS_VM_SINGLE_DISK=1` when running `image/build-image.sh`. This selects
+the signed APK-free roots and stores keys, certificates and data in
+`/var/lib/fortis` on the root filesystem. CI boots and reboots it without
+a second disk. The build rejects an explicit `FORTIS_VM_STATE_VOLUME=1`
+in this mode. Keep a recoverable backup before replacing the root disk.
+
+With a state-volume image, repeated root remounts after the EFI mount
+and before the SSH fingerprint can indicate a missing state volume.
+Check the disk labels and the image profile in the recovery console.
+Restore the original state volume on an existing node. Starting from
+empty state can create a new identity. Never run two copies of one identity.
 
 See the [rollout runbook](state-volume-rollout.md) for DigitalOcean
 provisioning, verified recovery exports and rollback after writes.
@@ -388,8 +403,7 @@ The normal downloader and offline installer can qualify an unpublished
 snapshot through a local HTTPS mirror and a disposable copy of the
 source tree.
 
-The default for single-disk VM deployments is
-`fortis-provision`, which keeps persistent state on the VM disk. The
+The `single-disk` default keeps persistent state on the VM disk. The
 `no-apk-busybox` profile requires a separate ext4 volume labelled
 `fortis-state` on first boot and after replacement. Use the state-volume
 replacement and rollback checks for that profile.
@@ -422,6 +436,6 @@ recovery warnings. The qualification record is in
 The signed snapshot was published as `2026-12-11.1` and
 [`image/apk-snapshot.conf`](../image/apk-snapshot.conf) pins its two
 verified HTTPS indexes for the older profiles. The current
-`no-apk-busybox` default uses the reduced Fortis x86-64 revision and
+`single-disk` default uses the reduced Fortis x86-64 revision and
 signed root archives. The OS release pipeline produces its own signed
 checksums, SBOMs and build provenance.

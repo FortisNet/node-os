@@ -82,20 +82,24 @@ can also [build them yourself](#building). To read what happens on first start r
 
 ### Install on a DigitalOcean Droplet
 
-For a state-volume or APK-free image, use the [DigitalOcean provisioning
+**Check the image filename before importing.** New builds default to
+`single-disk`. Choose a QCOW2 containing `-provision-single-no-apk-`
+for a Droplet with only a root disk. Back up the node identity and state
+before replacing that disk.
+
+Images containing `-provision-state-`, including **v0.9.0**, require a
+separate ext4 volume labelled `fortis-state` before SSH or the Node can
+start. Never substitute a single-disk image for a detached-state node
+without migrating its identity and data.
+
+For a state-volume image, use the [DigitalOcean provisioning
 configuration](deploy/digitalocean) for a new Droplet or the
 [state-volume rollout runbook](docs/state-volume-rollout.md) for an
 existing single-disk node.
 
-Open the [latest numbered Node OS release](https://github.com/FortisNet/node-os/releases/latest)
-on GitHub. Under **Assets**, find the x86-64 disk image named
-`fortis-node-os-x86_64-COMMIT.qcow2` and copy its direct download link.
-The URL should end in `.qcow2`. For example, this URL points to
-the `v0.5.0` disk image:
-
-```text
-https://github.com/FortisNet/node-os/releases/download/v0.5.0/fortis-node-os-x86_64-0ca062b9cf1b.qcow2
-```
+Open [Node OS releases](https://github.com/FortisNet/node-os/releases).
+Under **Assets**, copy the direct download link for the x86-64
+`.qcow2` that matches your storage layout.
 
 1. In the DigitalOcean Control Panel, open **Droplets → Create Droplet**.
    Under **Choose an image**, select **Custom Images → Add Custom Image**.

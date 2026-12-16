@@ -10,6 +10,12 @@ their own history in the node repository.
 
 ## Unreleased
 
+### Fixed
+
+- New default QCOW2 builds keep node state on the root disk, so a fresh
+  Droplet can start SSH and the Node without an attached volume. Existing
+  detached-state profiles continue to require their labelled disk.
+
 ### Removed
 
 - Removed the optional WireGuard service, dashboard, CLI, firewall hooks,

@@ -328,7 +328,7 @@ independent of the OS snapshot.
 
 ### Signed runtime root archives
 
-The normal `no-apk` and `no-apk-busybox` image builds use the archives
+The `single-disk`, `no-apk` and `no-apk-busybox` image builds use the archives
 pinned in [`image/runtime-rootfs.conf`](../image/runtime-rootfs.conf). The
 build verifies the SHA-256 and detached Fortis signature before extraction
 and checks the extracted package inventory against the [runtime locks](../image/package-locks/runtime).
@@ -358,7 +358,8 @@ image rebuilds and package snapshot production.
 3. Pin the published snapshot's URL and index hashes in
    `image/apk-runtime-snapshot.conf`. Copy the architecture locks and reduced
    BusyBox lock into `image/package-locks/runtime/`. Pin the corresponding
-   signed root archives and select `no-apk-busybox` in the local and hosted defaults.
+   signed root archives. Qualify both the `single-disk` default and the
+   detached-state `no-apk-busybox` profile before replacing a state-volume VM.
 4. Run the hosted image gate without publishing and verify its SBOM, package
    origin report, and signed checksum and provenance outputs. Keep the
    previously qualified VM image for whole-image rollback with the same state
