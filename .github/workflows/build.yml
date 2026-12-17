@@ -91,8 +91,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Version \`$version\`, channel \`$channel\`, images: $images, profile: $IMAGE_PROFILE" >> "$GITHUB_STEP_SUMMARY"
 
-  orchestrator:
-    name: Orchestrator (${{ matrix.architecture }})
+  verify:
+    name: Verify ${{ matrix.stage }} (${{ matrix.architecture }})
     needs: plan
     if: needs.plan.outputs.channel != 'release'
     runs-on: ${{ matrix.runner }}
@@ -100,6 +100,52 @@ jobs:
     permissions:
       contents: read
       packages: read        # pull the gate's toolchain image
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [clang, gcc, sanitizers, analyzer, lint, cppcheck, python]
+        architecture: [x86_64, aarch64]
+        include:
+          - architecture: x86_64
+            runner: ubuntu-latest
+          - architecture: aarch64
+            runner: ubuntu-24.04-arm
+    env:
+      STAGE: ${{ matrix.stage }}
+      ARCHITECTURE: ${{ matrix.architecture }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sign in to ghcr.io for the gate's image
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+      - name: Run a native stage in isolation
+        run: |
+          python3 -B verify.py --stage "$STAGE"
+          python3 -B tools/parallel_verify.py --record "$STAGE"
+      - name: Keep stage evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stage-${{ matrix.architecture }}-${{ matrix.stage }}
+          overwrite: true
+          if-no-files-found: error
+          path: |
+            build-verify/report.json
+            build-verify/logs/
+          retention-days: 14
+
+  orchestrator:
+    name: Orchestrator (${{ matrix.architecture }})
+    needs: [plan, verify]
+    if: needs.plan.outputs.channel != 'release'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -113,27 +159,26 @@ jobs:
       ARCHITECTURE: ${{ matrix.architecture }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Sign in to ghcr.io for the gate's image
-        continue-on-error: true
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ACTOR: ${{ github.actor }}
-        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
-      # build-release.sh checks this report against the inputs in this checkout.
-      - name: Verify on this architecture
-        timeout-minutes: 40
-        run: make verify
-      - name: Keep the report and logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: stage-${{ matrix.architecture }}-*
+          path: build-verify/stages
+      - name: Require seven matching reports for this architecture
+        run: |
+          ./tools/fetch-mbedtls.sh
+          sh tools/fetch-openssl.sh
+          python3 -B tools/parallel_verify.py --aggregate build-verify/stages
+          python3 -B verify.py --check-inputs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verify-report-${{ matrix.architecture }}
-          path: |
-            build-verify/report.json
-            build-verify/logs/
+          path: build-verify/report.json
+          if-no-files-found: error
+          overwrite: true
           retention-days: 14
       - name: Hardened static release
+        env:
+          FORTIS_CI_COMPILERS: '1'
         run: ./build-release.sh "$VERSION" "$ARCHITECTURE"
       - name: Pack it, keeping file modes
         run: |
