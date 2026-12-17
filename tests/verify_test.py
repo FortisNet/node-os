@@ -3,6 +3,8 @@
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import shutil
 import unittest
 from unittest import mock
 
@@ -35,6 +37,36 @@ class ReportTest(unittest.TestCase):
                      'tools/Dockerfile.verify', 'image/packages.why', 'tests/native_update_test.py'):
             self.assertIn(name, hashes)
         self.assertFalse(any(name.startswith(('build/', 'build-verify/')) or '__pycache__' in name for name in hashes))
+
+
+class ReuseTest(unittest.TestCase):
+    def test_reuse_requires_matching_inputs_and_bytes(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(verify, 'OUTPUT', Path(temp)), \
+                mock.patch.object(verify, 'CACHE', Path(temp) / 'cache'), \
+                mock.patch.dict(verify.os.environ, VERIFY_IMAGE_ID='image'), \
+                mock.patch.object(verify.subprocess, 'run'), mock.patch.object(verify, 'make'):
+            root = Path(temp) / 'clang'
+            obj = root / 'lib/example.o'
+            tls = root / 'openssl-3.5.10-build/libssl.a'
+            for file in (obj, tls, root / 'mbedtls-3.6.7/library/libmbedtls.a', root / 'native-controller'):
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b'original')
+            identity = verify.cache_identity('clang', {'lib/example.cpp': 'a'})
+            verify.save_cache('clang', identity)
+            shutil.rmtree(root)
+            for key in ('image', 'cpu', 'mode', 'tls'):
+                verify.restore_cache('clang', dict(identity, **{key: 'changed'}))
+                self.assertFalse(root.exists())
+            verify.restore_cache('clang', dict(identity, sources='changed'))
+            self.assertTrue(tls.exists())
+            self.assertFalse(obj.exists())
+            verify.restore_cache('clang', identity)
+            self.assertEqual(obj.read_bytes(), b'original')
+            self.assertFalse((root / 'native-controller').exists())
+            shutil.rmtree(root)
+            (verify.CACHE / tls.relative_to(root)).write_bytes(b'corrupt')
+            verify.restore_cache('clang', identity)
+            self.assertFalse(root.exists())
 
 
 class GateImageTest(unittest.TestCase):

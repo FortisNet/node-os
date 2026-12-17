@@ -107,9 +107,9 @@ jobs:
         architecture: [x86_64, aarch64]
         include:
           - architecture: x86_64
-            runner: ubuntu-latest
+            runner: ${{ github.event_name != 'pull_request' && vars.CI_HOSTED_X64 || 'ubuntu-latest' }}
           - architecture: aarch64
-            runner: ubuntu-24.04-arm
+            runner: ${{ github.event_name != 'pull_request' && vars.CI_HOSTED_ARM64 || 'ubuntu-24.04-arm' }}
     env:
       STAGE: ${{ matrix.stage }}
       ARCHITECTURE: ${{ matrix.architecture }}
@@ -122,10 +122,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+      - name: Identify native verification inputs
+        id: reuse
+        if: matrix.stage == 'clang' || matrix.stage == 'gcc' || matrix.stage == 'sanitizers'
+        env:
+          LIBS: ${{ hashFiles('Makefile', 'verify.py', 'tools/Dockerfile.verify', 'tools/fetch-*', 'image/sources.json', 'lib/fortis_mbedtls_config.h') }}
+          CODE: ${{ hashFiles('orchestrator/**', 'sandbox/**', 'lib/**', 'keys/**', 'tests/**', 'third_party/**', 'assets/**', 'tools/embed_page.py') }}
+        run: |
+          test -n "$LIBS" && test -n "$CODE" || exit 1
+          echo "base=verify-v1-$ARCHITECTURE-$STAGE-$LIBS-" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo 'FORTIS_VERIFY_REUSE=1' >> "$GITHUB_ENV"
+      - name: Restore test dependencies and objects
+        if: steps.reuse.outputs.base != ''
+        id: objects
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build-verify/reuse
+          key: ${{ steps.reuse.outputs.base }}${{ steps.reuse.outputs.code }}
+          restore-keys: ${{ steps.reuse.outputs.base }}
       - name: Run a native stage in isolation
         run: |
           python3 -B verify.py --stage "$STAGE"
           python3 -B tools/parallel_verify.py --record "$STAGE"
+      - name: Save successful verification objects only
+        if: steps.reuse.outputs.base != '' && steps.objects.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build-verify/reuse
+          key: ${{ steps.objects.outputs.cache-primary-key }}
       - name: Keep stage evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -151,9 +176,9 @@ jobs:
       matrix:
         include:
           - architecture: x86_64
-            runner: ubuntu-latest
+            runner: ${{ github.event_name != 'pull_request' && vars.CI_HOSTED_X64 || 'ubuntu-latest' }}
           - architecture: aarch64
-            runner: ubuntu-24.04-arm
+            runner: ${{ github.event_name != 'pull_request' && vars.CI_HOSTED_ARM64 || 'ubuntu-24.04-arm' }}
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       ARCHITECTURE: ${{ matrix.architecture }}
@@ -265,14 +290,15 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  images:
-    name: Images
+  assemble:
+    name: Assemble images
     needs: [plan, orchestrator, kernel]
     if: needs.plan.outputs.images == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
-      artifact-id: ${{ steps.image-artifact.outputs.artifact-id }}
+      artifact-id: ${{ steps.staged.outputs.artifact-id }}
+      tag: ${{ steps.build.outputs.commit }}
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
@@ -291,9 +317,11 @@ jobs:
           for file in manifest.json manifest.json.sig; do
             curl --proto '=https' -fsS --retry 3 "$url/$file" -o "$dir/$file"
           done
+          curl --proto '=https' -fsS --retry 3 "$url/fortis-node-os-ci-arm64.tar.zst" -o "$dir/fortis-node-os-ci-arm64.tar.zst" &
+          arm_download=$!
+          curl --proto '=https' -fsS --retry 3 "$url/fortis-node-os-ci-amd64.tar.zst" -o "$dir/fortis-node-os-ci-amd64.tar.zst"
+          wait "$arm_download"
           for arch in amd64 arm64; do
-            file="fortis-node-os-ci-$arch.tar.zst"
-            curl --proto '=https' -fsS --retry 3 "$url/$file" -o "$dir/$file"
             id=$(python3 tools/stage_ci_images.py --verify "$dir" "$arch" "$pin")
             echo "FORTIS_CI_${arch^^}=$id" >> "$GITHUB_ENV"
           done
@@ -345,6 +373,42 @@ jobs:
           esac
           sed -n 's/^url=/APK snapshot: /p' "$snapshot_pin" >> "$GITHUB_STEP_SUMMARY"
           echo "commit=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: staged
+        with:
+          name: staged-images
+          path: dist/image/fortis-node-os-*
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  images:
+    name: Scan and seal tested images
+    needs: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      artifact-id: ${{ steps.image-artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.assemble.outputs.artifact-id }}
+          path: dist/image
+      - name: Load the exact container archives supplied to the tests
+        id: build
+        env:
+          TAG: ${{ needs.assemble.outputs.tag }}
+        run: |
+          cd dist/image
+          sha256sum fortis-node-os-* > "$RUNNER_TEMP/staged.sha256"
+          for arch in x86_64 aarch64; do
+            file="fortis-node-os-$arch-$TAG.docker.tar.gz"
+            sha256sum -c "$file.sha256"
+            docker load -i "$file"
+            docker image inspect "fortis-node-os:$TAG-$arch" > /dev/null
+          done
+          echo "commit=$TAG" >> "$GITHUB_OUTPUT"
       # The next four steps each download their tool (syft or grype) from a
       # GitHub release. That server now and then answers with an error for a
       # moment, which failed the whole job before anything was scanned. Each
@@ -490,6 +554,8 @@ jobs:
               echo '```'
             } | tee -a "$GITHUB_STEP_SUMMARY"
           done
+      - name: Verify the tested payloads are unchanged
+        run: cd dist/image && sha256sum -c "$RUNNER_TEMP/staged.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: image-artifact
         with:
@@ -501,7 +567,7 @@ jobs:
 
   test-images:
     name: Test container image (${{ matrix.architecture }})
-    needs: [plan, images]
+    needs: [plan, assemble]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -509,14 +575,14 @@ jobs:
       matrix:
         include:
           - architecture: x86_64
-            runner: ubuntu-latest
+            runner: ${{ github.event_name != 'pull_request' && vars.CI_HOSTED_X64 || 'ubuntu-latest' }}
           - architecture: aarch64
-            runner: ubuntu-24.04-arm
+            runner: ${{ github.event_name != 'pull_request' && vars.CI_HOSTED_ARM64 || 'ubuntu-24.04-arm' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.images.outputs.artifact-id }}
+          artifact-ids: ${{ needs.assemble.outputs.artifact-id }}
           path: dist/image
       # First start to a node answering over HTTPS, beside a stand-in
       # certificate authority, on the image's own processor architecture.
@@ -532,7 +598,7 @@ jobs:
 
   test-disk:
     name: Boot x86_64 release disk (${{ matrix.firmware }}, ${{ matrix.bus }})
-    needs: [plan, kernel, images]
+    needs: [plan, kernel, assemble]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -544,7 +610,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.images.outputs.artifact-id }}
+          artifact-ids: ${{ needs.assemble.outputs.artifact-id }}
           path: dist/image
       - name: Load signed Node OS test host
         timeout-minutes: 6
@@ -588,7 +654,13 @@ jobs:
               ;;
           esac
           set -o pipefail
-          docker run --rm --init --network none \
+          accel=()
+          if [[ -c /dev/kvm ]] && docker run --rm --network none --device /dev/kvm "$boot_tools" \
+              sh -ec 'test -r /dev/kvm && test -w /dev/kvm'; then
+            accel=(--device /dev/kvm -e FORTIS_QEMU_ACCEL=kvm -e FORTIS_QEMU_CPU=host)
+            echo 'Using native KVM acceleration' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          docker run --rm --init --network none "${accel[@]}" \
             -e FORTIS_BOOT_CHECK_EFI=1 \
             -e FORTIS_BOOT_JSON_METADATA -e FORTIS_BOOT_DHCP_ROUTE -e FORTIS_BOOT_REBOOT \
             -e FORTIS_BOOT_ACPI_POWEROFF -e FORTIS_BOOT_STATE_DISK \
