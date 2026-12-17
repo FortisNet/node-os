@@ -221,7 +221,7 @@ You need Docker, Python 3 and `make`. Nothing else is installed on your
 computer: compilers and checkers run in a container the gate builds itself.
 
 ```sh
-make verify                       # the full gate, about five minutes
+make verify                       # full local gate, one stage at a time
 make release VERSION=1.2.3        # hardened static releases: dist/1.2.3/x86_64 and dist/1.2.3/aarch64
 ```
 
@@ -256,10 +256,21 @@ limit, so a server that stops answering fails a run in minutes.
 the sanitizer build: `make fuzz FUZZ_SECONDS=3600` with the flags that stage
 prints.
 
-It writes `build-verify/report.json`: one result per
-stage and the hash of every input file. **A release can only be built from
-files whose report is complete, passing and unchanged**; `build-release.sh`
-checks this before and after it builds.
+Local verification writes `build-verify/report.json`. A one-stage report is
+incomplete and cannot authorize release packaging.
+
+On GitHub Actions each of the seven stages runs on a separate native runner
+for each CPU. The release job waits for the entire matrix and downloads only
+its own architecture's reports from the same workflow run. The
+[aggregator](../tools/parallel_verify.py) requires the exact stage names, one
+successful result per stage, identical tool versions and gate image layers,
+and the same commit, run, architecture and input hashes. It recomputes those
+hashes on the release runner. A stage failure blocks packaging. If the gate
+image changes between jobs, rerun the whole workflow with a consistent image.
+
+**Release packaging still checks the complete report before and after the
+build.** The [signed compiler set](ci-images.md) supplies only the native
+build environment. Test results are never reused from an earlier run.
 
 With a C++23 compiler, Python 3, `openssl` and `shellcheck` installed you can
 also build and test directly: `make` and `make test`.

@@ -27,6 +27,20 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 
+# Only CI requests precompiled hosts. A failed check must never trigger a
+# fallback. A new qualification job and local builds bootstrap from source.
+if [ "$fetch_only" = no ] && [ "${FORTIS_CI_COMPILERS:-0}" = 1 ]; then
+  profile=source
+  if [ "$mode" = --release ]; then profile=release; fi
+  url=$(sed -n 's/^url=//p' "$here/compilers.conf")
+  pin=$(sed -n 's/^sha256=//p' "$here/compilers.conf")
+  for item in manifest.json manifest.json.sig "$profile-$1.tsv" "$profile-$1.tar.zst"; do
+    curl --proto '=https' --connect-timeout 15 --max-time 300 -fsS --retry 3 "$url/$item" -o "$stage/$item"
+  done
+  python3 -B "$here/compiler_package.py" "$stage" --load "$profile" "$1" "$pin"
+  exit 0
+fi
+
 archive=$(python3 "$here/fetch_sources.py" musl-cross-make)
 ln "$archive" "$stage/musl-cross-make.tar.gz" 2>/dev/null || cp "$archive" "$stage/musl-cross-make.tar.gz"
 for source in binutils "$gcc_source" linux musl; do

@@ -66,16 +66,62 @@ The signed host supplies the disk tools for signed roots, init compiler and
 QEMU/OVMF. Explicit APK-based profiles still need their APK v3 builder.
 The separately pinned kernel toolchain and orchestrator gate remain independent.
 
-## Source build cost
+## Precompiled musl toolchains
 
-The source workflow bootstraps the separate Fortis musl compiler once on each
-native architecture. Each component job imports its own run's compiler artifact
-and verifies checksums, Docker ID and platform. Both offline component builds
-and the BusyBox package comparison still run. The local helper builds a fresh
-compiler when no override is present. After compiler artifacts expire, rerun
-the whole workflow. Release toolchain selection is unchanged.
+The [compiler pin](../tools/compilers.conf) identifies an immutable directory
+and a signed manifest for four native Docker archives.
 
-Measure runner minutes and elapsed time separately. The previous seven parallel
-compiler builds per architecture become one. Artifact transfers and waiting for
-both compiler jobs can affect elapsed time. The orchestrator verification and
-static release builds remain on the main image build's critical path.
+| Use | GCC | Target machines |
+|---|---|---|
+| Component reproducibility checks | 15.1.0 | x86-64 and ARM64 |
+| Hardened release packaging | 15.2.0 | x86-64 and ARM64 |
+
+A source job fetches each signed source compiler once per workflow. GitHub
+artifacts distribute the original bytes to the component jobs. Each job
+verifies the manifest and archive before loading Docker. Both independent
+offline component builds and the BusyBox package comparison still run.
+The two native release jobs select their own release compilers after the
+[seven-stage gate](development.md). They still build and test the programs
+from the exact checkout. No compiler or test host is copied into a guest.
+
+The [offline loader](../tools/compiler_package.py) checks the pinned digest,
+signature, role, CPU, compiler target, recipe, source hashes, package inventory
+and export size and hash. It probes both compilers in a read-only container
+without networking. CI stops on any mismatch. Local builds and dedicated
+qualification jobs bootstrap from pinned source by default. The signing key
+stays offline and is never passed to a runner or container.
+
+### Refresh and rollback
+
+1. Use [Qualify musl compilers](../.github/workflows/qualify-compilers.yml)
+   against the reviewed commit. Check all four jobs, including the static
+   C++23, musl, target, compiler version and fortification probes.
+2. Verify each Actions artifact digest and its internal checksums. Scan the
+   unpacked images, compare inventories, and exercise the native release and
+   component builds. Keep any findings and their review tied to this run.
+3. Place each image and inventory in a new staging directory as
+   `PROFILE-ARCH.tar.zst` and `PROFILE-ARCH.tsv`. Run
+   `python3 tools/compiler_package.py DIRECTORY --prepare COMMIT RUN_ID`
+   against the qualifying inputs. Sign the manifest with the offline release
+   key using SHA-256 and store the detached signature as `manifest.json.sig`.
+   Verify each candidate with the public key before publication.
+4. Publish the complete directory atomically under a fresh version. Verify
+   all public downloads before committing the directory URL and digest.
+   Never overwrite an existing version. To roll back, restore the previous
+   pin together with its matching compiler recipes and source pins.
+
+Compare elapsed time separately from total job time. Include queue time and
+compiler transfer overhead. Measure the source and release workflows against
+their own baselines.
+
+### Qualification 2026-12-17.1
+
+[Native run 49941171089](https://github.com/FortisNet/node-os/actions/runs/49941171089)
+built the four exports. All four passed the offline probes, export checksums,
+signature validation and loader checks. Trivy's December 16, 2026 19:08 UTC
+database reported no secrets or findings with listed fixes in the archived
+packages. Each toolchain still had 114 high and two critical package findings
+without fixes. The critical matches concerned libxml2 and linux-libc-dev.
+This scan covers recognized image packages. It does not independently audit
+the source-built compiler, certify the shipped guest or predict future
+advisories. Recheck against a refreshed database before the next promotion.
