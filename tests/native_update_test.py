@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Host update state-machine contracts; a fake crun never starts real containers."""
+import concurrent.futures
 import hashlib
 import html
 import fcntl
@@ -3144,5 +3145,30 @@ FORTIS_NATIVE_RELEASE_STORE=
                     process.kill(); process.communicate()
 
 
+def run_parallel():
+    # Each worker owns its signing fixture, temporary roots and loopback ports.
+    # Pass explicit test IDs to fresh interpreters so failures propagate through
+    # unittest and no case can be silently lost at the partition boundary.
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    names = [case.id().removeprefix('__main__.') for group in suite for case in group]
+    if not names or len(names) != suite.countTestCases() or len(set(names)) != len(names):
+        raise RuntimeError('Expected unique native update tests')
+    workers = min(4, os.cpu_count() or 1, len(names))
+    batches = [names[i::workers] for i in range(workers)]
+    print(f'Running {len(names)} native update cases across {workers} processes', flush=True)
+
+    def run(batch):
+        result = subprocess.run([sys.executable, __file__, *batch], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT)
+        sys.stdout.buffer.write(result.stdout)
+        return result.returncode
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(run, batches))
+    return int(any(results))
+
+
 if __name__ == '__main__':
+    if len(sys.argv) == 1 and os.environ.get('FORTIS_VERIFY_CONTAINER') == '1':
+        sys.exit(run_parallel())
     unittest.main()

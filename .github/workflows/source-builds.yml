@@ -127,7 +127,14 @@ jobs:
           for item in manifest.json manifest.json.sig "source-$ARCH.tsv" "source-$ARCH.tar.zst"; do
             curl --proto '=https' -fsS --retry 3 "$url/$item" -o "compiler/$item"
           done
-          python3 -B tools/compiler_package.py compiler --load source "$ARCH" "$pin"
+          # Verify signed bytes here. Every consumer independently repeats
+          # validation, loads the compiler and checks its target and inventory.
+          python3 -B - "$ARCH" "$pin" <<'PYTHON'
+          from pathlib import Path
+          import sys
+          from tools.compiler_package import validate
+          validate(Path("compiler"), "source", *sys.argv[1:])
+          PYTHON
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: source-compiler-${{ matrix.arch }}
@@ -144,7 +151,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [musl, busybox, crun, nftables, e2fsprogs, openssh, limine]
+        # Queue the OpenSSL-dependent components first on busy runners.
+        component: [openssh, busybox, e2fsprogs, nftables, crun, musl, limine]
         platform: [linux/amd64, linux/arm64]
         include:
           - platform: linux/amd64
