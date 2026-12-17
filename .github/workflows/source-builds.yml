@@ -76,9 +76,9 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ${{ github.event_name != 'pull_request' && vars.CI_HOSTED_X64 || 'ubuntu-latest' }}
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ${{ github.event_name != 'pull_request' && vars.CI_HOSTED_ARM64 || 'ubuntu-24.04-arm' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Load signed Node OS test host
@@ -112,9 +112,9 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ${{ github.event_name != 'pull_request' && vars.CI_HOSTED_X64 || 'ubuntu-latest' }}
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ${{ github.event_name != 'pull_request' && vars.CI_HOSTED_ARM64 || 'ubuntu-24.04-arm' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch one signed compiler per CPU for this run
@@ -127,7 +127,14 @@ jobs:
           for item in manifest.json manifest.json.sig "source-$ARCH.tsv" "source-$ARCH.tar.zst"; do
             curl --proto '=https' -fsS --retry 3 "$url/$item" -o "compiler/$item"
           done
-          python3 -B tools/compiler_package.py compiler --load source "$ARCH" "$pin"
+          # Verify signed bytes here. Every consumer independently repeats
+          # validation, loads the compiler and checks its target and inventory.
+          python3 -B - "$ARCH" "$pin" <<'PYTHON'
+          from pathlib import Path
+          import sys
+          from tools.compiler_package import validate
+          validate(Path("compiler"), "source", *sys.argv[1:])
+          PYTHON
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: source-compiler-${{ matrix.arch }}
@@ -144,15 +151,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [musl, busybox, crun, nftables, e2fsprogs, openssh, limine]
+        # Queue the OpenSSL-dependent components first on busy runners.
+        component: [openssh, busybox, e2fsprogs, nftables, crun, musl, limine]
         platform: [linux/amd64, linux/arm64]
         include:
           - platform: linux/amd64
             arch: amd64
-            runner: ubuntu-latest
+            runner: ${{ github.event_name != 'pull_request' && vars.CI_HOSTED_X64 || 'ubuntu-latest' }}
           - platform: linux/arm64
             arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ${{ github.event_name != 'pull_request' && vars.CI_HOSTED_ARM64 || 'ubuntu-24.04-arm' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # All consumers check the pinned signature before loading the archive.
@@ -172,15 +180,22 @@ jobs:
           COMPONENT: ${{ matrix.component }}
           PLATFORM: ${{ matrix.platform }}
         run: |
+          if [[ "$COMPONENT" == busybox ]]; then
+            docker build --platform "$PLATFORM" -q - < image/kernel/Dockerfile.disk > "$RUNNER_TEMP/disk.id" &
+            disk_build=$!
+          fi
           export FORTIS_SOURCE_JOBS=$(nproc)
+          start=$SECONDS
           FORTIS_CI_COMPILER_ID=$(cat compiler/image.id) ./image/check-source.sh "$COMPONENT" "$PLATFORM" dist/source-check
+          echo "Two offline builds including dependencies took $((SECONDS-start)) seconds" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$COMPONENT" == busybox ]]; then wait "$disk_build"; fi
           cat dist/source-check/first/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - name: Compare BusyBox APKs from both builds
         if: matrix.component == 'busybox'
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
-          disk_tools=$(docker build --platform "$PLATFORM" -q - < image/kernel/Dockerfile.disk)
+          disk_tools=$(cat "$RUNNER_TEMP/disk.id")
           docker run --rm --network none --platform "$PLATFORM" \
             -v "$PWD/image:/image:ro" \
             -v "$PWD/dist/source-check:/builds:ro" \

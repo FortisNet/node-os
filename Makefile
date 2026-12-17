@@ -105,12 +105,20 @@ $(MBEDTLS_LIBS): $(MBEDTLS)/.built
 $(OPENSSL_ARCHIVE):
 	sh tools/fetch-openssl.sh
 
-$(OPENSSL_BUILD)/.built: $(OPENSSL_ARCHIVE) tools/fetch-openssl.sh $(FLAGS_STAMP)
+$(OPENSSL_BUILD)/.configured: $(OPENSSL_ARCHIVE) tools/fetch-openssl.sh $(FLAGS_STAMP)
 	sh tools/fetch-openssl.sh
 	rm -rf $(OPENSSL_SOURCE) $(OPENSSL_BUILD)
 	tar -xzf $(OPENSSL_ARCHIVE) -C $(BUILD)
 	mkdir -p $(OPENSSL_BUILD)
 	cd $(OPENSSL_BUILD) && CC="$(OPENSSL_CONFIGURE_CC)" CXX="$(OPENSSL_CONFIGURE_CXX)" CFLAGS="$(OPENSSL_CFLAGS)" perl ../openssl-$(OPENSSL_VERSION)/Configure no-shared no-module no-dso no-tests no-apps no-docs
+	touch $@
+
+.PHONY: verification-headers verification-stamps
+verification-stamps: $(FLAGS_STAMP) $(PAGE_SHELL)
+verification-headers: $(OPENSSL_BUILD)/.configured
+	$(MAKE) -C $(OPENSSL_BUILD) build_generated
+
+$(OPENSSL_BUILD)/.built: $(OPENSSL_BUILD)/.configured
 	$(MAKE) -C $(OPENSSL_BUILD) CC="$(CC)" CXX="$(CXX)" CFLAGS="$(OPENSSL_CFLAGS)" build_libs
 	touch $@
 
@@ -172,7 +180,10 @@ fuzz: $(BUILD)/parser_fuzz
 $(BUILD)/cloud_metadata_test: $(call object,tests/cloud_metadata_test.cpp orchestrator/cloud_metadata.cpp orchestrator/first_boot.cpp lib/outbound_https.cpp) $(MBEDTLS_LIBS)
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS_LIBS) -pthread -o $@
 
-unit-tests: $(BUILD)/cloud_metadata_test $(BUILD)/firewall_test $(BUILD)/release_ledger_test $(BUILD)/update_plan_test $(BUILD)/maintenance_cache_test $(BUILD)/sandbox_spec_test $(BUILD)/keys_test
+UNIT_TESTS := $(BUILD)/cloud_metadata_test $(BUILD)/firewall_test $(BUILD)/release_ledger_test $(BUILD)/update_plan_test $(BUILD)/maintenance_cache_test $(BUILD)/sandbox_spec_test $(BUILD)/keys_test
+.PHONY: verification-binaries
+verification-binaries: all $(UNIT_TESTS) $(BUILD)/key_client_tool $(BUILD)/fortis-provision
+unit-tests: $(UNIT_TESTS)
 	$(BUILD)/cloud_metadata_test
 	$(BUILD)/firewall_test
 	$(BUILD)/release_ledger_test

@@ -38,6 +38,7 @@ import os
 from pathlib import Path
 import platform
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -59,7 +60,7 @@ GATE_IMAGE_BUILD_SECONDS = 900
 SKIPPED = {'.git', 'build', 'build-verify', 'build-release', 'dist', '__pycache__', '.DS_Store'}
 COMPILERS = {'clang': ('clang-18', 'clang++-18', ' -stdlib=libc++'), 'gcc': ('gcc-13', 'g++-13', ''),
              # With the GNU standard library: the fuzzing runtime Ubuntu ships is built for it.
-             'sanitizers': ('clang-18', 'clang++-18', ' -g -fno-omit-frame-pointer'
+             'sanitizers': ('clang-18', 'clang++-18', ' -gline-tables-only -fno-omit-frame-pointer'
                             ' -fsanitize=address,undefined,fuzzer-no-link -fno-sanitize-recover=all')}
 # A finding stops the program that has it, so the test that ran it fails.
 SANITIZER_OPTIONS = {'ASAN_OPTIONS': 'abort_on_error=1:detect_leaks=1',
@@ -104,6 +105,8 @@ def run(command, log, **options):
 def make(compiler, *targets):
     cc, cxx, extra = COMPILERS[compiler]
     flags = subprocess.check_output(['make', '-s', 'print-default-flags'], cwd=HERE, text=True).strip()
+    if compiler == 'sanitizers':
+        flags = flags.replace('-O2', '-O1')
     return ['make', f'-j{os.cpu_count() or 2}', f'BUILD=build-verify/{compiler}', f'CC={cc}', f'CXX={cxx}',
             f'CXXFLAGS={flags}{extra}', *targets]
 
@@ -130,21 +133,94 @@ def each(names, one, log):
     return failed
 
 
+# Cache only isolated test dependencies and relocatable objects. Every binary
+# is linked again and every test runs. Release builds use a separate clean tree.
+CACHE = OUTPUT / 'reuse'
+TLS_FILES = ('mbedtls-*/include/**/*', 'mbedtls-*/library/lib*.a',
+             'openssl-*/include/**/*', 'openssl-*-build/lib*.a')
+OBJECT_FILES = ('orchestrator/*.o', 'sandbox/*.o', 'keys/**/*.o', 'lib/*.o',
+                'tests/*.o', 'third_party/crypto/**/*.o')
+
+
+def cache_identity(name, inputs):
+    libraries = {k: v for k, v in inputs.items() if k.startswith(('.deps/', 'tools/fetch-'))
+                 or k in ('Makefile', 'verify.py', 'image/sources.json', 'lib/fortis_mbedtls_config.h')}
+    code = {k: v for k, v in inputs.items() if k.startswith(
+        ('orchestrator/', 'sandbox/', 'lib/', 'keys/', 'tests/', 'third_party/', 'assets/', 'tools/embed_page.py'))}
+    return {'image': os.environ['VERIFY_IMAGE_ID'], 'cpu': platform.machine(), 'mode': name,
+            'tls': libraries, 'sources': hashlib.sha256(json.dumps(code, sort_keys=True).encode()).hexdigest()}
+
+
+def cache_files(root, patterns):
+    return {file.relative_to(root).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
+            for pattern in patterns for file in root.glob(pattern) if file.is_file() and not file.is_symlink()}
+
+
+def copy_files(source, destination, files):
+    for relative in files:
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / relative, target)
+
+
+def restore_cache(name, identity):
+    manifest = CACHE / 'manifest.json'
+    if not manifest.is_file():
+        return
+    try:
+        saved = json.loads(manifest.read_text())
+    except (ValueError, OSError):
+        return
+    if not isinstance(saved, dict) or any(saved.get(k) != v for k, v in identity.items() if k != 'sources'):
+        return
+    tls = cache_files(CACHE, TLS_FILES)
+    if not tls or saved.get('libraries') != tls:
+        return
+    root = OUTPUT / name
+    subprocess.run(make(name, 'verification-stamps'), cwd=HERE, check=True)
+    copy_files(CACHE, root, tls)
+    for stamp in ('mbedtls-3.6.7/.built', 'openssl-3.5.10-build/.configured', 'openssl-3.5.10-build/.built'):
+        (root / stamp).touch()
+    print('Reused verified TLS dependencies', flush=True)
+    objects = cache_files(CACHE, OBJECT_FILES)
+    if saved.get('sources') == identity['sources'] and saved.get('objects') == objects:
+        copy_files(CACHE, root, objects)
+        print(f'Reused {len(objects)} matching objects', flush=True)
+
+
+def save_cache(name, identity):
+    if CACHE.exists():
+        shutil.rmtree(CACHE)
+    root = OUTPUT / name
+    tls, objects = cache_files(root, TLS_FILES), cache_files(root, OBJECT_FILES)
+    copy_files(root, CACHE, {**tls, **objects})
+    (CACHE / 'manifest.json').write_text(json.dumps(dict(identity, libraries=tls, objects=objects)))
+
+
 def stage(name, log):
-    if name == 'sanitizers':
-        # One after the other: the fuzzer takes every processor it is given, and
-        # the tests time real processes starting.
-        environment = {**os.environ, **SANITIZER_OPTIONS}
-        return run(make(name, 'test'), log, env=environment) or run(make(name, 'fuzz'), log, env=environment)
     if name in COMPILERS:
-        return run(make(name, 'test'), log)
+        environment = os.environ.copy()
+        binaries = ['verification-binaries']
+        tasks = [binaries, ['test']]
+        if name == 'sanitizers':
+            environment.update(SANITIZER_OPTIONS)
+            binaries.append('build-verify/sanitizers/parser_fuzz')
+            # Keep the fuzzer separate from tests that time process starts.
+            tasks.append(['fuzz'])
+        for targets in tasks:
+            start = time.monotonic()
+            result = run(make(name, *targets), log, env=environment)
+            print(f'{name} {targets[0]}: {time.monotonic() - start:.1f}s', flush=True)
+            if result:
+                return result
+        return 0
     if name == 'python':
         files = sorted(str(path.relative_to(HERE)) for path in HERE.rglob('*.py')
                        if not SKIPPED & set(path.relative_to(HERE).parts))
         return run(['pyflakes3', *files], log)
     # The checkers read the TLS headers and the generated page shell of
     # the Clang build tree.
-    if run(make('clang', 'build-verify/clang/mbedtls-3.6.7/.built', 'prepare-inbound-tls',
+    if run(make('clang', 'build-verify/clang/mbedtls-3.6.7/.built', 'verification-headers',
                 'build-verify/clang/generated/page_shell.inc'), log):
         return 1
     flags, files = compile_flags(), sources()
@@ -193,7 +269,13 @@ def inside(selected):
         log = logs / f'{name}.log'
         log.unlink(missing_ok=True)
         started = time.monotonic()
+        reuse = name in COMPILERS and os.environ.get('VERIFY_IMAGE_ID')
+        if reuse:
+            identity = cache_identity(name, before)
+            restore_cache(name, identity)
         code = stage(name, log)
+        if reuse and not code:
+            save_cache(name, identity)
         report['stages'][name] = {'returncode': code, 'seconds': round(time.monotonic() - started, 2)}
         print(f'verify: {name}: {"PASS" if code == 0 else "FAIL"}', flush=True)
     report['inputs_unchanged'] = input_hashes() == before
@@ -254,6 +336,9 @@ def outside(arguments):
         subprocess.run([str(HERE / 'tools/build-musl-toolchain.sh'), '--fetch-release-sources'], check=True)
     command = ['docker', 'run', '--rm', '--init', '--network', 'none', '-v', f'{HERE}:/work', '-w', '/work',
                '-e', 'FORTIS_VERIFY_CONTAINER=1', '-e', 'PYTHONDONTWRITEBYTECODE=1']
+    if os.environ.get('FORTIS_VERIFY_REUSE') == '1' and arguments:
+        image = subprocess.check_output(['docker', 'image', 'inspect', '--format', '{{.Id}}', tag], text=True)
+        command += ['-e', 'VERIFY_IMAGE_ID=' + image.strip()]
     if sys.platform.startswith('linux'):
         command += ['--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp']
     return subprocess.run(command + [tag, 'python3', 'verify.py', *arguments]).returncode
