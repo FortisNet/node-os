@@ -4,11 +4,71 @@
 #include <net/if.h>
 #include <sys/ioctl.h>
 
+#include <algorithm>
+#include <array>
 #include <iostream>
 #include <thread>
 
 #include "../service/common.h"
 namespace fw {
+// Three fixed DNS probes on the monitor TUN, never on the default route.
+// Loss counts unanswered queries within the deadline, including resolver drops.
+struct Sample {
+  int milliseconds, lost;
+};
+Sample summarize(std::array<int, 3> times) {
+  std::sort(times.begin(), times.end());
+  int lost = std::count(times.begin(), times.end(), 0);
+  return {lost == 3 ? 500 : times[(lost + 2) / 2], lost};
+}
+Sample measure(const string& iface) {
+#ifdef __linux__
+  FD socketFd(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+  int fd = socketFd.fd;
+  check(fd >= 0 && iface.size() < IFNAMSIZ && if_nametoindex(iface.c_str()));
+  check(setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, iface.c_str(),
+                   iface.size() + 1) == 0);
+  sockaddr_in dns{};
+  dns.sin_family = AF_INET;
+  dns.sin_port = htons(53);
+  check(inet_pton(AF_INET, "1.1.1.1", &dns.sin_addr) == 1 &&
+        connect(fd, reinterpret_cast<sockaddr*>(&dns), sizeof dns) == 0);
+  unsigned char query[] = {0, 0,   1,   0,   0,   1,   0,   0,   0,   0,
+                           0, 0,   7,   'e', 'x', 'a', 'm', 'p', 'l', 'e',
+                           3, 'c', 'o', 'm', 0,   0,   1,   0,   1};
+  check(RAND_bytes(query, 2) == 1);
+  std::array<int, 3> samples{};
+  using namespace std::chrono;
+  for (auto& elapsed : samples) {
+    ++query[1];
+    auto start = steady_clock::now();
+    check(send(fd, query, sizeof query, 0) == sizeof query);
+    pollfd event{fd, POLLIN, 0};
+    for (;;) {
+      auto ms =
+          duration_cast<milliseconds>(steady_clock::now() - start).count();
+      if (ms >= 500 || poll(&event, 1, 500 - int(ms)) <= 0) break;
+      unsigned char response[1024];
+      auto n = recv(fd, response, sizeof response, MSG_DONTWAIT);
+      if (n < 0) break;
+      if (n >= static_cast<ssize_t>(sizeof query) && response[0] == query[0] &&
+          response[1] == query[1] && (response[2] & 0x80) &&
+          !(response[3] & 15) && response[4] == 0 && response[5] == 1 &&
+          (response[6] || response[7]) &&
+          std::memcmp(response + 12, query + 12, sizeof query - 12) == 0) {
+        elapsed = std::clamp(
+            int(ceil<milliseconds>(steady_clock::now() - start).count()), 1,
+            500);
+        break;
+      }
+    }
+  }
+  return summarize(samples);
+#else
+  (void)iface;
+  throw std::runtime_error("Linux monitor required");
+#endif
+}
 struct Response {
   string body;
   size_t limit;
@@ -107,6 +167,10 @@ int main(int argc, char** argv) try {
   using namespace fw;
   signal(SIGPIPE, SIG_IGN);
   if (argc == 2 && string(argv[1]) == "--self-test") {
+    check(summarize({42, 5, 17}).milliseconds == 17 &&
+          summarize({0, 0, 7}).lost == 2 &&
+          summarize({0, 0, 0}).milliseconds == 500 &&
+          summarize({0, 8, 0}).milliseconds == 8);
     Response ok{R"({"version":1,"clientIp":"1.1.1.1","serverTime":100})",
                 131072, 200};
     check(verified(ok, "1.1.1.1", 110) && !verified(ok, "1.1.1.1", 111) &&
@@ -117,13 +181,20 @@ int main(int argc, char** argv) try {
   }
   check(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
   if (argc == 2 && string(argv[1]) == "--leases") leases();
-  check(argc == 3 && *argv[1]);
+  const bool quality = argc == 4 && string(argv[3]) == "--quality";
+  check((argc == 3 || quality) && *argv[1]);
   publicIP(argv[2]);
   alarm(7);
   auto start = time(nullptr);
   auto reply = request(argv[1], "");
   check(verified(reply, argv[2], time(nullptr)));
-  std::cout << start << " " << argv[2] << '\n';
+  string suffix;
+  if (quality) {
+    auto sample = measure(argv[1]);
+    suffix =
+        " " + to_string(sample.milliseconds) + " " + to_string(sample.lost);
+  }
+  std::cout << start << " " << argv[2] << suffix << '\n';
   return 0;
 } catch (...) {
   return 1;
