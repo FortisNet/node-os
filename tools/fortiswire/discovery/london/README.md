@@ -63,3 +63,64 @@ supervises registration.
   /opt/fortis-account/monitor32/rollback. Remove the monitor environment
   drop-in if withdrawing the grant. Restart only the publisher and check
   that customer grants continue advancing before leaving maintenance.
+
+## Two London gateways, 16 December 2026
+
+London 01 uses 138.68.172.190 with a detached state volume. London 02
+uses 157.245.44.97 with root-disk state. Both run Node OS v0.9.0.
+For new root-only droplets use the single-disk image profile. London 02
+was repaired before initial provisioning by preserving the unused state
+mount hook with a .rollback suffix. Its original build metadata still
+describes a detached volume. Its identity now lives on the root disk.
+Migrate that state before enabling a separate disk or replacing the image.
+
+The issuer keeps the signing key on the VPN web host. The backup server
+key was generated on London 02. Bind the second relay to 172.29.249.5
+on the internal management network and pin the independently verified
+host key in both gateway.hosts and health.hosts. Store the second public
+server certificate and relay address under backups/IP.pem and backups/IP.ip.
+Configure failover.json with the primary, location and backups array.
+Keep the account publisher, both monitoring leases and both relays available
+throughout a migration. Each relay must be reachable only by the management
+network and each gateway restricts its role keys to separate forced commands.
+
+For a previously enrolled Android test device, pool-upgrades.json maps
+decimal slot strings to the current client certificate SHA-256 fingerprint.
+Enable this only for the intended staging device after a consistent registry
+backup. A repeat proof of the current device key can add the configured
+backup to an active automatic profile. Both gateways must acknowledge the
+grant. Verify unchanged primary, device certificate, slot and renewal
+challenge, then remove the authorization file. Existing single-node clients
+do not inherit a backup from the public directory. Plan separate migration
+for other platforms. Removing the file does not revoke granted access.
+
+The web host uses compose.pool.yaml after compose.london.yaml. The health
+timers are fortis-london-health.timer and fortis-london02-health.timer.
+The two monitors have different credentials on slot 32. **Renew both before
+9 January 2027 00:00 UTC**, when their staging publisher rules expire.
+Rotate certificate pins and the staging CA before their individual deadlines.
+
+For rollback, stop new pool enrollment first. Preserve the current issuer
+database and revocations. Keep both relay routes and public pins until
+existing dual-gateway profiles are migrated or revoked. Stop the affected
+health timer to withdraw that exit, verify directory removal and drain
+traffic. Disable quality sampling before restoring the previous agent and
+receipt binaries from /opt/fw-r2/pool02/prev. The second gateway's original
+boot script is in /opt/fw-r2/rollback/vm-start.sh. Removing the VPN enable
+marker disables its added boot hook at the next restart. Neither action
+requires deleting blockchain state. The publisher rollback script under
+/opt/fortis-account/pool02 is for use only after the pool is drained.
+
+### Isolated Android observations
+
+The FortisLab emulator used slot 8 and AEGIS-128L. An independent app
+verified DNS and the HTTPS exit on each gateway. A temporary expiring
+input rule covered only the emulator's assigned UDP port on one node at
+a time. The first successful HTTPS checks finished roughly 13–14 seconds
+after blocking London 02 and 8–9 seconds after blocking London 01. Each
+direction included a DNS timeout. These are sampling bounds from one
+trial per direction, not a service guarantee. The tunnel interface was
+present in every sample. This does not constitute a packet-level leak
+audit. Both temporary tables were removed. Manual switching also reached
+the requested exit. Booting London 02 again preserved its public identity
+and restored the gateway, monitor, lease receiver and signed registration.

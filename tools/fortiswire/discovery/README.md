@@ -109,3 +109,13 @@ enrollment before reducing capacity. Check for active assignments above
 the old limit. Retain all grants and denials, restore the previous service
 configuration and verify the live lease revision before advertising.
 Do not roll back a database over newer revocations.
+
+## Optional quality measurements
+
+Use `monitor INTERFACE EXPECTED_PUBLIC_IPV4 --quality` after upgrading
+the receipt parser, health relay, registration agent and directory. The
+monitor first verifies normal DNS and HTTPS egress. It then sends three
+additional tunnel-bound DNS queries with a 500 ms deadline each. The
+extended evidence appends the delay and loss count. Remove the flag to
+return to the original evidence format. Keep a separate monitor identity
+and pinned management route for each gateway.

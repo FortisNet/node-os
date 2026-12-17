@@ -33,15 +33,21 @@ string receipt(const string& line, const string& expected, int64_t now) {
   std::istringstream input(line);
   string stamp, address, count, extra;
   in_addr ip{};
-  require((input >> stamp >> address >> count) && !(input >> extra) &&
-          address == expected &&
+  require((input >> stamp >> address >> count) && address == expected &&
           inet_pton(AF_INET, expected.c_str(), &ip) == 1);
+  string suffix, latency, lost;
+  if (input >> latency) {
+    require((input >> lost) && !(input >> extra) && number(latency) >= 1 &&
+            number(latency) <= 500 && number(lost) <= 3 &&
+            (lost != "3" || latency == "500"));
+    suffix = R"(,"probeRttMs":)" + latency + R"(,"probeLost":)" + lost;
+  }
   auto checked = number(stamp);
   require(checked > now - 20 && checked <= now && number(count) <= 32);
   return "{\"checkedAt\":" + stamp +
          ",\"gateway\":true,\"forwarding\":true,\"dns\":true,\"exit\":true,"
          "\"availableSlots\":" +
-         count + "}\n";
+         count + suffix + "}\n";
 }
 bool forwarding(const string& iface) {
   std::ifstream f("/proc/sys/net/ipv4/conf/" + iface + "/forwarding");
@@ -91,9 +97,12 @@ void publish(const string& data) {
 void test() {
   require(receipt("100 1.1.1.1 0\n", "1.1.1.1", 119)
               .contains("\"availableSlots\":0"));
+  require(receipt("100 1.1.1.1 5 23 1", "1.1.1.1", 119)
+              .contains(R"("probeRttMs":23,"probeLost":1)"));
   for (auto input :
-       {"99 1.1.1.1 0", "120 1.1.1.1 1", "100 1.1.1.2 0", "100 1.1.1.1 33",
-        "100 1.1.1.1 02", "100 1.1.1.1 3 extra"}) {
+       {"100 1.1.1.1 5 30 3", "100 1.1.1.1 5 12", "100 1.1.1.1 5 501 0",
+        "100 1.1.1.1 5 3 4", "99 1.1.1.1 0", "120 1.1.1.1 1", "100 1.1.1.2 0",
+        "100 1.1.1.1 33", "100 1.1.1.1 02", "100 1.1.1.1 3 extra"}) {
     bool rejected = false;
     try {
       receipt(input, "1.1.1.1", 119);

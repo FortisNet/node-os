@@ -318,6 +318,37 @@ struct Authority {
     check(der<i2d_PUBKEY>(X509_get0_pubkey(cert.get())) == key);
     if (challenge == row.at("challenge")) {
       prove(req, challenge);
+      // Opt-in per existing certificate. The original device proves its
+      // key again. Preserve its slot, certificate and renewal transcript.
+      if (owner == "automatic" && state == "active" && allowed(slot) &&
+          !profile(row).contains("backups") &&
+          std::filesystem::exists("pool-upgrades.json") &&
+          parse(readFile("pool-upgrades.json"))
+                  .value(to_string(slot), string{}) == row.at("fingerprint")) {
+        verify(cert.get(), false);
+        auto doc = profile(row);
+        check(doc.at("gateway") == gateway &&
+              doc.at("server") ==
+                  encode(der<i2d_X509>(
+                      certificate(readFile("server.pem")).get())));
+        doc.update(pool(gateway));
+        check(doc.contains("backups"));
+        auto body = doc.dump();
+        check(body.size() <= 36000);
+        Json envelope = {
+            {"body", encode(body)},
+            {"signature", encode(signBody(body, privateKey().get()))}};
+        Transaction tx(db);
+        db.query(
+            "UPDATE devices SET profile=?,state='grant' WHERE slot=? "
+            "AND state='active' AND fingerprint=? AND challenge=? AND "
+            "profile=?",
+            {envelope.dump(), slot, row.at("fingerprint"), Blob{challenge},
+             row.at("profile")});
+        check(db.changes() == 1);
+        db.event(slot, "pool-upgrade");
+        tx.commit();
+      }
       return sync(slot, owner, challenge, true);
     }
     auto age = now - std::stoll(row.at("created"));
