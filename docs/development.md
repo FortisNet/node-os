@@ -171,7 +171,7 @@ matters, and what to do.
     SQIsign signing reaches about 195 KB. The key service therefore gives its
     threads `kSigningStack` (2 MiB) itself, verifying threads need
     `kVerifyStack` (512 KiB, both in
-    [key_algorithms.h](../keys/client/key_algorithms.h)), and
+    [key_algorithms.h](../third_party/fortisauth/include/fortisauth/key_algorithms.h)), and
     [tests/keys_test.cpp](../tests/keys_test.cpp) measures what every
     operation uses ([fortis-did.md](fortis-did.md#131-threads), section 13.1).
     The release build's `-Wl,-z,stack-size` must not be what keeps a thread

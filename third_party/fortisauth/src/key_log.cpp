@@ -119,11 +119,12 @@ Bytes EncodeEntry(const LogEntry& entry) {
 }
 
 Hash NextHead(const Hash& previous, const LogEntry& entry) {
-  Bytes input(kHeadTag.begin(), kHeadTag.end());
-  input.push_back(0);
-  input.insert(input.end(), previous.begin(), previous.end());
   const auto encoded = EncodeEntry(entry);
-  input.insert(input.end(), encoded.begin(), encoded.end());
+  constexpr size_t start = kHeadTag.size() + 1;
+  Bytes input(start + previous.size() + encoded.size(), 0);
+  std::memcpy(input.data(), kHeadTag.data(), kHeadTag.size());
+  std::memcpy(input.data() + start, previous.data(), previous.size());
+  std::memcpy(input.data() + start + previous.size(), encoded.data(), encoded.size());
   Hash out{};
   (void)mbedtls_sha256(input.data(), input.size(), out.data(), 0);
   return out;

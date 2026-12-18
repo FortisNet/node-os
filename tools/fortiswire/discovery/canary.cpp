@@ -11,10 +11,17 @@
 
 int main(int argc, char** argv) try {
   using namespace fw;
-  check(argc == 2 && getpid() == 1);
+  const bool admission = argc == 3 && string(argv[2]) == "--admission";
+  check((argc == 2 || admission) && getpid() == 1);
   publicIP(argv[1]);
   signal(SIGPIPE, SIG_IGN);
   alarm(20);
+  string ticket;
+  if (admission) {
+    ticket = run({"/bin/monitor", "--admission", argv[1]}, "", 8, 768);
+    check(!ticket.empty() && ticket.find_first_of("\r\n") == string::npos);
+    ticket += '\n';
+  }
   FD route(socket(AF_INET, SOCK_DGRAM, 0));
   sockaddr_in endpoint{};
   endpoint.sin_family = AF_INET;
@@ -41,12 +48,14 @@ int main(int argc, char** argv) try {
     if (dup2(pair[1], 0) < 0 || dup2(pair[1], 1) < 0) _exit(2);
     close(pair[1]);
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(2);
-    execl("/bin/fortis-link", "fortis-link", "exit-client", local, "41234",
+    execl("/bin/fortis-link", "fortis-link", admission ? "ticket-client" : "exit-client", local, "41234",
           argv[1], "41233", to_string(tun.fd).c_str(), nullptr);
     _exit(2);
   }
   close(pair[1]);
   FD control(pair[0]);
+  if (admission)
+    check(write(control.fd, ticket.data(), ticket.size()) == ssize_t(ticket.size()));
   auto expect = [&](char wanted) {
     char c{};
     check(read(control.fd, &c, 1) == 1 && c == wanted);

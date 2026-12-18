@@ -119,3 +119,38 @@ additional tunnel-bound DNS queries with a 500 ms deadline each. The
 extended evidence appends the delay and loss count. Remove the flag to
 return to the original evidence format. Keep a separate monitor identity
 and pinned management route for each gateway.
+
+### Ticket-required monitoring
+
+Use the same dedicated slot 32 certificate on the gateway, the publisher
+and the canary. Configure one unique fingerprint per gateway. Never reuse
+a customer certificate. Retain the issuer's signed snapshot and pin checks.
+The ticket cannot create a reservation.
+
+1. Build the monitor image and a fresh `fortis-link` from compatible sources.
+   In the FortisWire vpn directory use a clean output directory and
+   `make OUT=build-monitor AEGIS_DIR=/path/to/pinned/libaegis fortis-link`.
+   Mount that executable separately at `/bin/fortis-link`.
+2. Provision the account publisher and gateway as documented in the
+   [integration guide](https://github.com/FortisNet/fortisauth/blob/main/docs/integration.md).
+   Allow the monitor host to reach only the internal ticket route it needs.
+3. For a `token-exit` pool append `--admission` after the gateway IPv4 in
+   the container command. Keep the private bridge and restricted mounts.
+   The canary asks the monitor helper to sign a fresh request with client.key.
+   The account API selects the acknowledged ticket by gateway and certificate.
+   The helper returns the ticket over a local socket. The canary passes it to
+   `ticket-client` before the normal slot and route exchange.
+4. Confirm the reported slot is 32 and the expected exit and DNS probes
+   pass after two consecutive renewals. Test a withdrawal and verify the
+   tunnel closes. Check that a customer reservation taking slot 32 suppresses
+   the monitor grant. Never expose the ticket or private key in logs.
+5. To revert, drain the pool, restore paid mode on the publisher and gateways,
+   restart the canary without the flag and check a fresh signed revision.
+   Do not erase lease revisions or denial records.
+
+For an offline integration check, compile `test_monitor_proof.cpp` with the
+same C++23 headers and libraries as monitor.cpp. In account-page run
+`npm test` with absolute paths in `MONITOR_TEST_PROOF` (that test binary),
+`MONITOR_TEST_CREDENTIALS` (FortisWire vpn/tests/credentials.sh),
+`MONITOR_TEST_GATEWAY` (vpn/build/admission) and `FORTIS_TEST_LINK`
+(vpn/build/fortis-link). Use disposable credentials only.

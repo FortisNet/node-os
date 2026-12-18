@@ -139,7 +139,7 @@ CACHE = OUTPUT / 'reuse'
 TLS_FILES = ('mbedtls-*/include/**/*', 'mbedtls-*/library/lib*.a',
              'openssl-*/include/**/*', 'openssl-*-build/lib*.a')
 OBJECT_FILES = ('orchestrator/*.o', 'sandbox/*.o', 'keys/**/*.o', 'lib/*.o',
-                'tests/*.o', 'third_party/crypto/**/*.o')
+                'tests/*.o', 'third_party/crypto/**/*.o', 'third_party/fortisauth/src/*.o')
 
 
 def cache_identity(name, inputs):
