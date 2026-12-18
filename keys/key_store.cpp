@@ -384,8 +384,9 @@ void Derive(std::span<const uint8_t> master, std::string_view label, std::span<u
 
 // Keep the key store API while sharing the canonical FDM2 encoder with Node.
 Bytes Manifest(View account, View network_root, View update_root) {
-  auto manifest = auth::Manifest({Bytes(account.begin(), account.end()), Bytes(network_root.begin(), network_root.end()),
-                                  Bytes(update_root.begin(), update_root.end())});
+  auto manifest =
+      auth::Manifest({Bytes(account.begin(), account.end()), Bytes(network_root.begin(), network_root.end()),
+                      Bytes(update_root.begin(), update_root.end())});
   if (!manifest) Fail("invalid identity roots");
   return std::move(*manifest);
 }
