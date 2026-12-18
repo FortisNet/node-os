@@ -1,5 +1,7 @@
 #include "key_store.h"
 
+#include <fortisauth/auth.hpp>
+
 #include <mbedtls/hkdf.h>
 #include <mbedtls/md.h>
 #include <mbedtls/sha512.h>
@@ -380,20 +382,12 @@ void Derive(std::span<const uint8_t> master, std::string_view label, std::span<u
           "HKDF failed");
 }
 
-// The pq2 genesis manifest (identity prototype, docs/THREE-ROLE-PQ2.md):
-// "FDM2" then field(role) field(algorithm) field(public key) for each role, in this order.
+// Keep the key store API while sharing the canonical FDM2 encoder with Node.
 Bytes Manifest(View account, View network_root, View update_root) {
-  Buffer out;
-  out.Text("FDM2");
-  auto role = [&out](std::string_view name, std::string_view algorithm, View key) {
-    out.Field(View(reinterpret_cast<const uint8_t*>(name.data()), name.size()));
-    out.Field(View(reinterpret_cast<const uint8_t*>(algorithm.data()), algorithm.size()));
-    out.Field(key);
-  };
-  role("evm-account", Name(Algorithm::Secp256k1), account);
-  role("fortisnet-network", Name(Algorithm::SqiSignV), network_root);
-  role("did-update", Name(Algorithm::MlDsa87), update_root);
-  return out.bytes;
+  auto manifest = auth::Manifest({Bytes(account.begin(), account.end()), Bytes(network_root.begin(), network_root.end()),
+                                  Bytes(update_root.begin(), update_root.end())});
+  if (!manifest) Fail("invalid identity roots");
+  return std::move(*manifest);
 }
 
 std::string Hex(View bytes) {

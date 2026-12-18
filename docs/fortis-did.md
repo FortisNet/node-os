@@ -587,7 +587,7 @@ allocate memory without limit.
 | 8 | `LogEntries` | the first entry (u64), how many (u16, at most 256) | The head before the first entry, the count, the entries (section 11.3) |
 
 Operations 5 to 8 return only public data. The node relays it to peers, who
-check it with the functions of [key_log.h](../keys/client/key_log.h)
+check it with the functions of [key_log.h](../third_party/fortisauth/include/fortisauth/key_log.h)
 (section 11.5).
 
 Algorithm numbers:
@@ -848,7 +848,7 @@ the limit in section 17.
 ### 11.5 What other nodes can check, and how
 
 The node relays its key service's public data (operations 5 to 8). Everything
-a peer needs is in [key_log.h](../keys/client/key_log.h), with no secret:
+a peer needs is in [key_log.h](../third_party/fortisauth/include/fortisauth/key_log.h), with no secret:
 
 **1. That a signature is in the machine's log.**
 
@@ -930,12 +930,13 @@ visible to every peer that sees its signatures.
 
 What `fortis-node` does to sign with its identity, in order:
 
-1. **Copy the code.** Copy [keys/client/](../keys/client) and
-   [third_party/crypto/](../third_party/crypto) into the node, with their
-   manifest entries, the way node-os keeps its copies of the node's files in
-   `lib/`. Build the C files as this repository's [Makefile](../Makefile)
-   does (`SQISIGN_DEFINES`, `MLDSA_DEFINES`), and link Mbed TLS, which the
-   node already builds. Nothing else is needed.
+1. **Link the shared implementation.** Use the [Node OS Makefile](../Makefile)
+   and its pinned [FortisAuth sources](../third_party/fortisauth). The
+   registration companion links the same objects as the signing service.
+   Keep the key storage and socket implementation in Node OS. Run
+   `python3 tools/check_fortisauth.py ../fortisauth` to compare the pin
+   against its Git revision and `python3 tools/check_crypto_origin.py` to
+   verify both upstream reference libraries offline.
 2. **Say that the node can use it.** The release manifest names the host
    interface number that includes `FORTIS_KEYS_FD` (section 9), so that only
    a host that hands over a key channel starts this node.
@@ -962,7 +963,7 @@ What `fortis-node` does to sign with its identity, in order:
    is closed, and the thread opens a new one. Nothing is retried for you.
 9. **Give verifying threads enough stack.** `Verify` uses up to about 100 KB
    of stack (section 13.1). Start every thread that verifies with at least
-   `kVerifyStack` (512 KiB, in [key_algorithms.h](../keys/client/key_algorithms.h)),
+   `kVerifyStack` (512 KiB, in [key_algorithms.h](../third_party/fortisauth/include/fortisauth/key_algorithms.h)),
    set with `pthread_attr_setstacksize`. Never rely on the C library's
    default: musl, which the node's release builds use, gives a new thread
    128 KiB.
@@ -973,9 +974,8 @@ run against a real key service.
 
 The client library is [keys/client/](../keys/client): one header for the node
 to include, [key_client.h](../keys/client/key_client.h), and the verification
-code in [key_algorithms.h](../keys/client/key_algorithms.h). The node copies
-the whole folder and [third_party/crypto/](../third_party/crypto), and links
-Mbed TLS, which it already builds. A complete small program that uses every
+code in [key_algorithms.h](../third_party/fortisauth/include/fortisauth/key_algorithms.h). The registration agent links
+the same FortisAuth objects, reference libraries and Mbed TLS configuration as keyd. A complete small program that uses every
 function is [tests/key_client_tool.cpp](../tests/key_client_tool.cpp). It is C++23, throws
 `std::runtime_error` when the key service cannot be reached or refuses, and
 never retries on its own.
@@ -1433,7 +1433,7 @@ always on record in the signing log, and other nodes can check it (section 11).
 | [keys/secret_memory.cpp](../keys/secret_memory.cpp) | Locked, undumpable memory for secret keys, wiped before it is freed |
 | [keys/signing_log.cpp](../keys/signing_log.cpp) | The signing log: one durable entry per signature, shared disk flushes, checks at every start |
 | [keys/key_policy.h](../keys/key_policy.h) | Policy constants: the runtime certificate lifetime and its renewal margin |
-| [keys/client/](../keys/client) | What the node copies: the algorithms and verification ([key_algorithms.h](../keys/client/key_algorithms.h)), the wire format ([key_wire.h](../keys/client/key_wire.h)), the client ([key_client.h](../keys/client/key_client.h)), and what peers use to check stamps, logs, machine statements and clones ([key_log.h](../keys/client/key_log.h)) |
+| [keys/client/](../keys/client) | The socket client and shared FortisAuth algorithms and verification ([key_algorithms.h](../third_party/fortisauth/include/fortisauth/key_algorithms.h)), the wire format ([key_wire.h](../keys/client/key_wire.h)), the client ([key_client.h](../keys/client/key_client.h)), and what peers use to check stamps, logs, machine statements and clones ([key_log.h](../third_party/fortisauth/include/fortisauth/key_log.h)) |
 | [third_party/crypto/mldsa/](../third_party/crypto/mldsa) | ML-DSA-87: the pq-crystals reference code, only the 22 files linked, unchanged |
 | [third_party/crypto/sqisign/](../third_party/crypto/sqisign) | SQIsign-V `p664_17`: the upstream reference code, only the 94 files linked, unchanged |
 | [third_party/crypto/MANIFEST.json](../third_party/crypto/MANIFEST.json) | Where each copied file came from and its SHA-256 hash; [tools/check_crypto_origin.py](../tools/check_crypto_origin.py) checks it in the gate |

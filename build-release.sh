@@ -43,6 +43,7 @@ docker run --rm --platform "$platform" --network none -v "$volume:/work" \
     printf "%s\n" "$report" | grep -Fxq "Version 1.2.6"
     for entry in Makefile orchestrator sandbox lib keys third_party tests tools image assets verify.py; do cp -a "/input/$entry" /work/; done
     mkdir -p .deps && cp /input/.deps/mbedtls-3.6.7.tar.bz2 /input/.deps/openssl-3.5.10.tar.gz .deps/
+    python3 tools/check_fortisauth.py
     hardening_c=$(make -s -f tools/hardening.mk c)
     hardening_cxx=$(make -s -f tools/hardening.mk cxx)
     hardening_link=$(make -s -f tools/hardening.mk link)
@@ -72,6 +73,8 @@ docker run --rm --platform "$platform" --network none -v "$volume:/work" \
     cp /opt/fortis-toolchain/fortify-headers.LICENSE /output/licenses/fortify-headers.LICENSE
     cp build-release/mbedtls-3.6.7/LICENSE /output/licenses/mbedtls.LICENSE
     cp build-release/openssl-3.5.10/LICENSE.txt /output/licenses/openssl.LICENSE
+    cp /input/third_party/fortisauth/LICENSE /output/licenses/fortisauth.LICENSE
+    cp /input/third_party/fortisauth/NOTICE /output/licenses/fortisauth.NOTICE
     cp /input/third_party/crypto/mldsa/LICENSE /output/licenses/mldsa.LICENSE
     cp /input/third_party/crypto/sqisign/LICENSE /output/licenses/sqisign.LICENSE
     cp /input/third_party/crypto/sqisign/NOTICE /output/licenses/sqisign.NOTICE

@@ -1,6 +1,7 @@
 // Independent monitoring client and London qualification lease receiver.
 // No keys from the node or the issuer are used by either command.
 #include <curl/curl.h>
+#include <openssl/pem.h>
 #include <net/if.h>
 #include <sys/ioctl.h>
 
@@ -84,7 +85,43 @@ struct Response {
     }
   }
 };
-Response request(const string& iface, const string& applied) {
+// Use only the reserved slot certificate. The account API matches the exact
+// DER fingerprint against the publisher's acknowledged gateway revision.
+string monitorProof(const string& gateway) {
+  auto load = [](const char* path) {
+    return std::unique_ptr<BIO, decltype(&BIO_free)>(BIO_new_file(path, "r"), BIO_free);
+  };
+  auto certFile = load("client.pem"), keyFile = load("client.key");
+  check(certFile && keyFile);
+  std::unique_ptr<X509, decltype(&X509_free)> cert(
+      PEM_read_bio_X509(certFile.get(), nullptr, nullptr, nullptr), X509_free);
+  std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(
+      PEM_read_bio_PrivateKey(keyFile.get(), nullptr,
+          [](char*, int, int, void*) { return 0; }, nullptr), EVP_PKEY_free);
+  check(cert && key && X509_check_private_key(cert.get(), key.get()) == 1 &&
+        EVP_PKEY_is_a(key.get(), "EC") && EVP_PKEY_bits(key.get()) == 256);
+  int size = i2d_X509(cert.get(), nullptr);
+  check(size > 0 && size <= 4500);
+  string der(size, 0);
+  auto* ptr = reinterpret_cast<unsigned char*>(der.data());
+  check(i2d_X509(cert.get(), &ptr) == size);
+  auto stamp = time(nullptr);
+  auto nonce = hex(randomBytes(32));
+  auto message = "FortisWire monitor v1\n" + gateway + "\n" +
+                 hex(digest(der)) + "\n" + to_string(stamp) + "\n" + nonce;
+  std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(
+      EVP_MD_CTX_new(), EVP_MD_CTX_free);
+  string signature(80, 0);
+  size_t n = signature.size();
+  check(ctx && EVP_DigestSignInit(ctx.get(), nullptr, EVP_sha256(), nullptr, key.get()) == 1 &&
+        EVP_DigestSign(ctx.get(), reinterpret_cast<unsigned char*>(signature.data()),
+                       &n, bytes(message), message.size()) == 1);
+  signature.resize(n);
+  return Json{{"gateway", gateway}, {"certificate", encode(der)}, {"stamp", stamp},
+              {"nonce", nonce}, {"signature", encode(signature)}}.dump();
+}
+
+Response request(const string& iface, const string& applied, const string& proof = {}) {
   bool probe = !iface.empty();
   Response out{{}, probe ? 131072u : 4096u};
   std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> client(curl_easy_init(),
@@ -95,16 +132,20 @@ Response request(const string& iface, const string& applied) {
   };
   set(CURLOPT_PROXY, "");
   set(CURLOPT_IPRESOLVE, long(CURL_IPRESOLVE_V4));
-  set(CURLOPT_TIMEOUT, probe ? 7L : 25L);
+  set(CURLOPT_TIMEOUT, probe || !proof.empty() ? 7L : 25L);
   set(CURLOPT_WRITEFUNCTION, &Response::receive);
   set(CURLOPT_WRITEDATA, &out);
   string header =
       probe ? "Cache-Control: no-cache, no-store" : "X-Applied: " + applied;
+  if (!proof.empty()) header = "Content-Type: application/json";
   std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
       curl_slist_append(nullptr, header.c_str()), curl_slist_free_all);
   check(bool(headers));
-  if (probe || !applied.empty()) set(CURLOPT_HTTPHEADER, headers.get());
-  if (probe) {
+  if (probe || !applied.empty() || !proof.empty()) set(CURLOPT_HTTPHEADER, headers.get());
+  if (!proof.empty()) {
+    set(CURLOPT_URL, "https://account.fortisnet.io/internal/monitor-ticket");
+    set(CURLOPT_POSTFIELDS, proof.c_str());
+  } else if (probe) {
 #ifdef __linux__
     check(iface.size() < IFNAMSIZ && if_nametoindex(iface.c_str()));
     FD fd(socket(AF_INET, SOCK_DGRAM, 0));
@@ -181,6 +222,18 @@ int main(int argc, char** argv) try {
   }
   check(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
   if (argc == 2 && string(argv[1]) == "--leases") leases();
+  if (argc == 3 && string(argv[1]) == "--admission") {
+    struct stat st{};
+    check(!fstat(STDOUT_FILENO, &st) && S_ISSOCK(st.st_mode));
+    publicIP(argv[2]);
+    auto response = request("", "", monitorProof(argv[2]));
+    check(response.status == 200);
+    auto ticket = parse(response.body).at("admission").get<string>();
+    check(!ticket.empty() && ticket.size() <= 768 &&
+          ticket.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") == string::npos);
+    std::cout << ticket;
+    return 0;
+  }
   const bool quality = argc == 4 && string(argv[3]) == "--quality";
   check((argc == 3 || quality) && *argv[1]);
   publicIP(argv[2]);

@@ -1,0 +1,10 @@
+FortisAuth
+Portions derived from FortisNet Node OS, Apache License 2.0
+https://github.com/FortisNet/node-os/tree/99dd57ae70a6ff49e6cdead5db98d157368c9153
+Includes keys/client algorithm and log sources, lib/fortis_mbedtls_config.h,
+the manifest format from keys/key_store.cpp and adapted tests/keys_test.cpp.
+
+Vendored reference code retains upstream terms and attribution.
+See third_party/crypto/MANIFEST.json, mldsa/LICENSE, mldsa/AUTHORS.md,
+sqisign/LICENSE and sqisign/NOTICE under third_party/crypto.
+Mbed TLS is downloaded separately at build time.
