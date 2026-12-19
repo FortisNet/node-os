@@ -75,7 +75,7 @@ static long gw_bind(struct file *file, unsigned int cmd, unsigned long arg)
 	if (copy_from_user(&req, (const void __user *)arg, sizeof(req)))
 		goto out;
 	ret = -EINVAL;
-	if (!req.lifetime_ms || req.lifetime_ms > 300000 ||
+	if (!req.lifetime_ms || (req.lifetime_ms > 300000 && req.lifetime_ms != 1200000) ||
 	    !memcmp(req.tx.key, req.rx.key, 16))
 		goto out;
 	udp = sockfd_lookup(req.fd, &ret);

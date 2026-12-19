@@ -91,7 +91,7 @@ class SourcesTest(unittest.TestCase):
                 self.assertNotIn("wireguard", inventory.read_text().lower())
             if arch == "x86_64":
                 for inventory in (lock, runtime):
-                    self.assertIn("fortis-linux\t6.18.66-r2", inventory.read_text().splitlines())
+                    self.assertIn("fortis-linux\t6.18.66-r3", inventory.read_text().splitlines())
             subprocess.run([image / "select-package-lock.sh", image / "packages.container", lock],
                            check=True, capture_output=True)
         policy = (image / "files/nftables.nft").read_text()
