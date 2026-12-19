@@ -46,6 +46,18 @@ def package_filenames(lock):
     return files
 
 
+def verify_kernel_download(base, package):
+    """Bind official kernel downloads to the same release as the local driver."""
+    from tools import ci_build
+    root = ci_build.ROOT
+    for name in ci_build.KERNEL_PINS[:2]:
+        if f"url={base}" in (root / "image" / name).read_text("ascii").splitlines():
+            receipt = ci_build.check_kernel_receipt(root)
+            if package.name != receipt["package"] or ci_build.digest(package) != receipt["apk_sha256"]:
+                raise ValueError("kernel APK differs from the release receipt")
+            return
+
+
 def stage_snapshot(url, architecture, lock, index_sha256, output):
     base = snapshot_url(url)
     if architecture not in ARCHITECTURES:
@@ -73,6 +85,8 @@ def stage_snapshot(url, architecture, lock, index_sha256, output):
                     raise ValueError(f"incomplete HTTPS download: {filename}")
             if filename == "Packages.adb":
                 verify_archive({"name": architecture, "sha256": index_sha256}, target)
+            elif filename.startswith("fortis-linux-"):
+                verify_kernel_download(base, target)
         # Expose the whole staged snapshot at once. APK will verify every
         # signature and package against the pinned index during offline assembly.
         snapshot.rename(output)

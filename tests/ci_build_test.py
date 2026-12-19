@@ -11,8 +11,82 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ci_build
+from tools import kernel_snapshot
+from tools.prepare_kernel_update import next_package
+from tools.stage_apk_snapshot import verify_kernel_download
 from fortiswire import vendor
+
+
+class KernelReleaseTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.image = self.root / 'image'
+        for name in (*ci_build.KERNEL_PINS, 'kernel-release.json', 'sources.json', 'kernel/config.x86_64'):
+            target = self.image / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ci_build.ROOT / 'image' / name, target)
+        shutil.copytree(ci_build.ROOT / 'image/kernel/fortiswire', self.image / 'kernel/fortiswire')
+        self.receipt = ci_build.check_kernel_receipt(self.root)
+
+    def test_changed_inputs_require_new_receipt(self):
+        for name in (*ci_build.KERNEL_PINS, 'kernel/config.x86_64', 'kernel/fortiswire/gateway.h'):
+            with self.subTest(name=name):
+                path = self.image / name
+                saved = path.read_bytes()
+                path.write_bytes(saved + b'\n')
+                with self.assertRaises(ValueError):
+                    ci_build.check_kernel_receipt(self.root)
+                path.write_bytes(saved)
+        (self.image / 'kernel-release.json').unlink()
+        with self.assertRaises(FileNotFoundError):
+            ci_build.check_kernel_receipt(self.root)
+
+    def test_both_locks_must_agree(self):
+        lock = self.image / ci_build.KERNEL_PINS[-1]
+        version = self.receipt['package'].removeprefix('fortis-linux-').removesuffix('.apk')
+        lock.write_text(kernel_snapshot.replace_revision(lock.read_text(), version + '1'))
+        with self.assertRaisesRegex(ValueError, 'revision'):
+            ci_build.check_kernel_receipt(self.root)
+        for rows in ('', lock.read_text() * 2):
+            with self.assertRaisesRegex(ValueError, 'unique'):
+                kernel_snapshot.replace_revision(rows, version)
+
+    def test_download_matches_receipt(self):
+        artifact = self.root / self.receipt['package']
+        artifact.write_bytes(b'wrong kernel')
+        for config in ci_build.KERNEL_PINS[:2]:
+            base = (self.image / config).read_text().splitlines()[0].split('=', 1)[1]
+            with self.assertRaisesRegex(ValueError, 'differs from the release receipt'):
+                verify_kernel_download(base, artifact)
+
+    def test_revision_and_ids(self):
+        current = 'fortis-linux-6.18.66-r3.apk'
+        self.assertEqual(next_package('6.18.66', current), 4)
+        self.assertEqual(next_package('6.18.100', current), 0)
+        for version in ('6.18.9', '6.18', 'latest'):
+            with self.assertRaises(ValueError):
+                next_package(version, current)
+        for name in ('latest', '2026-02-30.1', '2026-12-01.0'):
+            with self.assertRaises(ValueError):
+                kernel_snapshot.snapshot_url(Path(name))
+
+    def test_distinct_matching_builds_required(self):
+        other = self.root / 'other'
+        other.mkdir()
+        for path in (self.root, other):
+            (path / 'SHA256SUMS').write_bytes(b'one')
+            (path / 'bzImage').write_bytes(b'image')
+        with patch.object(kernel_snapshot.ci, 'verify_kernel', return_value='6.18.66-fortis'):
+            self.assertEqual(kernel_snapshot.compare(self.root, other), '6.18.66')
+            with self.assertRaises(ValueError):
+                kernel_snapshot.compare(self.root, self.root)
+            (other / 'SHA256SUMS').write_bytes(b'two')
+            with self.assertRaises(ValueError):
+                kernel_snapshot.compare(self.root, other)
 
 
 class BuildPlanTest(unittest.TestCase):

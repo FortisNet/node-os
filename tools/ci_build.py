@@ -81,6 +81,46 @@ def kernel_source(root):
     return load_sources(root / 'image/sources.json')['linux']['sha256']
 
 
+KERNEL_PINS = ('apk-snapshot.conf', 'apk-runtime-snapshot.conf', 'runtime-rootfs.conf',
+               'package-locks/x86_64.tsv', 'package-locks/runtime/x86_64.tsv')
+
+
+def kernel_receipt(root, pins, package_hash):
+    """Bind the signed snapshot selection to the inputs checked before compilation."""
+    image = root / 'image'
+    version = load_sources(image / 'sources.json')['linux']['version']
+    versions = []
+    for name in KERNEL_PINS[-2:]:
+        matches = re.findall(r'^fortis-linux\t([^\s]+)$', pins[name], re.MULTILINE)
+        if len(matches) != 1 or not re.fullmatch(re.escape(version) + r'-r[0-9]+', matches[0]):
+            raise ValueError(f'{name}: expected one matching Fortis Linux revision')
+        versions.append(matches[0])
+    if versions[0] != versions[1] or not re.fullmatch(HEX, package_hash):
+        raise ValueError('kernel package revision or digest mismatch')
+    return {
+        'package': 'fortis-linux-' + versions[0] + '.apk',
+        'apk_sha256': package_hash,
+        'linux_sha256': kernel_source(root),
+        'config_sha256': digest(image / 'kernel/config.x86_64'),
+        'fortiswire_revision': verify_fortiswire_pin(root),
+        'fortiswire_sha256': fortiswire_digest(root),
+        'pin_sha256': {name: hashlib.sha256(pins[name].encode('ascii')).hexdigest()
+                       for name in KERNEL_PINS},
+    }
+
+
+def check_kernel_receipt(root):
+    image = root / 'image'
+    pins = {name: (image / name).read_text('ascii') for name in KERNEL_PINS}
+    receipt = json.loads((image / 'kernel-release.json').read_text('ascii'))
+    if not isinstance(receipt, dict) or not isinstance(receipt.get('apk_sha256'), str):
+        raise ValueError('invalid kernel receipt')
+    expected = kernel_receipt(root, pins, receipt['apk_sha256'])
+    if receipt != expected:
+        raise ValueError('stale kernel package or snapshot pins: run tools.kernel_snapshot offline')
+    return expected
+
+
 # Pinned from main build 49836085432. The cache key includes the sorted
 # toolchain inventory. Pin the independently downloaded artifact manifest
 # too, so even a self-consistent substitution in the cache is rejected.
@@ -142,6 +182,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('pr-images')
+    commands.add_parser('check-kernel-pins')
     commands.add_parser('baseline-key')
     key = commands.add_parser('kernel-key')
     key.add_argument('inventory', type=Path)
@@ -150,7 +191,11 @@ def main():
     verify.add_argument('--baseline', action='store_true')
     args = parser.parse_args()
     try:
-        if args.command == 'pr-images':
+        if args.command in ('pr-images', 'baseline-key', 'kernel-key', 'check-kernel-pins'):
+            receipt = check_kernel_receipt(ROOT)
+        if args.command == 'check-kernel-pins':
+            print(receipt['package'])
+        elif args.command == 'pr-images':
             print('yes' if pr_images() else 'no')
         elif args.command == 'baseline-key':
             print(baseline_key(ROOT))
