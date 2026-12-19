@@ -204,3 +204,71 @@ emulating x86_64 on an ARM host.
 | Linux cannot mount root | Read the console for the reported disk device and filesystem. Compare the command line with the GPT root UUID and check the built-in storage driver, GPT parser and ext4 in the config. |
 | SSH or NoCloud times out | Check the serial log for root mount, then check the NoCloud seed, DHCP and SSH log. |
 | The controller reports setup or fails to serve | Read `health.txt`, `ssh.log` and the orchestrator's guest log. Confirm that the isolated seed's settings were read and the bundled node was installed. |
+
+## Updating the signed kernel with FortisWire
+
+The kernel compiled for a PR and the kernel installed from the package
+snapshot are separate inputs. Updating the driver or configuration alone
+can leave a VM booting an older signed kernel. Run the following from the
+repository root before submitting a change.
+
+```sh
+python3 -B tools/ci_build.py check-kernel-pins
+```
+
+The image plan and kernel cache selection run this check too. The
+[release receipt](../image/kernel-release.json) records the Linux source,
+x86-64 configuration, FortisWire source manifest and commit, APK name and
+digest, both x86-64 package locks and all three snapshot configurations.
+An input-only change should fail until the matching snapshots are ready.
+The receipt is a consistency check. APK signatures, root signatures and
+the independently built kernel remain necessary.
+
+### Offline packaging
+
+1. Produce two independent clean builds of the intended kernel. Each
+   directory must contain exactly `bzImage`, `kernel.release`,
+   `kernel.provenance` and `SHA256SUMS`. Compare the build logs and
+   toolchain inputs. The helper rejects identical paths, shared kernel
+   files and different manifests. It cannot establish build independence.
+2. In the offline Linux signing container mount the repository, both
+   builds, the current snapshots by ID and the APK signing key read-only.
+   Mount a separate writable output parent. Use two unused IDs. The
+   example IDs below are illustrative.
+3. Run the [preparation helper](../tools/prepare_kernel_update.py) as
+   root in that container. The `out/candidate` directory must be absent.
+
+```sh
+python3 -B -m tools.prepare_kernel_update /build/a /build/b /store \
+  /signer/apk.pem /out/candidate 2027-01-12.1 2027-01-12.2
+```
+
+This is a kernel-only update. It verifies the previous index digests and
+signatures, retains the locked userspace and checks vendor digests. It
+increments the APK revision for the same Linux version or starts at r0
+for a newer version. It stages both architectures, rebuilds the x86-64
+indexes and signs the container and VM roots. ARM64 has a container
+root only. No signing key goes into the patch or the package store.
+
+### Independent verification and rollout
+
+Use a clean offline verifier without a private key. Run the following
+against the staged snapshots before applying the patch.
+
+```sh
+python3 -B -m tools.kernel_snapshot /build/b /out/candidate/2027-01-12.1 \
+  /out/candidate/2027-01-12.2 /out/verified.patch
+cmp /out/candidate/pins.patch /out/verified.patch
+git apply --check /out/verified.patch
+```
+
+The verifier installs locked packages with APK networking disabled,
+checks both kernel APKs for byte equality, verifies signed roots and
+compares the embedded kernel in both VM profiles with the independent
+build. Review the diff and test boot, network, gateway and rollback
+before promotion. After authorized immutable publication, verify the
+downloaded copies, apply the reviewed patch and rerun
+`check-kernel-pins`. A second verifier pass on the updated checkout should
+produce an empty patch. Retain the previous snapshots and revert the
+driver, configuration and release pins together if rollback is needed.
+These helpers never upload files, change running nodes or create tags.

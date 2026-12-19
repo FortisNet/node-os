@@ -15,7 +15,7 @@ from urllib.request import Request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import build_apk_snapshot, fetch_sources
+from tools import build_apk_snapshot, ci_build, fetch_sources
 
 
 class SourcesTest(unittest.TestCase):
@@ -91,7 +91,8 @@ class SourcesTest(unittest.TestCase):
                 self.assertNotIn("wireguard", inventory.read_text().lower())
             if arch == "x86_64":
                 for inventory in (lock, runtime):
-                    self.assertIn("fortis-linux\t6.18.66-r3", inventory.read_text().splitlines())
+                    package = ci_build.check_kernel_receipt(ROOT)["package"]
+                    self.assertIn(package, build_apk_snapshot.package_filenames(inventory))
             subprocess.run([image / "select-package-lock.sh", image / "packages.container", lock],
                            check=True, capture_output=True)
         policy = (image / "files/nftables.nft").read_text()
