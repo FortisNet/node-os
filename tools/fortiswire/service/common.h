@@ -113,7 +113,15 @@ inline int slotOf(const Json& j) {
 inline bool deviceRequest(const Json& j) {
   check(j.is_object() && decode(j.at("device").get<string>(), 91).size() == 91);
   if (j.size() == 1) return true;
-  check(j.size() == 4 && slotOf(j.at("slot")) &&
+  if (j.contains("renewal")) {
+    const auto& grant = j.at("renewal");
+    check(j.size() == 5 && grant.is_object() && grant.size() == 2 &&
+          grant.at("expires").is_number_unsigned() &&
+          decode(grant.at("signature").get<string>(), 64).size() == 64);
+  } else {
+    check(j.size() == 4);
+  }
+  check(slotOf(j.at("slot")) &&
         decode(j.at("challenge").get<string>(), 32).size() == 32 &&
         decode(j.at("proof").get<string>(), 72).size() >= 8);
   return false;

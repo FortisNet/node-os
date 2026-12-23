@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
+import time
 import unittest
 
 binary = os.environ.get("FORTIS_TEST_ISSUER")
@@ -85,6 +86,36 @@ class NativeIssuer(unittest.TestCase):
         self.assertNotEqual(fresh,profile)
         self.call(req,ok=False)
         self.assertIn("revoke 1 "+old,(self.root/"gateway.log").read_text())
+
+    def test_account_authorized_renewal(self):
+        first = self.call(self.request())
+        challenge = json.loads(base64.b64decode(first["body"]))["nextChallenge"]
+        req = self.request(dict(slot=1, challenge=challenge))
+        old = self.age(30 * 86400)
+        self.ssl("genpkey", "-algorithm", "ed25519", "-out", "renew.key")
+        pub = self.ssl("pkey", "-in", "renew.key", "-pubout", "-outform", "DER")
+        self.policy["renewalPublicKey"] = base64.b64encode(pub[-32:]).decode()
+        self.configure()
+
+        def grant(request, seconds=45, fingerprint=old):
+            expires = int(time.time()) + seconds
+            message = "\n".join(["FortisWire account renewal v1", "1", fingerprint,
+                                  request["device"], challenge, request["proof"], str(expires)])
+            (self.root / "message").write_text(message)
+            sig = self.ssl("pkeyutl", "-sign", "-rawin", "-inkey", "renew.key", "-in", "message")
+            return dict(request, renewal=dict(expires=expires, signature=base64.b64encode(sig).decode()))
+
+        self.call(req, ok=False)
+        self.call(grant(req, -1), ok=False)
+        self.call(grant(req, 180), ok=False)
+        self.call(grant(req, fingerprint="0"*64), ok=False)
+        self.call(grant(self.request(dict(slot=1, challenge=challenge), "alternate.key")), ok=False)
+        self.call(grant(dict(req, proof=self.request()["proof"])), ok=False)
+        valid = grant(req)
+        fresh = self.call(valid)
+        self.assertNotEqual(first, fresh)
+        self.assertEqual(self.call(valid), fresh)
+        self.assertEqual((self.root/"gateway.log").read_text().count("revoke 1 "+old), 1)
 
     def test_manual_and_revoke(self):
         invite = self.call(dict(action="app-invite",slot=2),"owner")

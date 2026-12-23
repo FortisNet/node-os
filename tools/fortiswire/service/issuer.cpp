@@ -66,6 +66,27 @@ bool distribute(const Row& row, const string& message) {
   for (auto& reply : pending) all = reply.get() && all;
   return all;
 }
+// The account authorizes one certificate generation. The device still
+// proves possession of the original P-256 key over the successor challenge.
+void verifyRenewal(const Json& policy, const Json& req, const string& fingerprint,
+                   int slot, int64_t now) {
+  const auto& grant = req.at("renewal");
+  const auto expires = grant.at("expires").get<uint64_t>();
+  check(expires > uint64_t(now) && expires <= uint64_t(now + 60));
+  const auto raw = decode(policy.at("renewalPublicKey"), 32);
+  check(raw.size() == 32);
+  auto key = own<EVP_PKEY_free>(EVP_PKEY_new_raw_public_key(
+      EVP_PKEY_ED25519, nullptr, bytes(raw), raw.size()));
+  const auto message = "FortisWire account renewal v1\n" + to_string(slot) +
+      "\n" + fingerprint + "\n" + req.at("device").get<string>() + "\n" +
+      req.at("challenge").get<string>() + "\n" + req.at("proof").get<string>() +
+      "\n" + to_string(expires);
+  const auto signature = decode(grant.at("signature"), 64);
+  auto ctx = own<EVP_MD_CTX_free>(EVP_MD_CTX_new());
+  check(EVP_DigestVerifyInit(ctx.get(), nullptr, nullptr, nullptr, key.get()) == 1 &&
+        EVP_DigestVerify(ctx.get(), bytes(signature), signature.size(),
+                         bytes(message), message.size()) == 1);
+}
 struct Authority {
   Store db;
   Json policy = parse(readFile("accounts.json"));
@@ -354,10 +375,17 @@ struct Authority {
     auto age = now - std::stoll(row.at("created"));
     check(state == "active" && age >= 64800);
     if (age >= 86400) {
-      check(owner == "automatic" && allowed(slot) && age < 7 * 86400 &&
-            policy.at("recoveryFingerprints").at(to_string(slot)) ==
-                row.at("fingerprint") &&
+      check(owner == "automatic" && allowed(slot) &&
             hex(digest(der<i2d_X509>(cert.get()))) == row.at("fingerprint"));
+      if (policy.contains("renewalPublicKey")) {
+        check(db.query("SELECT slot FROM automatic WHERE digest=? AND slot=?",
+                       {Blob{digest(key)}, slot}).size() == 1);
+        verifyRenewal(policy, req, row.at("fingerprint"), slot, now);
+      } else {
+        check(age < 7 * 86400 &&
+              policy.at("recoveryFingerprints").at(to_string(slot)) ==
+                  row.at("fingerprint"));
+      }
     } else
       verify(cert.get(), false);
     auto old = profile(row);
