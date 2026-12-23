@@ -63,6 +63,18 @@ is the number of unallocated customer slots. A disconnected device with
 a valid reservation continues to occupy its slot. The count is independent
 of CPU load and does not predict throughput.
 
+The optional `connectedClients` health field counts the shared gateway's
+up, point-to-point `fwpoint0` through `fwpoint31` interfaces, excluding
+the configured monitor. Each admitted slot owns one temporary interface.
+Multiple addresses and rekeys on that interface count once. Standbys count
+on each gateway where they hold a tunnel. Cleanup can lag a lost connection.
+This is a snapshot of tunnel occupancy, independent of assigned slots.
+If the interface list or monitor is missing, the field is omitted.
+
+Upgrade the directory and then the Node registration agent before enabling
+the new receipt producer. Older strict decoders can reject the extended
+record. Roll back in reverse order and allow the previous receipt to expire.
+
 Build the monitor image from tools/fortiswire with
 `docker build -f discovery/Dockerfile -t fortis-monitor:renew32 .`.
 Build fortis-link from the corresponding FortisWire revision. Use a

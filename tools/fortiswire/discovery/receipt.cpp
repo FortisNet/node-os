@@ -2,19 +2,23 @@
 // and free count arrive on stdin. Any failure lets the old receipt expire.
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <net/if.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <bitset>
 #include <charconv>
 #include <csignal>
 #include <ctime>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace {
 using std::string;
@@ -29,7 +33,34 @@ int64_t number(const string& s) {
           n >= 0);
   return n;
 }
-string receipt(const string& line, const string& expected, int64_t now) {
+// Shared gateway adapters exist for the lifetime of an admitted slot.
+// One interface may have several addresses. Exclude the monitor itself.
+std::optional<int> clientCount(const ifaddrs* list, unsigned monitor) {
+  std::bitset<32> active;
+  for (auto* i = list; i; i = i->ifa_next) {
+    if (!i->ifa_name || !(i->ifa_flags & IFF_UP) ||
+        !(i->ifa_flags & IFF_POINTOPOINT)) continue;
+    std::string_view name(i->ifa_name);
+    if (!name.starts_with("fwpoint")) continue;
+    name.remove_prefix(7);
+    unsigned index = 0;
+    auto end = name.data() + name.size();
+    auto result = std::from_chars(name.data(), end, index);
+    if (result.ec == std::errc{} && result.ptr == end && index < active.size() &&
+        (name.size() == 1 || name.front() != '0')) active.set(index);
+  }
+  if (monitor >= active.size() || !active.test(monitor)) return {};
+  return static_cast<int>(active.count()) - 1;
+}
+std::optional<int> clients(unsigned monitor) {
+  ifaddrs* list = nullptr;
+  if (getifaddrs(&list) != 0) return {};
+  auto count = clientCount(list, monitor);
+  freeifaddrs(list);
+  return count;
+}
+string receipt(const string& line, const string& expected, int64_t now,
+               std::optional<int> connected = {}) {
   std::istringstream input(line);
   string stamp, address, count, extra;
   in_addr ip{};
@@ -42,6 +73,7 @@ string receipt(const string& line, const string& expected, int64_t now) {
             (lost != "3" || latency == "500"));
     suffix = R"(,"probeRttMs":)" + latency + R"(,"probeLost":)" + lost;
   }
+  if (connected) suffix += R"(,"connectedClients":)" + std::to_string(*connected);
   auto checked = number(stamp);
   require(checked > now - 20 && checked <= now && number(count) <= 32);
   return "{\"checkedAt\":" + stamp +
@@ -95,6 +127,18 @@ void publish(const string& data) {
   }
 }
 void test() {
+  ifaddrs entries[6]{};
+  char names[][12] = {"fwpoint31", "fwpoint0", "fwpoint0", "fwpoint01",
+                      "fwpoint32", "fwpoint2"};
+  for (int i = 0; i < 6; ++i) {
+    entries[i].ifa_name = names[i];
+    entries[i].ifa_flags = IFF_POINTOPOINT | (i == 5 ? 0 : IFF_UP);
+    entries[i].ifa_next = i ? &entries[i - 1] : nullptr;
+  }
+  require(clientCount(entries, 31) == 0 && clientCount(entries + 5, 31) == 1);
+  require(!clientCount(entries + 5, 1));
+  require(receipt("100 1.1.1.1 2", "1.1.1.1", 119, 0)
+              .contains(R"("connectedClients":0)"));
   require(receipt("100 1.1.1.1 0\n", "1.1.1.1", 119)
               .contains("\"availableSlots\":0"));
   require(receipt("100 1.1.1.1 5 23 1", "1.1.1.1", 119)
@@ -133,7 +177,8 @@ int main(int argc, char** argv) try {
   std::cin.read(input.data(), input.size());
   require(std::cin.eof() && !std::cin.bad());
   input.resize(std::cin.gcount());
-  auto data = receipt(input, argv[1], time(nullptr));
+  auto data = receipt(input, argv[1], time(nullptr),
+                      clients(static_cast<unsigned>(slot - 1)));
   require(access("/etc/fortis/fortiswire.enabled", F_OK) == 0 &&
           forwarding(iface) && forwarding(tunnel));
   const char* daemon[] = {"/bin/busybox", "pidof", "fortiswired", nullptr};

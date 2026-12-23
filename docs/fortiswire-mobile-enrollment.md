@@ -102,3 +102,27 @@ To exercise the website route locally, build the four service targets above and 
 Use this only behind the authenticated account bridge. Default behavior continues to reject expired certificates. For an active, non-revoked automatic slot, verify the account binding and match the current certificate digest to the issuer. The operator can authorize that exact generation by adding a `recoveryFingerprints` object to accounts.json mapping the decimal slot string to its SHA-256 certificate fingerprint. Preserve file ownership and permissions. No signing key or device secret is needed by the operator.
 
 The existing device must prove the same private key over the successor challenge. The issuer accepts the exception only during the first seven days after issuance. The gateway never accepts an expired certificate. After recovery, confirm that the account service and issuer agree on the new certificate and slot, then remove the override. The old fingerprint cannot authorize another rotation. No exception is needed for ordinary renewal during the 18–24 hour window.
+
+### Account-authorized certificate renewal
+
+On a managed automatic slot, an operator can pin the dedicated account renewal
+Ed25519 public key as `renewalPublicKey` in the issuer's accounts.json (standard
+Base64, 32 raw bytes). The account API holds the corresponding private key.
+Update the enrollment API and issuer together before enabling the account signer.
+The former accepts the optional signed renewal field, the latter verifies it.
+The public client route must still pass through the authenticated account bridge.
+The private issuer endpoint must remain restricted to the account host.
+
+The grant covers the exact current certificate fingerprint, slot, device,
+successor challenge, device proof and expiry. The issuer accepts at most 60
+seconds of remaining validity. It also checks the active slot and its automatic
+key mapping, device signature, issuer state and gateway pins. The old certificate
+can be expired for more than seven days. It never authorizes tunnel traffic.
+Only the signed successor can replace it. Retrying a completed rotation returns
+the same profile. A revoked or reused slot cannot issue against the old binding.
+
+With the public key configured, operator fingerprints are ignored for expired
+certificates. Without it the existing seven-day manual process still applies.
+To roll back, disable the account signer first, remove the issuer pin and restore
+the earlier API and issuer binaries. Do not roll back the device registry or
+revocation history.
