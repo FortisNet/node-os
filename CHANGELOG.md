@@ -10,6 +10,14 @@ their own history in the node repository.
 
 ## Unreleased
 
+### Changed
+
+- The FortisWire kernel driver source is pinned to a revision with an
+  optional batch interface: a gateway worker that supports it seals or
+  opens up to eight records per kernel entry. Older workers keep the
+  single-record calls. Images get the driver only with the next signed
+  kernel package. [Driver](image/kernel/fortiswire/README.md)
+
 ## [0.10.0] - 2026-12-16
 
 Node OS images bundle signed FortisNet Node `0.0.9`.
