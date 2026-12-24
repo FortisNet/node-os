@@ -10,6 +10,8 @@ The same hardware and known-answer tests gate a separate root-only device, `/dev
 
 The kernel handles UDP record I/O, AEGIS-128L, nonce assignment and the 64-record replay window. A mutex serializes each session. Records carry 1–1435 plaintext bytes, a 5-byte authenticated prefix and a 16-byte tag. Only authenticated sequences advance the window. Writes consume their sequence even if the socket is congested. The gateway hands off a four-minute lifetime and the kernel also limits each direction to 2²⁰ records. Closing the last descriptor releases the socket and clears session memory.
 
+The session descriptor also offers an optional batch interface, version 1. A worker probes it once and, if it is there, seals or opens up to eight records per call. Each record still gets its own sequence, tag, replay decision and expiry check, and no plaintext leaves the kernel before its tag has verified. A worker that does not probe, or a driver that does not answer, uses the single-record calls, so old and new workers and drivers interoperate. A datagram the path refuses as too large is reported as dropped: its sequence is spent and the session continues. The [FortisWire lab report](https://github.com/FortisNet/fortiswire/tree/main/docs/benchmarks/two-guest-lab) has the driver test and the measurements.
+
 The daemon still authenticates clients, checks lease status, validates inner IP routes and moves packets through TUN. The standalone four-packet aggregation benchmark does not describe this path. There is no automatic listener. Peers that do not negotiate the gateway extension use the existing DTLS transport. Once selected, a failed installation ends the connection. This path needs independent review before release.
 
 ## Source integrity
