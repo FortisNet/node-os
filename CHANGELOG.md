@@ -10,13 +10,32 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.11.0] - 2026-12-25
+
+Node OS images bundle signed FortisNet Node `0.0.9`.
+
 ### Changed
 
-- The FortisWire kernel driver source is pinned to a revision with an
-  optional batch interface: a gateway worker that supports it seals or
-  opens up to eight records per kernel entry. Older workers keep the
-  single-record calls. Images get the driver only with the next signed
-  kernel package. [Driver](image/kernel/fortiswire/README.md)
+- The x86-64 kernel is the signed package `6.18.66-r4`. Its FortisWire
+  driver adds an optional batch interface: a gateway worker that supports
+  it seals or opens up to eight records per kernel entry. Older workers
+  keep the single-record calls. [Driver](image/kernel/fortiswire/README.md)
+- The FortisWire driver accepts the longer negotiated session lifetime of
+  adaptive sessions and keeps the existing short profile.
+- The optional FortisWire service tools verify identities with pinned
+  FortisAuth, authenticate gateway monitors, measure gateway quality,
+  support opt-in backup gateways, leave the monitor out of tunnel counts
+  and verify device renewal grants. The stock VM still requires separate
+  gateway provisioning.
+- CI runs the seven verification stages in parallel on both architectures
+  with pinned, signed compiler packages.
+
+### Added
+
+- Image assembly checks the kernel source, configuration, driver and
+  signed package pins against one release receipt before it starts.
+  Offline tools prepare and independently verify a kernel-only snapshot
+  update. [Kernel](docs/kernel.md#updating-the-signed-kernel-with-fortiswire)
 
 ## [0.10.0] - 2026-12-16
 
