@@ -22,7 +22,13 @@ image=${BUILDER:-fortis-kernel-toolchain-qualification:20261202}
 docker image inspect "$os" "$image" >/dev/null
 docker run --rm --network none --cap-drop ALL --entrypoint /bin/busybox "$os" sh -ec 'grep -qx ID=fortis-node-os /etc/os-release && ! command -v wg'
 docker run --rm --network none --cap-drop ALL -v "$pkg:/pkg:ro" -w /pkg "$image" sha256sum -c SHA256SUMS
-client='' server='' front='' relay=''
+client='' server='' front='' relay='' back='' c=''
+# FW_DUAL_STACK=yes adds the lab's routed IPv6 exit (v6-backend.sh): a second
+# internal Docker network and a backend that plays one public IPv6 address.
+dual=${FW_DUAL_STACK:-no}
+case "$dual" in yes|no) ;; *) exit 2 ;; esac
+disable6=1
+if test "$dual" = yes; then disable6=0; fi
 cleanup() {
   trap - EXIT
   if test -n "$relay"; then
@@ -31,6 +37,8 @@ cleanup() {
   fi
   if test -n "$client"; then docker rm -f "$client" >/dev/null || true; fi
   if test -n "$server"; then docker rm -f "$server" >/dev/null || true; fi
+  if test -n "$c"; then docker rm -f "$c" >/dev/null || true; fi
+  if test -n "$back"; then docker network rm "$back" >/dev/null || true; fi
   if test -n "$front"; then docker network rm "$front" >/dev/null || true; fi
   touch "$tmp/stopped"
 }
@@ -41,12 +49,12 @@ front=$(docker network create --internal "fw-life-$$")
 printf 'nameserver 1.1.1.1\noptions timeout:2 attempts:2\n' >"$tmp/resolv.conf"
 start() {
   docker run -d --network "$front" --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges \
-    --device /dev/net/tun:/dev/net/tun:rw --sysctl net.ipv6.conf.all.disable_ipv6=1 \
-    --sysctl net.ipv6.conf.default.disable_ipv6=1 -e FW_DUAL_STACK=no \
+    --device /dev/net/tun:/dev/net/tun:rw --sysctl net.ipv6.conf.all.disable_ipv6="$disable6" \
+    --sysctl net.ipv6.conf.default.disable_ipv6="$disable6" -e FW_DUAL_STACK="$dual" \
     --tmpfs /run/fw:rw,exec,nosuid,mode=0700 -w /run/fw -e FORTIS_DISPOSABLE_LAB=yes "$@"
 }
 client=$(start -v "$tmp/resolv.conf:/etc/resolv.conf:ro" -v "$vpn/point:/point:ro" "$image" sleep "$ttl")
-server=$(start --sysctl net.ipv6.conf.all.forwarding=0 -e FW_SHARED_GATEWAY=yes -e FORTIS_DOCKER_RX_OFFLOAD=yes \
+server=$(start --sysctl net.ipv6.conf.all.forwarding="$((1-disable6))" -e FW_SHARED_GATEWAY=yes -e FORTIS_DOCKER_RX_OFFLOAD=yes \
   --sysctl net.ipv4.ip_forward=1 --entrypoint /bin/busybox "$os" sleep "$ttl")
 docker network connect bridge "$server"
 addr() {
@@ -93,6 +101,28 @@ table ip fw_exit {
   }
 }
 RULES
+if test "$dual" = yes; then
+  # The dual lab profile is the public one: any port except 53 elsewhere.
+  cat >>"$tmp/exit.nft" <<RULES
+add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 ip daddr 1.1.1.1 tcp dport 53 counter name outbound_dns accept
+add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 tcp dport != 53 counter name outbound_tcp accept
+add rule inet fortis forward iifname "fwpoint0" oifname "$uplink" ip saddr 192.0.2.1 udp dport != 53 counter accept
+RULES
+  back=$(docker network create --internal --ipv6 "fw-life6-$$")
+  c=$(docker run -d --network "$back" --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges \
+    -v "$vpn/point:/point:ro" -e FORTIS_DISPOSABLE_LAB=yes "$image" sleep "$ttl")
+  docker network connect "$back" "$server"
+  # Variables consumed in v6-backend.sh
+  # shellcheck disable=SC2034
+  b=$server
+  # shellcheck disable=SC2034
+  os_image=$os
+  # shellcheck disable=SC2034
+  rules_file=$tmp/exit.nft
+  . tools/fortiswire/v6-backend.sh
+  docker exec -d "$c" sh -ec 'exec python3 -B /point/dual_check.py mobile > /tmp/echo.log 2>&1'
+  printf '%s\n' "$c" >"$tmp/backend"
+fi
 docker exec -i "$server" nft -f - <"$tmp/exit.nft"
 # The harness restarts the gateway with this exact command after an outage.
 printf '%s\n' "exec ./fortiswired --exit $peer 41202 $local 2>>server.log" >"$tmp/gateway-command"
@@ -111,6 +141,10 @@ start_relay() {
 start_relay
 echo device >"$tmp/scope"
 echo 10.0.2.2 >"$tmp/endpoint"
+if test "$dual" = yes; then
+  device shell run-as "$package" touch no_backup/wire/dual
+  device shell run-as "$package" touch no_backup/wire/public
+fi
 device shell run-as "$package" touch no_backup/wire/handover
 sleep 1
 kill -0 "$relay"
