@@ -15,6 +15,9 @@ their own history in the node repository.
 - Images can include the current FortisWire gateway package again. The
   package check accepts the notices and source revisions that its workflow
   now adds, and the disk carries them. The stock image is unchanged.
+- An enabled FortisWire exit gateway passes traffic again after a reboot.
+  Process 1 turns on IPv4 forwarding when it starts the gateway and turns it
+  off when the gateway is disabled. Hosts without a gateway are unchanged.
 
 ## [0.11.0] - 2026-12-25
 

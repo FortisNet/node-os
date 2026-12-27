@@ -7,8 +7,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
+#include <fstream>
 #include <glob.h>
 #include <linux/input.h>
+#include <string>
 #include <string_view>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -115,6 +117,42 @@ bool PowerButtonPressed(const std::vector<int> &buttons) {
   return false;
 }
 
+// An exit gateway routes client traffic, so it needs IPv4 forwarding. Setup
+// has already loaded the firewall, which drops forwarded packets by default.
+// Forwarding that somebody else turned on is never turned off here.
+class Forwarding {
+ public:
+  bool Prepare() {
+    std::ifstream config("/var/lib/fortis/fortiswire/gateway.conf");
+    std::string mode;
+    config >> mode;
+    if (mode != "exit" && mode != "paid-exit" && mode != "token-exit") {
+      Release();
+      return true;
+    }
+    std::ifstream current(kPath);
+    char value = 0;
+    if (current >> value && value == '1') return true;
+    if (!Write("1")) return false;
+    owned_ = true;
+    return true;
+  }
+  void Release() {
+    if (owned_ && Write("0")) owned_ = false;
+  }
+
+ private:
+  static constexpr const char *kPath = "/proc/sys/net/ipv4/ip_forward";
+  static bool Write(const char *value) {
+    const int fd = open(kPath, O_WRONLY | O_CLOEXEC);
+    const bool written = fd >= 0 && write(fd, value, 1) == 1;
+    if (!written) std::perror("fortis-init: IPv4 forwarding");
+    if (fd >= 0) close(fd);
+    return written;
+  }
+  bool owned_ = false;
+};
+
 void Shutdown(auto &services, bool &booted, const sigset_t &signals, int action) {
   for (const auto &service : services) {
     if (service.pid > 0) kill(service.pid, SIGTERM);
@@ -176,6 +214,7 @@ int main() {
       {"Node OS", "/var/log/fortis-orchestrator.log",
        {"/usr/libexec/fortis/run-native-service.sh", "/etc/fortis/orchestrator.conf"}, StartAfter::Setup},
   }};
+  Forwarding forwarding;
   std::vector<int> power_buttons;
   bool input_ready = false;
   bool booted = false;
@@ -198,12 +237,18 @@ int main() {
                access("/run/fortis-keys/node.sock", F_OK) != 0)) ||
              access(service.args[0], X_OK) != 0)) {
           if (service.pid > 0) kill(service.pid, SIGTERM);
+          // Keep routing until the gateway and its adapters are gone.
+          else if (service.after == StartAfter::Gateway) forwarding.Release();
           continue;
         }
         if ((i == 0 && booted) || (service.after == StartAfter::Mounts && !input_ready) ||
             ((service.after == StartAfter::Setup || service.after == StartAfter::Sandbox) && !booted) ||
             (service.after == StartAfter::Sandbox && access("/run/fortis-sandbox/prepared", F_OK) != 0)) continue;
         if (service.pid == 0 && Clock::now() >= service.restart) {
+          if (service.after == StartAfter::Gateway && !forwarding.Prepare()) {
+            service.restart = Clock::now() + 5s;
+            continue;
+          }
           service.pid = Start(service, signals);
           if (service.pid < 0) {
             service.pid = 0;
