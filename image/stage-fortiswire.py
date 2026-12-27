@@ -8,6 +8,16 @@ import sys
 import tempfile
 
 
+# A package holds exactly one of these sets. The second adds the notices and
+# source revisions that the FortisWire workflow records for a gateway that
+# verifies FortisAuth devices.
+GATEWAY = frozenset({"fortis-link", "fortiswired", "OpenSSL-LICENSE.txt"})
+REVISIONS = frozenset({"REVISION", "FORTISAUTH_REVISION"})
+GATEWAY_FORTISAUTH = GATEWAY | REVISIONS | {
+    "FortisAuth-LICENSE.txt", "SQIsign-LICENSE.txt", "SQIsign-NOTICE.txt", "libaegis-LICENSE.txt"}
+REGISTRATION = frozenset({"fortis-register", "fortis-proof"})
+
+
 def require(value):
     if not value:
         raise ValueError("invalid FortisWire release")
@@ -33,20 +43,23 @@ def stage(source, destination, digest, key, registration=False):
         subprocess.run(["openssl", "dgst", "-sha256", "-verify", key, "-signature", snapshot.name],
                        input=manifest, check=True)
     programs = ("fortis-register", "fortis-proof") if registration else ("fortiswired",)
-    expected = set(programs) if registration else {"fortis-link", "fortiswired", "OpenSSL-LICENSE.txt"}
+    layouts = (REGISTRATION,) if registration else (GATEWAY, GATEWAY_FORTISAUTH)
+    known = frozenset().union(*layouts)
     files = {}
     for line in manifest.decode("ascii").splitlines():
-        match = re.fullmatch(r"([a-f0-9]{64})  ([a-zA-Z0-9.-]+)", line)
-        require(match and match[2] in expected and match[2] not in files)
+        match = re.fullmatch(r"([a-f0-9]{64})  ([a-zA-Z0-9._-]+)", line)
+        require(match and match[2] in known and match[2] not in files)
         name = match[2]
         data = (source / name).read_bytes()
         require(data and hashlib.sha256(data).hexdigest() == match[1])
         files[name] = data
-    require(set(files) == expected)
+    require(set(files) in layouts)
+    for name in REVISIONS & files.keys():
+        require(re.fullmatch(rb"[0-9a-f]{40}\n", files[name]))
     for name in programs:
         validate_static(files[name])
     destination.mkdir(mode=0o700)
-    for name in expected - {"fortis-link"}:
+    for name in files.keys() - {"fortis-link"}:
         (destination / name).write_bytes(files[name])
     for name in programs:
         (destination / name).chmod(0o755)

@@ -511,7 +511,11 @@ docker run --rm --platform "$tool_platform" --network none \
           fi
           install -m 755 /boot-artifacts/fortiswire/fortiswired /mnt/root/usr/libexec/fortis/
           install -d -m 755 /mnt/root/usr/share/fortis/fortiswire
-          install -m 644 /boot-artifacts/fortiswire/OpenSSL-LICENSE.txt /boot-artifacts/fortiswire/SHA256SUMS* /mnt/root/usr/share/fortis/fortiswire/
+          # The signed manifest, with every notice and revision in the package.
+          for file in /boot-artifacts/fortiswire/*; do
+            case "$file" in */fortiswired) continue ;; esac
+            install -m 644 "$file" /mnt/root/usr/share/fortis/fortiswire/
+          done
         fi
         install -m 755 /image/files/vm-sandbox.sh /mnt/root/usr/libexec/fortis/
         install -m 644 /image/files/vm-mdev.conf /mnt/root/etc/mdev.conf

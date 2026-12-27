@@ -15,7 +15,7 @@ trap 'rm -rf "$tmp"' EXIT
 base=$PWD
 cp image/stage-fortiswire.py tools/fortiswire/managed-guest "$tmp/"
 mkdir "$tmp/package"
-cp "$pkg"/fortiswired "$pkg"/fortis-link "$pkg"/SHA256SUMS "$pkg"/OpenSSL-LICENSE.txt "$tmp/package/"
+cp "$pkg"/* "$tmp/package/"
 (
   cd "$tmp"
   # No production signing material enters the test.
