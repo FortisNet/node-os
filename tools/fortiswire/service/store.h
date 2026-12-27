@@ -75,11 +75,11 @@ class Store {
   Row mobile(int slot) {
     return query("SELECT * FROM mobile WHERE slot=?", {slot});
   }
-  void event(int slot, string op) {
+  void event(int slot, string op, int64_t at) {
     query(
         "INSERT INTO events SELECT ?,account,slot,?,fingerprint FROM devices "
         "WHERE slot=?",
-        {int64_t(time(nullptr)), op, slot});
+        {at, op, slot});
   }
 };
 struct Transaction {
