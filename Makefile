@@ -213,6 +213,7 @@ tool-tests: all $(BUILD)/key_client_tool $(BUILD)/fortis-provision
 	python3 tests/vm_provision_test.py $(BUILD)/fortis-provision
 	python3 tests/kernel_baseline_test.py
 	python3 tests/ci_build_test.py
+	python3 tests/registration_package_test.py
 	python3 tests/kernel_config_test.py
 	python3 tests/key_service_test.py $(BUILD)/fortis-keyd $(BUILD)/key_client_tool
 	python3 tests/hardening_test.py

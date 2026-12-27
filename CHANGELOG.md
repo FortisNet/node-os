@@ -10,6 +10,12 @@ their own history in the node repository.
 
 ## Unreleased
 
+### Fixed
+
+- Images can include the current FortisWire gateway package again. The
+  package check accepts the notices and source revisions that its workflow
+  now adds, and the disk carries them. The stock image is unchanged.
+
 ## [0.11.0] - 2026-12-25
 
 Node OS images bundle signed FortisNet Node `0.0.9`.
