@@ -10,6 +10,10 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.12.0] - 2026-12-27
+
+Node OS images bundle signed FortisNet Node `0.0.9`.
+
 ### Added
 
 - The x86-64 disk image includes a signed FortisWire gateway, built from the
@@ -17,6 +21,10 @@ their own history in the node repository.
   for qualification only. An operator has to add certificates, a gateway
   configuration and firewall rules before enabling it. Container images do
   not include it. [Managed gateway](docs/fortiswire-managed-gateway.md)
+- **Sign FortisWire gateway** builds the gateway package from a commit on
+  FortisWire `main` and signs it with the release key after approval. Image
+  builds check the pinned hash, the signature and every file.
+  [Release signing](docs/release-signing.md#signing-the-fortiswire-gateway)
 
 ### Fixed
 
