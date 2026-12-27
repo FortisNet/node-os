@@ -12,16 +12,17 @@ their own history in the node repository.
 
 ### Added
 
-- The x86-64 disk image can carry a signed FortisWire gateway, pinned in
-  `image/fortiswire-gateway.conf`. A new workflow builds the package from
-  source and signs it after approval. The gateway stays off until an operator
-  sets it up. No package is pinned yet, so images are unchanged.
+- The x86-64 disk image includes a signed FortisWire gateway, built from the
+  commit pinned in `image/fortiswire-gateway.conf`. It is off by default and
+  for qualification only. An operator has to add certificates, a gateway
+  configuration and firewall rules before enabling it. Container images do
+  not include it. [Managed gateway](docs/fortiswire-managed-gateway.md)
 
 ### Fixed
 
 - Images can include the current FortisWire gateway package again. The
   package check accepts the notices and source revisions that its workflow
-  now adds, and the disk carries them. The stock image is unchanged.
+  now adds, and the disk carries them.
 - An enabled FortisWire exit gateway passes traffic again after a reboot.
   Process 1 turns on IPv4 forwarding when it starts the gateway and turns it
   off when the gateway is disabled. Hosts without a gateway are unchanged.
