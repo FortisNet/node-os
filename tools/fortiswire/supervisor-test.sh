@@ -14,7 +14,7 @@ cleanup() {
 trap cleanup EXIT
 issuer=$PWD/../fortiswire/vpn/tests/credentials.sh
 (cd "$tmp"; sh "$issuer")
-id=$(docker run -d --network none --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
+id=$(docker run -d --network none --sysctl net.ipv4.ip_forward=0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
   -v "$PWD/image/kernel/fortis-init.cpp:/src.cpp:ro" -v "$pkg:/pkg:ro" -v "$tmp:/fixture:ro" \
   "$image" sh -ec '
     g++ -std=c++23 -Wall -Wextra -Wpedantic -Werror -Os -static-pie -fstack-protector-strong \
@@ -60,5 +60,13 @@ docker exec "$id" sh -ec '
   sleep 8
   test -z "$(broker)"
   ! grep -q ":A0F2 " /proc/net/udp || exit 1
-  echo "Verified disabled startup, opt-in, restart backoff and shutdown."
+  test "$(cat /proc/sys/net/ipv4/ip_forward)" = 0
+  # Docker keeps /proc/sys read-only here, so an exit gateway must stay off.
+  echo "exit 127.0.0.1 127.0.0.2" >/var/lib/fortis/fortiswire/gateway.conf
+  touch /etc/fortis/fortiswire.enabled
+  sleep 8
+  test -z "$(broker)"
+  ! grep -q ":A0F2 " /proc/net/udp || exit 1
+  rm /etc/fortis/fortiswire.enabled
+  echo "Verified disabled startup, opt-in, restart backoff, shutdown and refusal without forwarding."
 ' || { docker logs "$id" >&2; exit 1; }
