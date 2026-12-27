@@ -179,6 +179,16 @@ bool verified(const Response& r, const string& ip, int64_t now) {
   return doc.at("version") == 1 && doc.at("clientIp") == ip &&
          stamp.is_number_integer() && stamp >= now - 10 && stamp <= now + 5;
 }
+// Bind the broker's capacity to the exact snapshot it accepted. Older
+// non-product gateways continue to acknowledge the digest alone.
+string receipt(const string& digestValue, const string& result) {
+  if (result == "ok leases\n") return digestValue;
+  for (unsigned n=0; n<=28; ++n) {
+    const auto count=to_string(n);
+    if (result=="ok leases "+count+"\n") return digestValue+":"+count;
+  }
+  throw std::runtime_error("invalid gateway receipt");
+}
 void leases() {
   string applied;
   for (;;) {
@@ -190,11 +200,10 @@ void leases() {
       }
       check(res.status == 200 && res.body.size() >= 130);
       auto next = hex(digest(res.body));
-      if (next != applied) {
-        check(run({"/usr/sbin/chroot", "/opt/fw-london", "/fortiswired",
+      if (next != applied.substr(0,64)) {
+        applied = receipt(next,run({"/usr/sbin/chroot", "/opt/fw-london", "/fortiswired",
                    "--leases"},
-                  res.body, 15, 128) == "ok leases\n");
-        applied = next;
+                  res.body, 15, 128));
       } else
         std::this_thread::sleep_for(std::chrono::seconds(1));
     } catch (...) {
