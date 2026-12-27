@@ -124,3 +124,21 @@ present in every sample. This does not constitute a packet-level leak
 audit. Both temporary tables were removed. Manual switching also reached
 the requested exit. Booting London 02 again preserved its public identity
 and restored the gateway, monitor, lease receiver and signed registration.
+
+### Stage 2.9 capacity on the two chroot hosts
+
+On these hosts only, install the static C++23 build of `capacity.cpp` at
+`/usr/libexec/fortis/fortiswired` **only if that path is unused**. It accepts
+only the capacity command from root and runs the installed gateway inside
+its existing chroot. Keep the real worker at `/opt/fw-london/fortiswired`.
+This makes the controller and receipt use the supervisor's live registry.
+The copy of gateway.conf on the host is for registration. Never copy policy
+files between the two paths or install this adapter on a native gateway.
+
+Upgrade London 02 first while London 01 is ready. Save the worker, boot
+checks, controller and receipt before replacement. Require zero customer
+adapters for the initial restart. Check the signed worker hash, the original
+firewall, a single lease receiver and a single registration process. Test
+drain with the monitor active, observe zero available slots in a fresh
+directory report, restore 32 and resume. Wait for two fresh ready reports
+before switching hosts. Restore the saved set together on failure.
