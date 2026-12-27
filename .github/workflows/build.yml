@@ -910,6 +910,9 @@ jobs:
           subject-name: ${{ steps.registry.outputs.name }}
           subject-digest: ${{ steps.registry.outputs.digest }}
           push-to-registry: true
+          # An optional entry on the organization's Linked Artifacts page. It
+          # needs one more write permission, which this job does not hold.
+          create-storage-record: false
       - name: Publish the release
         env:
           SHA: ${{ github.sha }}
