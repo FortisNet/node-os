@@ -185,6 +185,15 @@ if grep -qx 'vm_busybox=reduced' /etc/fortis-image; then
   [ "$(busybox --list | wc -l)" -le 120 ]
   printf 'vm_busybox=reduced\n'
 fi
+if grep -q '^fortiswire_manifest_sha256=' /etc/fortis-image; then
+  [ -x /usr/libexec/fortis/fortiswired ]
+  if [ ! -e /etc/fortis/fortiswire.enabled ] && ! pidof fortiswired >/dev/null &&
+     ! grep -qi ':A0F2 ' /proc/net/udp && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; then
+    printf 'fortiswire_gateway=off\n'
+  else
+    printf 'fortiswire_gateway=on\n'
+  fi
+fi
 printf 'image_%s\n' "$(grep '^commit=' /etc/fortis-image)"
 sed -n '/^kernel_/p' /etc/fortis-image
 printf 'health=\n'
@@ -297,6 +306,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     grep -Fxq 'proc_modules=absent' "$report/health.txt" || fail "/proc/modules exists"
     grep -Fxq '# CONFIG_BLK_DEV_INITRD is not set' "$report/health.txt" || fail "running kernel supports an initramfs"
     grep -Fxq 'boot_initramfs=absent' "$report/health.txt" || fail "expected the installed boot files without an initramfs"
+    if grep -Fxq 'fortiswire_gateway=on' "$report/health.txt"; then fail "the FortisWire gateway is on by default"; fi
     grep -Fxq 'cloud=nocloud' "$report/health.txt" || fail "NoCloud bootstrap was not selected"
     if serving "$report/health.txt"; then
       if grep -qi 'kernel panic' "$report/serial.log" 2>/dev/null; then fail "kernel panic"; fi

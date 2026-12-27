@@ -42,7 +42,9 @@ or upload assets. [Release ownership and audit](releasing.md#release-ownership)
    signs a real release by hand. Real signatures come only from the
    **Sign node release** workflow after a person approves the run. The
    **Publish signed node channel** workflow uses the same approval for
-   channel indexes.
+   channel indexes. In this repository, **Sign FortisWire gateway** signs
+   the gateway package for the disk image with the same key, from this
+   repository's own `release-signing` environment and approval.
 3. **A throwaway test key never enters a repository.** Make it in a scratch
    folder, use it only for images that stay on your own computer, and
    delete it afterwards. An image built with a test key trusts the test key
@@ -67,6 +69,8 @@ or upload assets. [Release ownership and audit](releasing.md#release-ownership)
 | --- | --- | --- | --- |
 | **Node release**: the program `fortis-node` for x86-64 and ARM64 | [FortisNet/node](https://github.com/FortisNet/node), `make native-release VERSION=...` | The **release key** in GitHub Actions (`sign-node-release.yml`), after approval | `fetch-node-release.sh` and `build-image.sh` when images are built, then the orchestrator on every host before installing anything |
 | **Node OS release**: `native-controller`, `fortis-sandbox` and `fortis-keyd`, each with a `*.manifest` | This repository, `make release VERSION=...` | [`sign-release.sh`](../sign-release.sh), by hand, on a trusted signing machine | Nothing checks these signatures yet. Images get the orchestrator from the same pipeline run that builds them. Build provenance (`gh attestation verify`) and cosign cover the published files |
+
+| **FortisWire gateway**: `fortiswired` for the x86-64 disk image | This repository, from a commit on [FortisNet/fortiswire](https://github.com/FortisNet/fortiswire) `main` | The **release key** in GitHub Actions ([`sign-fortiswire-gateway.yml`](../.github/workflows/sign-fortiswire-gateway.yml)), after approval | `fetch-fortiswire-gateway.sh` and `build-image.sh` when the disk is built |
 
 Most of this document is about the **node release**, because a host's
 trust depends on it.
@@ -167,6 +171,28 @@ manifest's digest identifies the executable. To verify how a bundled
 node was built, check for an attestation covering that exact executable
 in the corresponding FortisNet/node release. Node OS build provenance
 covers the assembly of the OS image.
+
+### Signing the FortisWire gateway
+
+The x86-64 disk image carries a gateway when `image/fortiswire-gateway.conf`
+pins one. It stays off until an operator sets it up
+([managed gateway](fortiswire-managed-gateway.md)). To make a new package:
+
+1. Start the workflow with a full commit on FortisWire `main`:
+   `gh workflow run sign-fortiswire-gateway.yml --repo FortisNet/node-os --ref main -f revision=<commit>`.
+   Its first job has no secrets. It builds the package from source, with the
+   FortisAuth commit that FortisWire names, and checks it.
+2. Compare the commit and manifest hash in the run summary, then approve the
+   run. The second job checks that its key matches `image/release-public.pem`,
+   signs that manifest and publishes the release `fortiswire-gateway-<commit>`.
+   A published gateway is never replaced.
+3. Open a pull request with the three lines from the release notes in
+   `image/fortiswire-gateway.conf`. Every image build then downloads the
+   package and checks the pinned hash, the signature, each file and the
+   commit. The disk boot tests fail if the gateway is on by default.
+
+Removing the pin file builds disks without a gateway. Never edit the hash by
+hand to make a build pass.
 
 ### Signing the update channels
 
