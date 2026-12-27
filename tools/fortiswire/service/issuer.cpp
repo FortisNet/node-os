@@ -88,8 +88,12 @@ void verifyRenewal(const Json& policy, const Json& req, const string& fingerprin
                          bytes(message), message.size()) == 1);
 }
 struct Authority {
-  Store db;
-  Json policy = parse(readFile("accounts.json"));
+  // The command owns the database. Tests can supply a fixed clock and
+  // local transport without changing the system time or SSH configuration.
+  Store& db;
+  Json policy;
+  int64_t (*seconds)();
+  bool (*deliver)(const Row&, const string&);
   string gateway = policy.at("gateway").get<string>();
   string account(int slot) {
     return policy.at("slots").at(to_string(slot)).get<string>();
@@ -107,7 +111,7 @@ struct Authority {
     auto mobile = db.mobile(slot);
     bool retired = true;
     if (mobile["challenge"] == challenge && !mobile["previous"].empty()) {
-      retired = distribute(
+      retired = deliver(
           row, "revoke " + to_string(slot) + " " + mobile["previous"] + "\n");
       check(retired || verb == "revoke");
       if (retired)
@@ -118,7 +122,7 @@ struct Authority {
     check(current.at("challenge") == challenge && current.at("state") == verb);
     string line =
         verb + " " + to_string(slot) + " " + row.at("fingerprint") + "\n";
-    check(distribute(row, line + (verb == "grant" ? row.at("pem") : "")) &&
+    check(deliver(row, line + (verb == "grant" ? row.at("pem") : "")) &&
           retired);
     string state = verb == "grant" ? "active" : "revoked";
     Transaction tx(db);
@@ -128,7 +132,7 @@ struct Authority {
           (current.at("state") == verb || current.at("state") == state));
     if (current.at("state") == verb) {
       db.query("UPDATE devices SET state=? WHERE slot=?", {state, slot});
-      db.event(slot, state);
+      db.event(slot, state, seconds());
     }
     tx.commit();
     return state == "active" ? parse(row.at("profile"))
@@ -153,7 +157,7 @@ struct Authority {
                                               : 2u));
     Transaction tx(db);
     auto row = db.device(slot);
-    int64_t now = time(nullptr);
+    int64_t now = seconds();
     if (action == "invite" || action == "app-invite") {
       check(owner != "automatic");
       check(row.empty() || row.at("state") == "revoked" ||
@@ -167,7 +171,7 @@ struct Authority {
           "INSERT INTO devices(slot,account,challenge,created,state) "
           "VALUES(?,?,?,?,'pending')",
           {slot, owner, Blob{challenge}, now});
-      db.event(slot, "invite");
+      db.event(slot, "invite", seconds());
       Json out = {{"issuer", issuer()}, {"challenge", encode(challenge)}};
       if (action == "app-invite") {
         check(policy.at("enrollmentHost") == "vpn.fortisnet.io");
@@ -195,7 +199,7 @@ struct Authority {
       int64_t created = std::stoll(row.at("created"));
       check(state == "pending" && created <= now && now - created < 600);
       db.query("UPDATE devices SET state='issuing' WHERE slot=?", {slot});
-      db.event(slot, "claim");
+      db.event(slot, "claim", seconds());
       tx.commit();
       auto result =
           issue(slot, req, gateway, challenge, created, m["successor"]);
@@ -206,7 +210,7 @@ struct Authority {
           {result.profile, Blob{result.pem}, result.fingerprint, slot,
            Blob{challenge}});
       check(db.changes() == 1);
-      db.event(slot, "signed");
+      db.event(slot, "signed", seconds());
       publish.commit();
     } else {
       if (action == "revoke") {
@@ -214,7 +218,7 @@ struct Authority {
               req.at("fingerprint") == row.at("fingerprint"));
         if (state == "revoked") return Json{{"state", state}};
         db.query("UPDATE devices SET state='revoke' WHERE slot=?", {slot});
-        db.event(slot, "revoke-requested");
+        db.event(slot, "revoke-requested", seconds());
       } else
         check(action == "retry" &&
               (state == "active" || state == "revoke" || state == "grant"));
@@ -243,7 +247,7 @@ struct Authority {
           "INSERT INTO retired(digest,slot,fingerprint,retired_at) "
           "VALUES(?,?,?,?)",
           {Blob{link.at("digest")}, n, row.at("fingerprint"), now});
-      db.event(n, "recycled");
+      db.event(n, "recycled", seconds());
       db.query("DELETE FROM mobile WHERE slot=?", {n});
       db.query("DELETE FROM automatic WHERE slot=?", {n});
       db.query("DELETE FROM devices WHERE slot=? AND state='revoked'", {n});
@@ -260,7 +264,7 @@ struct Authority {
     auto key = decode(req.at("device"), 91);
     deviceKey(key);
     ipv4(gateway);
-    int64_t now = time(nullptr);
+    int64_t now = seconds();
     if (bootstrap) {
       auto slots = automatic(policy);
       Transaction tx(db);
@@ -318,7 +322,7 @@ struct Authority {
                 Blob{result.pem}, result.profile});
       db.query("INSERT INTO mobile VALUES(?,?,?,NULL)",
                {slot, Blob{challenge}, Blob{next}});
-      db.event(slot, "signed");
+      db.event(slot, "signed", seconds());
       tx.commit();
       return sync(slot, "automatic", challenge, true);
     }
@@ -367,7 +371,7 @@ struct Authority {
             {envelope.dump(), slot, row.at("fingerprint"), Blob{challenge},
              row.at("profile")});
         check(db.changes() == 1);
-        db.event(slot, "pool-upgrade");
+        db.event(slot, "pool-upgrade", seconds());
         tx.commit();
       }
       return sync(slot, owner, challenge, true);
@@ -412,12 +416,17 @@ struct Authority {
         {Blob{challenge}, Blob{next}, row.at("fingerprint"), slot,
          Blob{challenge}});
     check(db.changes() == 1);
-    db.event(slot, "renew");
+    db.event(slot, "renew", seconds());
     tx.commit();
     return sync(slot, owner, challenge, true);
   }
 };
+Authority configured(Store& store) {
+  return {store, parse(readFile("accounts.json")),
+          []() -> int64_t { return time(nullptr); }, distribute};
+}
 }  // namespace fw
+#ifndef FORTIS_ISSUER_UNIT_TEST
 int main(int argc, char** argv) try {
   using namespace fw;
   signal(SIGPIPE, SIG_IGN);
@@ -429,16 +438,18 @@ int main(int argc, char** argv) try {
   string role = argv[2];
   if (role == "--recycle") {
     check(std::filesystem::is_regular_file("registry.sqlite3"));
-    Authority auth;
+    Store store;
+    auto auth = configured(store);
     Transaction tx(auth.db);
-    auth.recycle(automatic(auth.policy), time(nullptr));
+    auth.recycle(automatic(auth.policy), auth.seconds());
     tx.commit();
     return 0;
   }
   if (role == "--retry-revocations") {
     alarm(600);
     check(std::filesystem::is_regular_file("registry.sqlite3"));
-    Authority auth;
+    Store store;
+    auto auth = configured(store);
     bool failed = false;
     for (int slot = 1; slot <= 32; ++slot) {
       auto r = auth.db.device(slot);
@@ -455,7 +466,8 @@ int main(int argc, char** argv) try {
   check(std::cin.eof() && !std::cin.bad());
   data.resize(std::cin.gcount());
   auto req = parse(data);
-  Authority auth;
+  Store store;
+  auto auth = configured(store);
   auto result = role == "--device" ? auth.exchange(req) : auth.admin(role, req);
   std::cout << result.dump() << '\n';
   return 0;
@@ -463,3 +475,4 @@ int main(int argc, char** argv) try {
   std::cerr << "Enrollment failed. Check status before retrying.\n";
   return 1;
 }
+#endif

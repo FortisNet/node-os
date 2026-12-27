@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <bitset>
 #include <charconv>
 #include <csignal>
@@ -60,7 +61,7 @@ std::optional<int> clients(unsigned monitor) {
   return count;
 }
 string receipt(const string& line, const string& expected, int64_t now,
-               std::optional<int> connected = {}) {
+               std::optional<int> connected = {}, int64_t headroom = 32) {
   std::istringstream input(line);
   string stamp, address, count, extra;
   in_addr ip{};
@@ -76,6 +77,9 @@ string receipt(const string& line, const string& expected, int64_t now,
   if (connected) suffix += R"(,"connectedClients":)" + std::to_string(*connected);
   auto checked = number(stamp);
   require(checked > now - 20 && checked <= now && number(count) <= 32);
+  // Issuer inventory and live admission capacity are independent bounds.
+  require(headroom >= 0 && headroom <= 32);
+  count = std::to_string(std::min(number(count), headroom));
   return "{\"checkedAt\":" + stamp +
          ",\"gateway\":true,\"forwarding\":true,\"dns\":true,\"exit\":true,"
          "\"availableSlots\":" +
@@ -86,7 +90,7 @@ bool forwarding(const string& iface) {
   int value = 0;
   return (f >> value) && value == 1;
 }
-bool checkProgram(const char* const* args, const string& pattern) {
+string runProgram(const char* const* args) {
   int pipefd[2];
   require(pipe(pipefd) == 0);
   pid_t child = fork();
@@ -109,9 +113,17 @@ bool checkProgram(const char* const* args, const string& pattern) {
     out.append(buf, n);
   close(pipefd[0]);
   int status = 0;
-  return waitpid(child, &status, 0) == child && WIFEXITED(status) &&
-         WEXITSTATUS(status) == 0 && n == 0 && out.size() <= 65536 &&
-         out.contains(pattern);
+  require(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+          WEXITSTATUS(status) == 0 && n == 0 && out.size() <= 65536);
+  return out;
+}
+int64_t admissionHeadroom() {
+  const char* command[] = {"/usr/libexec/fortis/fortiswired", "--capacity",
+                           "available", nullptr};
+  auto line = runProgram(command);
+  require(line.ends_with('\n'));
+  line.pop_back();
+  return number(line);
 }
 void publish(const string& data) {
   char temp[] = "/run/fortiswire-health.XXXXXX";
@@ -137,6 +149,12 @@ void test() {
   }
   require(clientCount(entries, 31) == 0 && clientCount(entries + 5, 31) == 1);
   require(!clientCount(entries + 5, 1));
+  require(receipt("100 1.1.1.1 5", "1.1.1.1", 119, 2, 0)
+              .contains(R"("availableSlots":0,"connectedClients":2)"));
+  require(receipt("100 1.1.1.1 5", "1.1.1.1", 119, 2, 3)
+              .contains(R"("availableSlots":3)"));
+  require(receipt("100 1.1.1.1 1", "1.1.1.1", 119, 2, 3)
+              .contains(R"("availableSlots":1)"));
   require(receipt("100 1.1.1.1 2", "1.1.1.1", 119, 0)
               .contains(R"("connectedClients":0)"));
   require(receipt("100 1.1.1.1 0\n", "1.1.1.1", 119)
@@ -178,7 +196,7 @@ int main(int argc, char** argv) try {
   require(std::cin.eof() && !std::cin.bad());
   input.resize(std::cin.gcount());
   auto data = receipt(input, argv[1], time(nullptr),
-                      clients(static_cast<unsigned>(slot - 1)));
+                      clients(static_cast<unsigned>(slot - 1)), admissionHeadroom());
   require(access("/etc/fortis/fortiswire.enabled", F_OK) == 0 &&
           forwarding(iface) && forwarding(tunnel));
   const char* daemon[] = {"/bin/busybox", "pidof", "fortiswired", nullptr};
@@ -187,8 +205,8 @@ int main(int argc, char** argv) try {
   const char* policy[] = {nft,      "list",    "chain", "inet",
                           "fortis", "forward", nullptr};
   const char* nat[] = {nft, "list", "chain", "ip", "fw_exit", "post", nullptr};
-  require(checkProgram(daemon, "") && checkProgram(policy, "policy drop") &&
-          checkProgram(nat, "masquerade"));
+  require(!runProgram(daemon).empty() && runProgram(policy).contains("policy drop") &&
+          runProgram(nat).contains("masquerade"));
   publish(data);
   return 0;
 } catch (...) {
