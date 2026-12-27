@@ -106,3 +106,97 @@ The test uses a disposable signing key for the package and rejects a modified bi
 ## FortisNet Account qualification
 
 With the matching node build, paid-exit preserves the existing exit firewall rules and adds signed lease enforcement in fortiswired. Paid-private is for isolated gateway tests and cannot render an Internet exit policy. The additional command `fortiswired --leases` requires a separate restricted publisher identity and a root-owned lease.pub in the managed state directory. Keep the issuer's --manage identity separate. A certificate alone cannot activate a paid slot. See the sibling account-page/docs/operations.md for the public key format, rollout checks and incident handling. This feature does not enable the service in the stock image.
+
+## Stage 2.9 — Change capacity without restarting
+
+A slot is one open VPN tunnel on this node. A device can have a valid
+certificate and still need an available slot before it can connect. Run
+these commands as an administrator on the gateway. Keep issuer and
+monitor SSH keys restricted to their existing commands.
+
+| Command | Effect |
+| --- | --- |
+| `fortis vpn help` | Show the command list. |
+| `fortis vpn status` | Read the live JSON snapshot. `vpn`, `vpn slots` and `vpn stats` return the same snapshot. |
+| `fortis vpn slots set 24` | Save a total limit of 24 and apply it to the next admission. |
+| `fortis vpn drain` | Pause new customer tunnels. Keep the saved limit. |
+| `fortis vpn resume` | Reopen admissions up to that limit. |
+| `fortis vpn available` | Print the number of additional customer tunnels the local limit permits. |
+
+**The standard build supports up to 32 total slots.** The starting limit is
+the smaller of 32 and the number of configured listeners. Only the dual
+authority profile with slot 32 reserves that slot for its monitor. The
+monitor still has to authenticate. A 32-slot private test without a monitor
+can use all 32. A monitored production node has at most 31 customer tunnels.
+Other restrictions can lower usable capacity further. For example, the
+current direct product pool uses unpinned slots 29 through 31.
+
+### Example with 26 customers and a monitor
+
+1. Run `fortis vpn slots set 24`. The monitor reserves one, so
+   `clientTarget` becomes 23. All 26 customers stay online. The response
+   shows `connected=26`, `draining=3` and `available=0`.
+2. Three customers leave. At 23, the node is full. When another leaves,
+   one new customer may join. No particular port or user is picked to leave.
+3. Before maintenance, run `fortis vpn drain`. Check `fortis vpn status`
+   until `connected` reaches zero. The monitor may still be connected.
+   Established devices may renew on their existing tunnels, so the wait
+   has no time limit. Ordinary expiry, disconnect and revocation still work.
+   A fresh connection that needs a new tunnel must wait.
+4. Run `fortis vpn slots set 32` while drained. Admissions stay paused.
+   Run `fortis vpn resume` when ready. The next authorized request can
+   connect without restarting the node or the gateway.
+
+### How the limit works
+
+```text
+Device proves its identity and access rights
+  ├─ Authorized renewal on the same tunnel → keep that tunnel
+  └─ Needs a new tunnel → supervisor checks the current policy
+       ├─ Reserved monitor → allow its own slot
+       ├─ Draining, invalid policy or no space → deny this request
+       └─ Space available → create one tunnel and pass it to the worker
+```
+
+One supervisor creates all tunnel interfaces, even with several workers.
+The kernel removes the interface after its last owner closes it. The
+supervisor counts the interfaces before each new admission, including
+descriptors still in transit. No packet forwarding code reads the policy.
+A concurrent registry write can briefly deny an admission. Retry once the
+write finishes. An existing tunnel continues to carry traffic.
+
+The root controller calls the installed `fortiswired --capacity` command
+locally. Its live owner lock supplies the running profile. The CLI refuses
+updates on an offline gateway. Changes are serialized, logged through
+syslog and atomically saved in `/var/lib/fortis/fortiswire/capacity.v1`.
+The file holds the total limit, the drain flag and a revision number.
+Repeating a command without changing the state keeps the same revision.
+The limit and drain flag survive restarts. A missing file uses the starting
+limit. An unsafe or malformed file blocks new customer admissions. Restore
+a known good root-owned copy under maintenance and verify status. Deleting
+the file would also clear a drain. Check status after an interrupted write.
+
+### Rollout and rollback
+
+Install matching gateway and controller binaries in a maintenance window.
+The **initial upgrade** needs the new supervisor running. Verify the
+reported `provisioned`, `reserved` and `limit` before installing the matching
+health receipt program. The next successful receipt advertises the smaller
+of issuer inventory and local room. During a drain this is zero. Cached
+listings can lag. The gateway enforces the decision immediately. A previous
+receipt expires if the capacity query fails. Check a fresh signed listing
+and a paid renewal before widening rollout.
+
+This setting leaves listener ports, certificates, firewall rules, issuer
+allocations and account free-window quotas unchanged. It cannot add a new
+port or guarantee that a particular route is available. Lowering the
+limit reverses an increase. For binary rollback, drain to zero first and
+restore the compatible receipt program along with the gateway. Older
+supervisors ignore this policy.
+
+Keep the production ceiling at 32. Before a change to 64, qualify the
+complete signed credential, allocation, firewall, discovery and mobile
+paths on an isolated production-equivalent exit. Compare paid traffic
+against mixed load at 32, 48 and 64. Measure sustained throughput, CPU,
+memory, packet loss, tail latency, renewals and connection failures.
+Require a successful drain and rollback under load before a canary.

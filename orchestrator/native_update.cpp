@@ -3699,6 +3699,23 @@ int main(int argc, char** argv) {
   (void)signal(SIGINT, OnSignal);
   (void)signal(SIGHUP, OnSignal);
   try {
+    // Capacity is owned by the running VPN supervisor. Forward only to its
+    // dedicated command, without taking the node update lock or restarting it.
+    if (argc >= 3 && std::string_view(argv[2]) == "vpn") {
+      if (argc == 4 && std::string_view(argv[3]) == "help") {
+        std::cout << "fortis vpn status | stats | slots | slots set N | drain | resume\n"
+                     "N includes the reserved monitor where configured. Existing tunnels finish normally.\n";
+        return 0;
+      }
+      Require(geteuid() == 0, "VPN administration requires root");
+      char program[] = "/usr/libexec/fortis/fortiswired";
+      char command[] = "--capacity";
+      argv[1] = program;
+      argv[2] = command;
+      char* environment[] = {nullptr};
+      execve(program, argv + 1, environment);
+      throw std::runtime_error("cannot run the installed FortisWire capacity command");
+    }
     if (argc >= 3 && std::string_view(argv[2]) == "sandbox") {
       const auto settings = Configure(argv[1], true);
       return SandboxOperator(settings.sandbox_tool, settings.sandbox_policy, argc - 3, argv + 3);

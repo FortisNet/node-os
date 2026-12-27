@@ -166,3 +166,12 @@ same C++23 headers and libraries as monitor.cpp. In account-page run
 `MONITOR_TEST_CREDENTIALS` (FortisWire vpn/tests/credentials.sh),
 `MONITOR_TEST_GATEWAY` (vpn/build/admission) and `FORTIS_TEST_LINK`
 (vpn/build/fortis-link). Use disposable credentials only.
+
+### Dynamic capacity
+
+Install the [Stage 2.9 supervisor and controller](../../../docs/fortiswire-managed-gateway.md#stage-29--change-capacity-without-restarting)
+before upgrading the gateway receipt command. The receipt reads the local
+`fortiswired --capacity available` output and caps issuer availability at
+that value. A full or drained gateway can remain healthy with zero slots
+available. If the supervisor cannot report capacity, the old evidence
+expires. No extra SSH permission or public endpoint is needed.
