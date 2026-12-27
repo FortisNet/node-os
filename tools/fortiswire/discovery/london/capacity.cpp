@@ -3,11 +3,13 @@
 // Never expose the daemon's lease, grant or service commands here.
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <string_view>
 
 int main(int argc, char** argv) {
-  if (geteuid() != 0 || argc < 2 || std::string_view(argv[1]) != "--capacity")
+  if (geteuid() != 0 || argc < 2 || argc > 5 || std::string_view(argv[1]) != "--capacity")
     return 2;
   if (chroot("/opt/fw-london") != 0 || chdir("/") != 0) {
     std::perror("London gateway root");
@@ -15,8 +17,9 @@ int main(int argc, char** argv) {
   }
   char daemon[] = "/fortiswired";
   char* environment[] = {nullptr};
-  argv[0] = daemon;
-  execve(daemon, argv, environment);
+  std::array<char*, 6> args{daemon};
+  std::copy_n(argv + 1, argc - 1, args.begin() + 1);
+  execve(daemon, args.data(), environment);
   std::perror("London gateway capacity");
   return 1;
 }

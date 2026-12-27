@@ -3710,10 +3710,11 @@ int main(int argc, char** argv) {
       Require(geteuid() == 0, "VPN administration requires root");
       char program[] = "/usr/libexec/fortis/fortiswired";
       char command[] = "--capacity";
-      argv[1] = program;
-      argv[2] = command;
+      Require(argc <= 6, "too many VPN arguments");
+      std::array<char*, 6> args{program, command};
+      std::copy_n(argv + 3, argc - 3, args.begin() + 2);
       char* environment[] = {nullptr};
-      execve(program, argv + 1, environment);
+      execve(program, args.data(), environment);
       throw std::runtime_error("cannot run the installed FortisWire capacity command");
     }
     if (argc >= 3 && std::string_view(argv[2]) == "sandbox") {
