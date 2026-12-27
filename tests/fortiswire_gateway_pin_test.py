@@ -61,7 +61,7 @@ class GatewayPin(unittest.TestCase):
     def test_refuses_a_changed_program(self):
         with (self.store / "fortiswired").open("ab") as program:
             program.write(b"x")
-        self.assertNotEqual(self.fetch().returncode, 0)
+        self.assertIn("invalid FortisWire release", self.fetch().stderr)
 
     def test_refuses_a_signature_from_another_key(self):
         other = self.folder / "other"
@@ -71,7 +71,8 @@ class GatewayPin(unittest.TestCase):
         subprocess.run(["openssl", "dgst", "-sha256", "-sign", key, "-out", self.store / "SHA256SUMS.sig", manifest],
                        check=True)
         self.assertEqual(hashlib.sha256(manifest.read_bytes()).hexdigest(), self.pin)
-        self.assertNotEqual(self.fetch().returncode, 0)
+        result = self.fetch()
+        self.assertIn("Verification failure", result.stdout + result.stderr)
 
     def test_refuses_unsafe_sources_and_pins(self):
         for change in ({"source": "http://example.test/gateway"}, {"revision": "main"}, {"manifest_sha256": "abc"},

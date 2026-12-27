@@ -35,8 +35,11 @@ trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$work/package"
 fetch() {
-  curl --fail --silent --show-error --location --retry 3 --proto '=https,file' --max-filesize 67108864 \
-    --output "$work/package/$1" "$store/$1"
+  case "$store" in
+    file://*) cp -- "${store#file://}/$1" "$work/package/$1" ;; # The gate has no curl.
+    *) curl --fail --silent --show-error --location --retry 3 --proto '=https' --max-filesize 67108864 \
+         --output "$work/package/$1" "$store/$1" ;;
+  esac
 }
 fetch SHA256SUMS
 fetch SHA256SUMS.sig
