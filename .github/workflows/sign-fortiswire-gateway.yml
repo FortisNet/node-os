@@ -1,0 +1,168 @@
+# Build the FortisWire gateway package, sign it with the release key and
+# publish it for Node OS images.
+#
+#   build   no secrets: build a commit of FortisWire main from source and
+#           check the package. Pull requests that touch this path run it too.
+#   sign    waits for a reviewer's approval (environment "release-signing"),
+#           then signs the package manifest and publishes a release
+#
+# The job that holds the key signs one small text file. It runs no code from
+# the package or from a repository.
+name: Sign FortisWire gateway
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full FortisWire commit on main
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/sign-fortiswire-gateway.yml'
+      - 'tools/fortiswire/build-gateway-package.sh'
+      - 'image/stage-fortiswire.py'
+permissions:
+  contents: read
+concurrency:
+  group: sign-fortiswire-gateway-${{ inputs.revision || github.ref }}
+  cancel-in-progress: false
+env:
+  # Pull requests build this commit and sign nothing.
+  REVISION: ${{ inputs.revision || 'e5ac9ce59f83c9dde21a7b9965fc7f289d6f60dd' }}
+jobs:
+  build:
+    name: Build and check the gateway
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      manifest: ${{ steps.check.outputs.manifest }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: node-os
+          persist-credentials: false
+      - name: Check out the FortisWire commit and the FortisAuth commit it names
+        run: |
+          printf '%s\n' "$REVISION" | grep -Eq '^[0-9a-f]{40}$' ||
+            { echo 'Use the full 40-character FortisWire commit.' >&2; exit 2; }
+          git clone --quiet https://github.com/FortisNet/fortiswire.git fortiswire
+          git -C fortiswire merge-base --is-ancestor "$REVISION" origin/main ||
+            { echo 'The commit is not on FortisWire main.' >&2; exit 1; }
+          git -C fortiswire checkout --quiet --detach "$REVISION"
+          auth=$(python3 - fortiswire/.github/workflows/gateway.yml <<'PY'
+          import re
+          import sys
+          found = re.findall(r'repository: FortisNet/fortisauth\n\s+ref: ([0-9a-f]{40})\n', open(sys.argv[1]).read())
+          if len(found) != 1:
+              raise SystemExit('FortisWire does not pin exactly one FortisAuth commit.')
+          print(found[0])
+          PY
+          )
+          git clone --quiet https://github.com/FortisNet/fortisauth.git fortisauth
+          git -C fortisauth checkout --quiet --detach "$auth"
+      - name: Build the package
+        run: sh node-os/tools/fortiswire/build-gateway-package.sh fortiswire fortisauth package
+      - name: Check the package the way an image build does
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          manifest=$(sha256sum package/SHA256SUMS | cut -d ' ' -f 1)
+          tag=fortiswire-gateway-$(printf '%.12s' "$REVISION")
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            [ "$GITHUB_EVENT_NAME" = pull_request ] ||
+              { echo "$tag already exists. A signed gateway is never replaced." >&2; exit 1; }
+          fi
+          # A disposable key stands in for the signature that does not exist yet.
+          mkdir "$RUNNER_TEMP/trial"
+          cp -R package "$RUNNER_TEMP/trial/package"
+          cp node-os/image/stage-fortiswire.py "$RUNNER_TEMP/trial/"
+          (
+            cd "$RUNNER_TEMP/trial"
+            openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out trial.key
+            openssl pkey -in trial.key -pubout -out release-public.pem
+            openssl dgst -sha256 -sign trial.key -out package/SHA256SUMS.sig package/SHA256SUMS
+            rm trial.key
+            python3 -B stage-fortiswire.py package staged "$manifest"
+          )
+          [ "$(cat package/REVISION)" = "$REVISION" ]
+          {
+            echo "manifest=$manifest"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "## FortisWire gateway \`$REVISION\`, not signed"
+            echo
+            echo "FortisAuth commit \`$(cat package/FORTISAUTH_REVISION)\`. Manifest SHA-256 \`$manifest\`."
+            echo
+            echo '```'
+            cat package/SHA256SUMS
+            echo '```'
+            echo "Approving the next job signs exactly this manifest with the release key."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-package
+          path: package/
+          retention-days: 14
+          if-no-files-found: error
+
+  sign:
+    name: Sign and publish
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'FortisNet/node-os' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-signing
+    permissions:
+      contents: write   # publish the release
+    env:
+      MANIFEST: ${{ needs.build.outputs.manifest }}
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      # Only the public key is taken from the repository; nothing from it runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: image/release-public.pem
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gateway-package
+          path: package
+      - name: Confirm these are the files that were checked
+        run: |
+          [ "$(sha256sum package/SHA256SUMS | cut -d ' ' -f 1)" = "$MANIFEST" ]
+          (cd package && sha256sum --strict -c SHA256SUMS)
+      - name: Sign
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          [ -n "$RELEASE_SIGNING_KEY" ] || { echo 'The environment has no RELEASE_SIGNING_KEY.' >&2; exit 1; }
+          umask 077
+          key=$(mktemp -p "$RUNNER_TEMP")
+          trap 'shred -u "$key" 2>/dev/null || rm -f "$key"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          # The key must be the one whose public half images are built to trust.
+          [ "$(openssl pkey -in "$key" -pubout -outform DER | sha256sum)" = "$(openssl pkey -pubin -in image/release-public.pem -outform DER | sha256sum)" ] ||
+            { echo 'The signing key is not the one of image/release-public.pem.' >&2; exit 1; }
+          openssl dgst -sha256 -sign "$key" -out package/SHA256SUMS.sig package/SHA256SUMS
+          openssl dgst -sha256 -verify image/release-public.pem -signature package/SHA256SUMS.sig package/SHA256SUMS
+      - name: Publish the signed package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "The FortisWire gateway for the x86-64 Node OS disk image, built from FortisNet/fortiswire \`$REVISION\` and signed with the release key. This is an input for image builds, not a Node OS release. The gateway stays off until an operator sets it up."
+            echo
+            echo '```'
+            echo "source=https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+            echo "revision=$REVISION"
+            echo "manifest_sha256=$MANIFEST"
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "FortisWire gateway $(printf '%.12s' "$REVISION")" --notes-file notes.md package/*
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"

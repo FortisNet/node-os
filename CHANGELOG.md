@@ -10,6 +10,13 @@ their own history in the node repository.
 
 ## Unreleased
 
+### Added
+
+- The x86-64 disk image can carry a signed FortisWire gateway, pinned in
+  `image/fortiswire-gateway.conf`. A new workflow builds the package from
+  source and signs it after approval. The gateway stays off until an operator
+  sets it up. No package is pinned yet, so images are unchanged.
+
 ### Fixed
 
 - Images can include the current FortisWire gateway package again. The
