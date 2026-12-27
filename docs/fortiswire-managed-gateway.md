@@ -1,6 +1,6 @@
 # Managed FortisWire gateway
 
-**Qualification only, disabled by default.** This path supports one iOS or Android device per assigned slot on one IPv4 gateway. Fixed slots accept one to four explicitly approved outer IPv4 addresses. Opt-in roaming slots can reauthenticate from unknown public IPv4 addresses. The issuer signs one-day certificates. See [mobile enrollment and renewal](fortiswire-mobile-enrollment.md) for the app invitation flow. Manual profiles require operator renewal. The stock image never enables this service. It contains the gateway program only when `image/fortiswire-gateway.conf` pins a signed package.
+**Qualification only, disabled by default.** This path supports one iOS or Android device per assigned slot on one IPv4 gateway. Fixed slots accept one to four explicitly approved outer IPv4 addresses. Opt-in roaming slots can reauthenticate from unknown public IPv4 addresses. The issuer signs one-day certificates. See [mobile enrollment and renewal](fortiswire-mobile-enrollment.md) for the app invitation flow. Manual profiles require operator renewal. The stock x86-64 disk image contains the signed gateway program but never enables it. Container and ARM64 images do not contain it.
 
 ## Trust boundaries
 
@@ -11,7 +11,7 @@
 
 ## Prepare a qualification image
 
-Build the matching static package in the FortisWire checkout with `sh vpn/point/build-static.sh aarch64 vpn/build/managed`. Use a new output path and select the architecture of the target. Verify the artifact through the release process before installation. Published disks use the package pinned in `image/fortiswire-gateway.conf`, when there is one, which is [signed through its own workflow](release-signing.md#signing-the-fortiswire-gateway). Use a dedicated test image with the updated [PID 1](../image/kernel/fortis-init.cpp), TUN, nftables and IP forwarding support.
+Build the matching static package in the FortisWire checkout with `sh vpn/point/build-static.sh aarch64 vpn/build/managed`. Use a new output path and select the architecture of the target. Verify the artifact through the release process before installation. Published x86-64 disks include the package pinned in `image/fortiswire-gateway.conf`, which is [signed through its own workflow](release-signing.md#signing-the-fortiswire-gateway). Use a dedicated test image with the updated [PID 1](../image/kernel/fortis-init.cpp), TUN, nftables and IP forwarding support.
 
 1. Install the root-owned executable at `/usr/libexec/fortis/fortiswired`. Leave the enable marker absent during setup.
 2. On persistent storage, create `/var/lib/fortis/fortiswire` owned by root with mode 0711. All ancestors must be trusted. Add root-owned `ca.pem`, `server.pem`, `server.key` (0600) and `gateway.conf`. Use a dedicated P-256 CA and server certificate with DNS SAN `server.test` and explicit serverAuth. Keep the CA private key on the issuer. Never copy lab fixtures into a deployment.
