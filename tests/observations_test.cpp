@@ -344,6 +344,4 @@ int main(int argc, char** argv) try {
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';
   return 1;
-} catch (...) {
-  return 1;
-}
+} catch (...) { return 1; }

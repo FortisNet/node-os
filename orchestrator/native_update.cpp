@@ -73,14 +73,18 @@ class ObservationService final {
     if (pid_ != 0) return;
     if (prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) != 0 || getppid() != parent) _exit(1);
     (void)prctl(PR_SET_NAME, "fortis-metrics", 0, 0, 0);
+    // London runs the worker inside a chroot. Select its read-only inputs
+    // explicitly so a stale test tree cannot override a stock installation.
+    const fs::path gateway = fs::is_regular_file("/etc/fortis/observations-london.enabled", ec)
+                                 ? "/opt/fw-london/var/lib/fortis/fortiswire"
+                                 : "/var/lib/fortis/fortiswire";
     fortis::observations::Recorder recorder;
     auto deadline = SteadyClock::now();
     while (!interrupted) {
       try {
         if (fs::is_directory(directory))
           recorder.sample(
-              directory, "/proc", "/run", "/var/lib/fortis/fortiswire", fs::exists("/etc/fortis/fortiswire.enabled"),
-              std::time(nullptr),
+              directory, "/proc", "/run", gateway, fs::exists("/etc/fortis/fortiswire.enabled"), std::time(nullptr),
               std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now().time_since_epoch()).count());
       } catch (const std::exception&) { std::cerr << "Host observations unavailable\n"; }
       // Skip missed ticks rather than inventing back-to-back samples.
