@@ -168,7 +168,8 @@ static void hardening() {
       Number tick;
       text >> tick;
       std::array<Number, 50> brief{};
-      for (auto& v : brief) assert(text >> v);
+      for (auto& v : brief) text >> v;
+      assert(text);
       assert(brief[30] == 15 && brief[31] == 300 && brief[32] == 295 && brief[33] == 32 && brief[48] > 0);
     }
     if (i == 720) recorder = Recorder{};
@@ -312,7 +313,7 @@ static void rollover() {
             << " logical bytes, cap " << retention::budget << " bytes\n";
   fs::remove_all(d);
 }
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   if (argc == 2 && std::string_view(argv[1]) == "--rollover") {
     rollover();
     return 0;
@@ -340,4 +341,9 @@ int main(int argc, char** argv) {
     assert(now > 0);
   }
   std::cout << "Host observations passed\n";
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+} catch (...) {
+  return 1;
 }
