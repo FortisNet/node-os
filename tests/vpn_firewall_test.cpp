@@ -10,8 +10,11 @@ int main(int argc, char** argv) {
   std::string config = "token-exit 10.10.0.1";
   for (int i = 0; i < 32; ++i) config += " roam";
   auto invalid = [](string conf, string policy, string count) {
-    try { (void)Render(conf, policy, count); }
-    catch (const std::exception&) { return; }
+    try {
+      (void)Render(conf, policy, count);
+    } catch (const std::exception&) {
+      return;
+    }
     throw std::runtime_error("unexpected acceptance");
   };
   for (auto count : {"0\n", "31\n", "65\n", "256", "0256\n", "257\n", "8192\n", "4294967360\n"})
