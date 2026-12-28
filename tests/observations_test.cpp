@@ -4,6 +4,8 @@
 using namespace fortis::observations;
 
 static void counters() {
+  assert(pressureBasis("0.40") == 40 && pressureBasis("100.00") == 10000);
+  for (auto bad : {"", "0", "3.0", "1.2a", "3.02x", "100.01", "-0.01"}) assert(pressureBasis(bad) == -1);
   Values m;
   std::istringstream input("Udp: NoPorts InErrors\nUdp: 10 2\nTcp: InSegs\nUdp: 1\n");
   protocols(input, m);

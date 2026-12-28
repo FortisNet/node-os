@@ -199,7 +199,7 @@ class Recorder {
       std::error_code ec;
       auto disk = fs::space(directory, ec);
       if (!ec) row[DiskFreeMiB] = Number(disk.available / 1048576);
-      struct timex tx{};
+      struct timex tx {};
       if (adjtimex(&tx) >= 0 && !(tx.status & STA_UNSYNC))
         row[ClockOffset] = std::abs(tx.offset) / ((tx.status & STA_NANO) ? 1000 : 1);
     }

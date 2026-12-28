@@ -26,7 +26,7 @@ def rows(values):
 
 notice = '// Generated from node-os/docs/metrics.json by tools/observation_schema.py.\n'
 output('node-os/orchestrator/observation_fields.h',notice+'#pragma once\n#include <cstddef>\nnamespace fortis::observations {\nenum Field : std::size_t {\n'+
-       ''.join('  '+k+',\n' for k in local[1:])+'  Count\n};\ninline constexpr Field signed_fields[]{\n'+rows(signed[1:])+'};\n}  // namespace fortis::observations\n')
+       ''.join('  '+k+',\n' for k in local[1:])+'  Count\n};\ninline constexpr Field signed_fields[]{'+(',\n'+' '*len('inline constexpr Field signed_fields[]{')).join(signed[1:])+'};\n}  // namespace fortis::observations\n')
 output('node/service-registration/observation_limits.h',notice+'#pragma once\n#include <cstdint>\nnamespace registration {\ninline constexpr int64_t observation_limits[]{\n'+rows(limits)+'};\n}\n')
 output('vpn-page/directory/observation_limits.go',notice+'package main\n\nvar observationLimits = [...]int64{\n'+
        ''.join('\t'+', '.join(map(str,limits[i:i+5]))+',\n' for i in range(0,len(limits),5))+'}\n')

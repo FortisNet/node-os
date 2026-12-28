@@ -41,6 +41,19 @@ inline void protocols(std::istream& in, Values& out) {
     while (h >> field && d >> n) out[prefix + field] = n;
   }
 }
+// Linux PSI emits two decimal places. Parse directly into basis points
+// so both libc++ and libstdc++ preserve fractional pressure identically.
+inline Number pressureBasis(std::string_view text) {
+  auto dot = text.find('.');
+  if (dot == std::string_view::npos || dot == 0 || dot > 3 || text.size() != dot + 3) return -1;
+  Number value = 0;
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (i == dot) continue;
+    if (text[i] < '0' || text[i] > '9') return -1;
+    value = value * 10 + (text[i] - '0');
+  }
+  return value <= 10000 ? value : -1;
+}
 inline Snapshot read(const fs::path& proc, Number ms) {
   Snapshot s{ms, {}, {}};
   auto& m = s.counters;
@@ -49,9 +62,8 @@ inline Snapshot read(const fs::path& proc, Number ms) {
     std::ifstream pressure(proc / "pressure" / k);
     std::string prefix, avg;
     if (pressure >> prefix >> avg && prefix == "some" && avg.starts_with("avg10=")) {
-      double d{};
-      if (std::from_chars(avg.data() + 6, avg.data() + avg.size(), d).ec == std::errc{} && d >= 0 && d <= 100)
-        m[std::string("psi.") + k] = static_cast<Number>(d * 100 + .5);
+      auto basis = pressureBasis(std::string_view(avg).substr(6));
+      if (basis >= 0) m[std::string("psi.") + k] = basis;
     }
   }
   for (auto k : {"nf_conntrack_count", "nf_conntrack_max"}) {

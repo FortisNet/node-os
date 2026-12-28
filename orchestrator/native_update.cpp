@@ -3919,7 +3919,7 @@ int main(int argc, char** argv) {
         auto settings = Configure(config, false);
         keys.Tick(settings.keys_state);
         if (!settings.emulated_fixture && settings.root == "/var/lib/fortis/state")
-          observations.Tick(settings.root/"deployment/public");
+          observations.Tick(settings.root / "deployment/public");
         Controller controller(std::move(settings), &dashboard);
         controller.Action("tick");
         failures = 0;
