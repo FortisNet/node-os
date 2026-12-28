@@ -1,6 +1,6 @@
 #pragma once
 #include "native_control_support.h"
-#include "observation_retention.h"
+#include "observation_health.h"
 #include <deque>
 #include <utility>
 #include <sys/timex.h>
@@ -14,7 +14,7 @@ struct Tier {
   Bucket current;
   // The minute tier uses 60 rows to bound write amplification. Others use 120. The extra page avoids overwriting
   // yesterday's tail when a new page contains only one sample.
-  void commit(const fs::path& directory, const Bucket& bucket) const {
+  Number commit(const fs::path& directory, const Bucket& bucket, Number now = 0) const {
     const auto generation = bucket.start / (seconds * (seconds == 60 ? 60 : 120));
     auto file = directory / ("metrics-" + std::to_string(seconds) + "-" + std::to_string(generation % pages) + ".json");
     const auto prefix = std::string("{\"version\":1,\"step\":") + std::to_string(seconds) +
@@ -28,16 +28,18 @@ struct Tier {
         auto last = old.rfind('[');
         Number stamp = 0;
         if (std::from_chars(old.data() + last + 1, old.data() + old.size(), stamp).ec == std::errc{}) {
-          if (stamp >= bucket.start) return;
+          if (stamp >= bucket.start) return 0;
           if (old.starts_with(prefix)) page = old.substr(0, old.size() - 2) + ",";
         }
       }
     } else {
-      retention::requireSpace(directory, seconds, pages);
+      retention::requireSpace(directory, seconds, pages, now);
     }
+    const bool created = page == prefix;
     page += bucket.encode() + "]}";
     if (page.size() > retention::page_bytes(seconds)) throw std::runtime_error("oversized metric page");
-    AtomicFile(file, page, 0644, false);
+    AtomicFile(file, page, 0644, created && seconds != 5);
+    return Number(page.size());
   }
   Bucket advance(Number now, const Row& row) {
     Bucket closed{};
@@ -57,6 +59,11 @@ struct Tier {
 };
 class Recorder {
   Snapshot last_;
+  RecordingClock clock_;
+  RecorderHealth stats_;
+  std::array<Bucket, 5> pending_{};
+  Number published_{-60000};
+  bool suspended_{};
   std::array<Tier, 5> tiers_{{{5, 13, {}}, {60, 49, {}}, {300, 217, {}}, {3600, 147, {}}, {86400, 32, {}}}};
   Number previous_tick_ = 0;
   Number last_probe_ = 0;
@@ -76,7 +83,10 @@ class Recorder {
   void attempt(F job) {
     try {
       job();
-    } catch (const std::exception&) { ++errors_; }
+    } catch (const std::exception&) {
+      ++errors_;
+      ++stats_.failures;
+    }
   }
   // Persist exact open accumulators, including denominators. A restart
   // cannot turn a partial average into a whole day at the last value.
@@ -160,11 +170,46 @@ class Recorder {
 
  public:
   void sample(const fs::path& directory, const fs::path& proc, const fs::path& run, const fs::path& state, bool enabled,
-              Number now, Number ms) {
+              Number now, Number ms, bool synchronized = true) {
     const auto begin = std::clock();
     const bool first = !last_.ms;
     const auto root = run == "/run" ? directory.parent_path() : directory;
     const auto checkpoint = root / "observation-open.v2";
+    const auto runtime = run == "/run" ? run / "fortis-observations" : directory;
+    auto report = [&](bool trusted) {
+      Number count = 0;
+      for (const auto& b : pending_)
+        if (b.start) ++count;
+      attempt([&] { stats_.publish(directory, root, runtime, now, ms, clock_.corrections, trusted, count); });
+      published_ = ms;
+    };
+    Number prior = 0;
+    if (first) {
+      Number fields{};
+      if (fs::is_regular_file(fs::symlink_status(checkpoint))) {
+        std::istringstream file(Read(checkpoint, 65536));
+        if (!(file >> fields >> prior) || fields != Count) prior = 0;
+      }
+    }
+    struct timex tx {};
+    if (proc == "/proc") {
+      const auto status = adjtimex(&tx);
+      synchronized = status >= 0 && status != TIME_ERROR && !(tx.status & STA_UNSYNC);
+    }
+    if (!clock_.accept(now, ms, synchronized, prior)) {
+      if (!suspended_ || ms - published_ >= 60000) report(false);
+      suspended_ = true;
+      return;
+    }
+    const bool resumed = std::exchange(suspended_, false);
+    if (first) stats_.started = ms;
+    if (resumed || now < previous_tick_) {
+      last_probe_ = last_incident_ = capture_until_ = 0;
+      last_rtt_ = previous_ready_ = -1;
+      recent_.clear();
+      capture_.clear();
+      if (now < previous_tick_) last_checkpoint_ = 0;
+    }
     if (first) {
       attempt([&] { restore(checkpoint, now); });
       for (auto& folder : {directory, root, root / "incidents", run, run / "fortis-observations"})
@@ -173,7 +218,8 @@ class Recorder {
     // A restart or a large clock change can skip any number of ring slots.
     // Otherwise only the page at the moving cutoff can have expired rows.
     const bool sweep =
-        first || now < previous_tick_ || now - previous_tick_ > 300 || now / 86400 != previous_tick_ / 86400;
+        first || resumed || now < previous_tick_ || now - previous_tick_ > 300 || now / 86400 != previous_tick_ / 86400;
+    if (sweep) attempt([&] { retention::cleanLegacy(directory, run == "/run"); });
     for (const auto& tier : tiers_) {
       if (!sweep && (tier.seconds < 300 || now / tier.seconds == previous_tick_ / tier.seconds)) continue;
       const auto& storage = tier.seconds == 5 && run == "/run" ? run / "fortis-observations" : directory;
@@ -183,7 +229,7 @@ class Recorder {
         if (!sweep && slot != oldest) continue;
         attempt([&] {
           auto file = storage / ("metrics-" + std::to_string(tier.seconds) + "-" + std::to_string(slot) + ".json");
-          retention::trim(file, tier.seconds, now);
+          if (retention::trim(file, tier.seconds, now)) ++stats_.recovered;
         });
       }
     }
@@ -194,14 +240,14 @@ class Recorder {
     auto row = measure(last_, next);
     row[Restarts] = first ? 1 : 0;
     if (first && last_checkpoint_) row[MissingSeconds] = std::max<Number>(0, now - last_checkpoint_ - 5);
+    if (row[MissingSeconds] > 0) stats_.missed += row[MissingSeconds] / 5;
+    ++stats_.ticks;
     last_ = std::move(next);
     if (proc == "/proc") {
       std::error_code ec;
       auto disk = fs::space(directory, ec);
       if (!ec) row[DiskFreeMiB] = Number(disk.available / 1048576);
-      struct timex tx {};
-      if (adjtimex(&tx) >= 0 && !(tx.status & STA_UNSYNC))
-        row[ClockOffset] = std::abs(tx.offset) / ((tx.status & STA_NANO) ? 1000 : 1);
+      if (synchronized) row[ClockOffset] = std::abs(tx.offset) / ((tx.status & STA_NANO) ? 1000 : 1);
     }
     std::string health;
     if (enabled) {
@@ -263,12 +309,39 @@ class Recorder {
     for (size_t i = 0; i < tiers_.size(); ++i) closed[i] = tiers_[i].advance(now, row);
     if (closed[2].start) completed_ = closed[2];
     // No failed sink can suppress a different tier or signed summary.
-    for (size_t i = 0; i < tiers_.size(); ++i)
-      if (closed[i].start && closed[i].start >= now - retention::horizon)
-        attempt(
-            [&] { tiers_[i].commit(i == 0 && run == "/run" ? run / "fortis-observations" : directory, closed[i]); });
+    for (size_t i = 0; i < tiers_.size(); ++i) {
+      auto& pending = pending_[i];
+      auto flush = [&](bool retry) {
+        if (!pending.start) return;
+        if (pending.start < now - retention::horizon || pending.start > now) {
+          ++stats_.dropped;
+          pending = {};
+          return;
+        }
+        attempt([&] {
+          auto bytes = tiers_[i].commit(i == 0 ? runtime : directory, pending, now);
+          if (i != 0) stats_.written += bytes;
+          if (i == 2 && bytes) {
+            stats_.newest = pending.start;
+            if (!stats_.oldest) stats_.oldest = pending.start;
+          }
+          if (retry) ++stats_.retried;
+          pending = {};
+        });
+      };
+      flush(true);
+      if (!closed[i].start) continue;
+      if (pending.start) ++stats_.dropped;
+      pending = closed[i];
+      flush(false);
+    }
     attempt([&] { incidents(root, now, closed[0], row); });
-    if (first || now - last_checkpoint_ >= 60 || closed[1].start) attempt([&] { save(checkpoint, now); });
+    // Persist the last sample before a minute boundary as well as its close.
+    if (first || resumed || now - last_checkpoint_ >= 60 || closed[1].start || now % 60 >= 55)
+      attempt([&] { save(checkpoint, now); });
+    if (sweep || (closed[2].start && stats_.oldest && stats_.oldest < now - retention::horizon))
+      attempt([&] { stats_.historyRange(directory, sweep); });
+    if (first || resumed || ms - published_ >= 60000) report(true);
     // Advertise the previous closed bucket. The directory may sample at
     // any second in this bucket without getting partial counter totals.
     const auto& five = completed_;

@@ -10,7 +10,7 @@ constexpr size_t incident_count = 32, incident_bytes = 384 * 1024;
 constexpr size_t page_bytes(Number step) { return (step == 60 ? 128 : 256) * 1024; }
 // Include both endpoints, one atomic replacement, checkpoint and run files.
 constexpr size_t budget =
-    (13 + 73 + 7 + 2) * page_bytes(300) + 49 * page_bytes(60) + (incident_count + 1) * incident_bytes + 128 * 1024;
+    (13 + 73 + 7 + 2) * page_bytes(300) + 49 * page_bytes(60) + (incident_count + 1) * incident_bytes + 256 * 1024;
 static_assert(budget <= 50000000);
 
 inline std::optional<Number> decimal(std::string_view text) {
@@ -27,18 +27,22 @@ inline bool owned(std::string_view name, std::string_view prefix, std::string_vi
   auto id = decimal(name.substr(prefix.size(), name.size() - prefix.size() - suffix.size()));
   return id && *id < limit;
 }
-// A time correction can put previously written pages in the future. Never
-// delete those to make room for an older generation. Check the allocation
-// only when creating a new long-term page (normally once per ten hours).
-inline void requireSpace(const fs::path& directory, Number step, Number slots) {
+// Called only after time validation. A transient unlink failure can leave
+// an expired slot outside the normal moving cutoff. Retry once on pressure.
+inline bool trim(const fs::path& file, Number step, Number now);
+inline void requireSpace(const fs::path& directory, Number step, Number slots, Number now = 0) {
   if (step < 300) return;
   const auto prefix = "metrics-" + std::to_string(step) + "-";
   const auto limit = 1 + (horizon + 120 * step - 1) / (120 * step);
   Number present = 0;
   for (const auto& entry : fs::directory_iterator(directory)) {
     if (owned(entry.path().filename().string(), prefix, ".json", slots) &&
-        fs::is_regular_file(entry.symlink_status()) && ++present >= limit)
-      throw std::runtime_error("observation ring full");
+        fs::is_regular_file(entry.symlink_status()) && ++present >= limit) {
+      if (!now) throw std::runtime_error("observation ring full");
+      for (Number slot = 0; slot < slots; ++slot)
+        trim(directory / (prefix + std::to_string(slot) + ".json"), step, now);
+      return requireSpace(directory, step, slots);
+    }
   }
 }
 
@@ -50,10 +54,11 @@ inline void cleanTemps(const fs::path& dir) {
     auto split = name.rfind(".tmp-");
     if (split == std::string::npos || !decimal(std::string_view(name).substr(split + 5))) continue;
     auto base = std::string_view(name).substr(0, split);
-    if ((base == "observation-open.v2" || base == "fortis-observation" || base == "fortis-channel-host.v1" ||
-         owned(base, "event-", ".jsonl", INT64_MAX) || owned(base, "metrics-5-", ".json", 13) ||
-         owned(base, "metrics-60-", ".json", 49) || owned(base, "metrics-300-", ".json", 217) ||
-         owned(base, "metrics-3600-", ".json", 147) || owned(base, "metrics-86400-", ".json", 32)) &&
+    if ((base == "recorder-health.json" || base == "observation-open.v2" || base == "fortis-observation" ||
+         base == "fortis-channel-host.v1" || owned(base, "event-", ".jsonl", INT64_MAX) ||
+         owned(base, "metrics-5-", ".json", 13) || owned(base, "metrics-60-", ".json", 49) ||
+         owned(base, "metrics-300-", ".json", 217) || owned(base, "metrics-3600-", ".json", 147) ||
+         owned(base, "metrics-86400-", ".json", 32)) &&
         fs::is_regular_file(e.symlink_status()))
       fs::remove(e.path());
   }
@@ -61,24 +66,50 @@ inline void cleanTemps(const fs::path& dir) {
 
 // Rows are flat integer/null arrays produced by Bucket::encode. Rebuild
 // just the oldest boundary page, never the whole history on every tick.
-inline void trim(const fs::path& file, Number step, Number now) {
-  if (!fs::is_regular_file(fs::symlink_status(file))) return;
+inline bool trim(const fs::path& file, Number step, Number now) {
+  if (!fs::is_regular_file(fs::symlink_status(file))) return false;
+  // Only discard demonstrably invalid files. An I/O error is retried.
+  if (fs::file_size(file) > page_bytes(step)) return fs::remove(file);
   auto page = host::updates::Read(file, page_bytes(step));
-  auto start = page.find("\"points\":[");
-  if (start == std::string::npos || !page.ends_with("]]}")) return;
-  start += sizeof("\"points\":[") - 1;
-  auto pos = start;
-  while (pos < page.size() && page[pos] == '[') {
+  const auto prefix = std::string("{\"version\":1,\"step\":") + std::to_string(step) + ",\"generation\":";
+  auto start = page.find(",\"points\":[");
+  if (!page.starts_with(prefix) || start == std::string::npos || !page.ends_with("]]}")) return fs::remove(file);
+  auto generation = decimal(std::string_view(page).substr(prefix.size(), start - prefix.size()));
+  start += sizeof(",\"points\":[") - 1;
+  auto pos = start, keep = start;
+  Number last = -1;
+  while (pos < page.size() - 2) {
     auto comma = page.find(',', pos);
     auto end = page.find(']', pos);
-    if (comma >= end || end == std::string::npos) return;
+    if (page[pos] != '[' || comma >= end || end == std::string::npos) return fs::remove(file);
     auto stamp = decimal(std::string_view(page).substr(pos + 1, comma - pos - 1));
-    if (!stamp || *stamp >= now - horizon) break;
+    if (!stamp || *stamp <= last || *stamp % step || !generation ||
+        *stamp / (step * (step == 60 ? 60 : 120)) != *generation)
+      return fs::remove(file);
+    last = *stamp;
+    if (last > now + 300) {
+      if (pos == keep) return fs::remove(file);
+      page.resize(pos - 1);
+      page += "]}";
+      host::updates::AtomicFile(file, page.erase(start, keep - start), 0644, true);
+      return true;
+    }
     pos = end + 2;
+    if (last < now - horizon) keep = pos;
   }
-  if (pos == start) return;
-  if (pos >= page.size() - 2) fs::remove(file);
-  else host::updates::AtomicFile(file, page.erase(start, pos - start), 0644, false);
+  if (keep >= page.size() - 2) fs::remove(file);
+  else if (keep > start) host::updates::AtomicFile(file, page.erase(start, keep - start), 0644, false);
+  return false;
+}
+
+inline void cleanLegacy(const fs::path& directory, bool separateRun) {
+  for (const auto& e : fs::directory_iterator(directory)) {
+    const auto name = e.path().filename().string();
+    if (((separateRun && owned(name, "metrics-5-", ".json", 13)) ||
+         (owned(name, "metrics-86400-", ".json", 366) && !owned(name, "metrics-86400-", ".json", 32))) &&
+        fs::is_regular_file(e.symlink_status()))
+      fs::remove(e.path());
+  }
 }
 
 inline void pruneIncidents(const fs::path& folder, Number now) {
@@ -93,7 +124,7 @@ inline void pruneIncidents(const fs::path& folder, Number now) {
       stamp = std::chrono::duration_cast<std::chrono::seconds>(
                   fs::file_time_type::clock::to_sys(entry.last_write_time()).time_since_epoch())
                   .count();
-    if (stamp < now - horizon) fs::remove(entry.path());
+    if (stamp < now - horizon || stamp > now + 300) fs::remove(entry.path());
     else events.emplace_back(stamp, entry.path());
   }
   std::sort(events.begin(), events.end());

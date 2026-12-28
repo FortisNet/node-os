@@ -211,7 +211,7 @@ static void budget() {
   for (int i = 0; i <= 17280; ++i) {
     Number now = 86400 + i * 5;
     r.sample(d, proc, d, d, false, now, now * 1000 + 1);
-    if (i % 12 == 0) bytes += fs::file_size(d / "observation-open.v2");
+    if (i % 12 == 0 || i % 12 == 11) bytes += fs::file_size(d / "observation-open.v2");
     for (auto [step, pages] : std::array<std::pair<int, int>, 4>{{{60, 49}, {300, 217}, {3600, 147}, {86400, 32}}})
       if (i && now % step == 0) {
         auto slot = ((now - step) / step / (step == 60 ? 60 : 120)) % pages;
@@ -261,7 +261,12 @@ static void storageLimits() {
   assert(std::distance(fs::directory_iterator(folder), fs::directory_iterator{}) == 33);
   for (int i = 0; i < 80; ++i)
     assert(fs::exists(folder / ("event-" + std::to_string(now + i * 3600) + ".jsonl")) == (i >= 48));
-  recorder.sample(d, d, d, d, false, now + 35 * day, 400000);
+  recorder.sample(d, d, d, d, false, now + 40 * day, 400000);
+  assert(fs::exists(folder / ("event-" + std::to_string(now + 79 * 3600) + ".jsonl")));
+  recorder = Recorder{};
+  recorder.sample(d, d, d, d, false, now + 35 * day, 1000, false);
+  assert(std::distance(fs::directory_iterator(folder), fs::directory_iterator{}) == 33);
+  recorder.sample(d, d, d, d, false, now + 35 * day + 605, 606000);
   assert(fs::exists(folder / "event-notes.jsonl"));
   assert(std::distance(fs::directory_iterator(folder), fs::directory_iterator{}) == 1);
   // A backwards wall clock cannot allocate a third daily page, even
@@ -273,6 +278,10 @@ static void storageLimits() {
     retention::requireSpace(d, 86400, 32);
   } catch (const std::runtime_error&) { full = true; }
   assert(full);
+  // A failed prior sweep left a full ring. Retry before rejecting the write.
+  retention::requireSpace(d, 86400, 32, now);
+  assert(!fs::exists(d / "metrics-86400-2.json"));
+  assert(!fs::exists(d / "metrics-86400-3.json"));
   // A full generation of wide cumulative counters still fits the reader.
   Tier wide{300, 217, {}};
   for (Number n = 0; n < 120; n++) {
@@ -294,7 +303,11 @@ static void rollover() {
   const fs::path d(pattern);
   const Number start = 20000 * 86400;
   Recorder recorder;
-  for (Number tick = 0; tick <= 65 * 288; ++tick) {
+  for (Number tick = 0; tick <= 366 * 288; ++tick) {
+    if (tick == 288 || tick == 31 * 288) {
+      auto slot = ((start + tick * 300) / 36000 + 100) % 217;
+      std::ofstream(d / ("metrics-300-" + std::to_string(slot) + ".json"));
+    }
     if (tick == 32 * 288) recorder = Recorder{};
     recorder.sample(d, d, d, d, false, start + tick * 300, 1 + tick * 300000);
   }
@@ -309,16 +322,91 @@ static void rollover() {
   }
   assert(pages <= 73 && rows == 8640);
   assert(bytes <= retention::budget);
-  std::cout << "65 days including restart: " << rows << " five-minute rows in " << pages << " pages, " << bytes
+  // Exercise the longest file modulus twice without simulating every tick.
+  const auto daily = d / "days";
+  fs::create_directory(daily);
+  Tier tier{86400, 32, {}};
+  for (Number day = 1; day <= 7681; ++day) {
+    Bucket b{};
+    b.start = day * 86400;
+    const auto now = b.start + 86400;
+    for (const auto& e : fs::directory_iterator(daily)) retention::trim(e.path(), 86400, now);
+    tier.commit(daily, b, now);
+  }
+  size_t days = 0;
+  for (const auto& e : fs::directory_iterator(daily)) {
+    const auto data = Read(e.path());
+    days += std::count(data.begin(), data.end(), '[') - 1;
+  }
+  assert(days == 30);
+  std::cout << "366 days including restart: " << rows << " five-minute rows in " << pages << " pages, " << bytes
             << " logical bytes, cap " << retention::budget << " bytes\n";
   fs::remove_all(d);
 }
+static void resilience() {
+  char pattern[] = "/tmp/obs-resilience-XXXXXX";
+  assert(mkdtemp(pattern));
+  const fs::path d(pattern);
+  const Number day = 86400, midnight = day * 20000;
+  Recorder r;
+  auto tick = [&](Number t, Number elapsed, bool synced = true) {
+    r.sample(d, d, d, d, false, midnight + t, 1000000 + elapsed * 1000, synced);
+  };
+  tick(-10, -10);
+  tick(-5, -5);
+  const auto before = Read(d / "observation-open.v2");
+  tick(40 * day, 0);
+  tick(40 * day + 5, 5);
+  assert(Read(d / "observation-open.v2") == before);
+  assert(Read(d / "recorder-health.json").contains("\"trusted\":0"));
+  r = Recorder{};
+  tick(40 * day, 10);
+  tick(40 * day + 605, 615, false);
+  assert(Read(d / "observation-open.v2") == before);
+  // Simulate a service restart just before midnight and three failed sinks.
+  r = Recorder{};
+  std::vector<fs::path> paths;
+  for (Number step : {300, 3600, 86400}) {
+    auto slot = ((midnight - 1) / step / 120) % (step == 300 ? 217 : step == 3600 ? 147 : 32);
+    paths.push_back(d / ("metrics-" + std::to_string(step) + "-" + std::to_string(slot) + ".json"));
+    fs::create_directory(paths.back());
+  }
+  tick(0, 620);
+  for (const auto& path : paths) fs::remove(path);
+  tick(5, 625);
+  for (const auto& path : paths) assert(Read(path).contains(",2,"));
+  tick(60, 680);
+  assert(Read(d / "recorder-health.json").contains("\"retried\":3"));
+  std::ofstream(d / "metrics-86400-34.json") << "legacy";
+  std::ofstream(d / "metrics-300-1.json");
+  Tier tier{300, 217, {}};
+  Bucket future{};
+  future.start = midnight + 90 * day;
+  tier.commit(d, future);
+  auto futureFile = d / ("metrics-300-" + std::to_string(future.start / 36000 % 217) + ".json");
+  fs::create_directory(d / "incidents");
+  for (int i = 0; i < 32; ++i)
+    std::ofstream(d / "incidents" / ("event-" + std::to_string(future.start + i) + ".jsonl")) << "x";
+  r = Recorder{};
+  tick(65, 685);
+  assert(!fs::exists(d / "metrics-86400-34.json") && !fs::exists(d / "metrics-300-1.json"));
+  assert(!fs::exists(futureFile) && fs::is_empty(d / "incidents"));
+  RecordingClock clock;
+  assert(clock.accept(1000, 0, true));
+  assert(!clock.accept(1000 + day, 5000, true));
+  assert(!clock.accept(1010, 10000, true));
+  assert(!clock.accept(1605, 605000, true));
+  assert(clock.accept(1610, 610000, true));
+  fs::remove_all(d);
+}
+
 int main(int argc, char** argv) try {
   if (argc == 2 && std::string_view(argv[1]) == "--rollover") {
     rollover();
     return 0;
   }
   storageLimits();
+  resilience();
   if (argc == 2 && std::string_view(argv[1]) == "--budget") {
     budget();
     return 0;
