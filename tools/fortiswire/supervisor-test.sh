@@ -15,10 +15,10 @@ trap cleanup EXIT
 issuer=$PWD/../fortiswire/vpn/tests/credentials.sh
 (cd "$tmp"; sh "$issuer")
 id=$(docker run -d --network none --sysctl net.ipv4.ip_forward=0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
-  -v "$PWD/image/kernel/fortis-init.cpp:/src.cpp:ro" -v "$pkg:/pkg:ro" -v "$tmp:/fixture:ro" \
+  -v "$PWD/image/kernel:/src:ro" -v "$pkg:/pkg:ro" -v "$tmp:/fixture:ro" \
   "$image" sh -ec '
     g++ -std=c++23 -Wall -Wextra -Wpedantic -Werror -Os -static-pie -fstack-protector-strong \
-      -Wl,-z,relro,-z,now -s /src.cpp -o /init
+      -Wl,-z,relro,-z,now -s /src/fortis-init.cpp -o /init
     d=/var/lib/fortis/fortiswire
     mkdir -p /etc/fortis /usr/libexec/fortis /var/log "$d"
     chmod 711 "$d"

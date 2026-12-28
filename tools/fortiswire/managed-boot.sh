@@ -40,7 +40,6 @@ cp "$pkg"/* "$tmp/package/"
     dynamic) echo 'exit 10.10.0.1 roam' >gateway.conf ;;
     *) exit 2 ;;
   esac
-  python3 -B "$base/tools/fortiswire/gateway_policy.py" gateway.conf eth0 >policy.nft
 )
 docker run --rm --network none --platform linux/amd64 -v "$PWD/image/kernel:/src:ro" -v "$tmp:/out" \
   fortis-node-native-build:local-x86_64 sh -ec '
@@ -62,7 +61,6 @@ docker run --rm --network none -v "$tmp:/out" -v "$root:/root.tar:ro" -v "$PWD/i
     chmod 600 "$d/server.key"
     cp /out/id /out/grant /out/replacement test/
     cp /image/files/nftables.nft etc/
-    cp /out/policy.nft etc/fortis/firewall.d/managed.nft
     cp /out/signed/fortiswired /out/fortis-init "$bin/"
     cp /out/managed-guest "$bin/run-native-service.sh"
     cat >"$bin/vm-start.sh" <<EOF

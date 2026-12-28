@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // VM process 1. Boot setup is a separate one-shot service.
+#include "vpn-firewall.hpp"
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -123,25 +124,41 @@ bool PowerButtonPressed(const std::vector<int> &buttons) {
 class Forwarding {
  public:
   bool Prepare() {
-    std::ifstream config("/var/lib/fortis/fortiswire/gateway.conf");
-    std::string mode;
-    config >> mode;
-    if (mode != "exit" && mode != "paid-exit" && mode != "token-exit") {
-      Release();
+    if (installed_ || owned_) return false;  // Previous cleanup must finish.
+    try {
+      const auto rules = vpn_firewall::Render(
+          vpn_firewall::Read("/var/lib/fortis/fortiswire/gateway.conf"),
+          vpn_firewall::Read("/etc/fortis/fortiswire.firewall", "eth0 web"),
+          vpn_firewall::Read("/var/lib/fortis/fortiswire/app-channels.v1", ""));
+      if (rules.empty()) return true;  // Private links have no exit policy.
+      std::ifstream current(kPath);
+      char value = 0;
+      if (!(current >> value) || (value != '0' && value != '1')) return false;
+      // Even a lost reply could follow a successful commit. On failure
+      // remove the dedicated rules before trying to start another worker.
+      installed_ = true;
+      if (!vpn_firewall::Apply(rules) || (value == '0' && !Write("1"))) {
+        std::fputs("fortis-init: VPN firewall or forwarding failed\n", stderr);
+        Release();
+        return false;
+      }
+      owned_ = value == '0';
       return true;
+    } catch (const std::exception&) {
+      std::fputs("fortis-init: invalid VPN configuration\n", stderr);
+      return false;
     }
-    std::ifstream current(kPath);
-    char value = 0;
-    if (current >> value && value == '1') return true;
-    if (!Write("1")) return false;
-    owned_ = true;
-    return true;
   }
   void Release() {
     if (owned_ && Write("0")) owned_ = false;
+    if (installed_) {
+      installed_ = !vpn_firewall::Apply(vpn_firewall::Clear);
+      if (installed_) std::fputs("fortis-init: VPN firewall cleanup pending\n", stderr);
+    }
   }
 
  private:
+  bool installed_ = false;
   static constexpr const char *kPath = "/proc/sys/net/ipv4/ip_forward";
   static bool Write(const char *value) {
     const int fd = open(kPath, O_WRONLY | O_CLOEXEC);
@@ -227,18 +244,19 @@ int main() {
         power_buttons = OpenPowerButtons();
         input_ready = true;
       }
+      bool gateway_running = false;
       for (std::size_t i = 0; i < services.size(); ++i) {
         auto &service = services[i];
+        // Also clean up on an unexpected exit, during the restart backoff.
+        if (service.after == StartAfter::Gateway && service.pid == 0) forwarding.Release();
         const bool registration = service.after == StartAfter::Registration;
         if ((service.after == StartAfter::Gateway || registration) &&
             (!booted || access("/etc/fortis/fortiswire.enabled", F_OK) != 0 ||
              (registration &&
-              (access("/etc/fortis/registration.json", R_OK) != 0 ||
+              (!gateway_running || access("/etc/fortis/registration.json", R_OK) != 0 ||
                access("/run/fortis-keys/node.sock", F_OK) != 0)) ||
              access(service.args[0], X_OK) != 0)) {
           if (service.pid > 0) kill(service.pid, SIGTERM);
-          // Keep routing until the gateway and its adapters are gone.
-          else if (service.after == StartAfter::Gateway) forwarding.Release();
           continue;
         }
         if ((i == 0 && booted) || (service.after == StartAfter::Mounts && !input_ready) ||
@@ -251,10 +269,12 @@ int main() {
           }
           service.pid = Start(service, signals);
           if (service.pid < 0) {
+            if (service.after == StartAfter::Gateway) forwarding.Release();
             service.pid = 0;
             service.restart = Clock::now() + 5s;
           }
         }
+        if (service.after == StartAfter::Gateway) gateway_running = service.pid > 0;
       }
     }
     const int signal = sigtimedwait(&signals, nullptr, &interval);

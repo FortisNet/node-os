@@ -203,7 +203,16 @@ class LeakSafetyTests(unittest.TestCase):
 
     def test_base_forward_chain_drops_both_families_by_default(self):
         base = BASE.read_text()
-        self.assertEqual(re.findall(r"^table (\S+) (\S+) \{", base, re.M), [("inet", "fortis")])
+        # The second table supplies an empty IPv4 postrouting hook. It
+        # must never admit, forward or translate packets at boot.
+        self.assertEqual(re.findall(r"^table (\S+) (\S+) \{", base, re.M),
+                         [("inet", "fortis"), ("ip", "fortis_vpn")])
+        self.assertRegex(base, r"table ip fortis_vpn \{\s*chain post \{\s*"
+                         r"type nat hook postrouting priority srcnat; policy accept;\s*\}\s*\}\s*$")
+        for name in ("vpn_listen", "vpn_forward", "vpn_egress"):
+            self.assertIn(f"chain {name} {{}}", base)
+        self.assertNotIn("masquerade", base)
+        self.assertLess(base.index('iifname "fwpoint*" drop'), base.index('ct state established,related accept'))
         self.assertRegex(base, r"chain forward \{\n\s*type filter hook forward priority filter; policy drop;\n\s*\}")
         self.assertRegex(base, r"chain input \{\n\s*type filter hook input priority filter; policy drop;")
 

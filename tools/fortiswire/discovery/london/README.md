@@ -142,3 +142,28 @@ firewall, a single lease receiver and a single registration process. Test
 drain with the monitor active, observe zero available slots in a fresh
 directory report, restore 32 and resume. Wait for two fresh ready reports
 before switching hosts. Restore the saved set together on failure.
+
+### Stage 3.7 expanded London profile
+
+Retain the eight-pin migration build, 32 listeners and monitor on slot 32.
+Install the matching capacity adapter so the controller can submit a
+revision, current limit and next limit. A fresh 256-channel profile starts
+at 64, giving London 55 app places. The maximum is 247. An old saved limit
+of 32 remains 32 until explicitly changed.
+
+The old chroot firewall used one source range through 192.0.2.33. Replace
+its entire startup ruleset generator with the signed static build of
+`expanded-routes.cpp`. Run the generator as root from /opt/fw-london after
+writing the gateway configuration, passing the expected local IPv4 address.
+It validates the address, 32 roaming listeners and optional ceiling. Save
+the output to start.nft, check it with `nft -c -f start.nft`, then load it
+in one transaction before launching the gateway. Never append to an older
+policy. On shutdown the existing hook removes the fw-london-test handles
+and its fw_exit table. The host firewall and SSH service stay in place.
+
+The native and chroot profiles share the same interface/address pairs,
+public roaming limits and internet egress policy. Verify approved DNS,
+private destination denial, spoofed sources, NAT and established returns.
+The chroot has per-interface forwarding. Keep global forwarding disabled.
+Stage the ceiling in the chroot registry only after qualification. An absent
+file preserves 32. A change to the ceiling requires a rolling restart.

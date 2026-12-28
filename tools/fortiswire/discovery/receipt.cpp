@@ -37,7 +37,7 @@ int64_t number(const string& s) {
 // Shared gateway adapters exist for the lifetime of an admitted slot.
 // One interface may have several addresses. Exclude the monitor itself.
 std::optional<int> clientCount(const ifaddrs* list, unsigned monitor) {
-  std::bitset<32> active;
+  std::bitset<256> active;
   for (auto* i = list; i; i = i->ifa_next) {
     if (!i->ifa_name || !(i->ifa_flags & IFF_UP) ||
         !(i->ifa_flags & IFF_POINTOPOINT)) continue;
@@ -78,7 +78,7 @@ string receipt(const string& line, const string& expected, int64_t now,
   auto checked = number(stamp);
   require(checked > now - 20 && checked <= now && number(count) <= 32);
   // Issuer inventory and live admission capacity are independent bounds.
-  require(headroom >= 0 && headroom <= 32);
+  require(headroom >= 0 && headroom <= 256);
   count = std::to_string(std::min(number(count), headroom));
   return "{\"checkedAt\":" + stamp +
          ",\"gateway\":true,\"forwarding\":true,\"dns\":true,\"exit\":true,"
@@ -139,15 +139,16 @@ void publish(const string& data) {
   }
 }
 void test() {
-  ifaddrs entries[6]{};
+  ifaddrs entries[8]{};
   char names[][12] = {"fwpoint31", "fwpoint0", "fwpoint0", "fwpoint01",
-                      "fwpoint32", "fwpoint2"};
-  for (int i = 0; i < 6; ++i) {
+                      "fwpoint32", "fwpoint2", "fwpoint255", "fwpoint256"};
+  for (int i = 0; i < 8; ++i) {
     entries[i].ifa_name = names[i];
     entries[i].ifa_flags = IFF_POINTOPOINT | (i == 5 ? 0 : IFF_UP);
     entries[i].ifa_next = i ? &entries[i - 1] : nullptr;
   }
-  require(clientCount(entries, 31) == 0 && clientCount(entries + 5, 31) == 1);
+  require(clientCount(entries, 31) == 0 && clientCount(entries + 5, 31) == 2);
+  require(clientCount(entries + 6, 31) == 3 && clientCount(entries + 7, 31) == 3);
   require(!clientCount(entries + 5, 1));
   require(receipt("100 1.1.1.1 5", "1.1.1.1", 119, 2, 0)
               .contains(R"("availableSlots":0,"connectedClients":2)"));

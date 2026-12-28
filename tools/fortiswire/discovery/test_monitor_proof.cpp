@@ -8,7 +8,8 @@ int main(int argc, char** argv) {
   fw::check(fw::receipt("id","ok leases\n")=="id");
   fw::check(fw::receipt("id","ok leases 28\n")=="id:28");
   fw::check(fw::receipt("id","ok leases 0\n")=="id:0");
-  try { (void)fw::receipt("id","ok leases 29\n"); return 1; }
+  fw::check(fw::receipt("id","ok leases 252\n")=="id:252");
+  try { (void)fw::receipt("id","ok leases 253\n"); return 1; }
   catch (const std::runtime_error&) {}
   std::cout << fw::monitorProof(argv[1]);
 }
