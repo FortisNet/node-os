@@ -16,8 +16,22 @@ Build the matching static package in the FortisWire checkout with `sh vpn/point/
 1. Install the root-owned executable at `/usr/libexec/fortis/fortiswired`. Leave the enable marker absent during setup.
 2. On persistent storage, create `/var/lib/fortis/fortiswire` owned by root with mode 0711. All ancestors must be trusted. Add root-owned `ca.pem`, `server.pem`, `server.key` (0600) and `gateway.conf`. Use a dedicated P-256 CA and server certificate with DNS SAN `server.test` and explicit serverAuth. Keep the CA private key on the issuer. Never copy lab fixtures into a deployment.
 3. For example, `exit 10.10.0.1 10.10.0.2 10.10.0.3` binds the first address locally and allows two outer peer addresses. The first peer uses UDP 41202, fwpoint0 and inner 192.0.2.1. The second uses UDP 41203, fwpoint1 and 192.0.2.3. Up to 32 slots are supported. Slot order is persistent. Reordering can change the association between an address and a certificate. Use `private` instead of `exit` only for private link testing.
-4. Render the exit policy offline with `python3 tools/fortiswire/gateway_policy.py gateway.conf eth0`, using the actual uplink. Review the output alongside the entire host ruleset. The fragment depends on the [base firewall](../image/files/nftables.nft) with default-drop forwarding and belongs in its `/etc/fortis/firewall.d/` include directory. The default `--profile web` allows TCP 80/443 and TCP/UDP DNS to 1.1.1.1. For general VPN traffic, `--profile internet` (also accepted as `--public-transport`) permits other TCP/UDP traffic and restricts port 53 on both transports to that resolver. It does not filter encrypted DNS on other ports. Rules drop tunnel input to the host and reserved IPv4 destinations, check the slot source and uplink, and masquerade forwarded traffic. Review additional provider and management ranges before use. IPv6 forwarding is outside this profile.
-5. Validate the firewall policy first. The supervisor does not install rules. For the `exit`, `paid-exit` and `token-exit` modes it turns on IPv4 forwarding each time it starts the gateway, including after a reboot, and does not start the gateway if that fails. Setup must load the firewall before the gateway can start. Private modes leave forwarding alone. Check boot order, time sync and persistent state. Only then provision the root-controlled `/etc/fortis/fortiswire.enabled` marker. After successful boot PID 1 runs `fortiswired --gateway`, logs to `/var/log/fortiswire.log` and waits five seconds after exit before restarting. Removing the marker requests termination. Once the gateway has stopped, PID 1 turns forwarding off again, unless it was already on before the gateway started. Verify stopped processes, TUNs and UDP listeners before removing forwarding rules. Retain all revocation records across rollback.
+4. Use the matching VM init and base firewall. Remove any earlier, manually generated FortisWire include from the candidate image before activation. Keep provider and management range restrictions in the host firewall. The offline Python renderer remains a legacy lab helper.
+5. Select your uplink and exit profile in the root-owned file `/etc/fortis/fortiswire.firewall`. Use a single line such as `ens5 internet`. The default when absent is `eth0 web`. Web allows TCP ports 80 and 443, plus TCP and UDP DNS to 1.1.1.1. Internet allows other TCP and UDP traffic while retaining that DNS restriction. Both deny private and reserved destinations. The managed path is IPv4 only.
+6. Create the root-controlled `/etc/fortis/fortiswire.enabled` marker after provisioning. Remove it to stop. Wait for the gateway to exit and verify cleanup before changing the profile, pins or provisioning. Preserve all revocation records.
+
+## Automatic firewall lifecycle
+
+The [VM supervisor](../image/kernel/fortis-init.cpp) owns the switch. The [base policy](../image/files/nftables.nft) starts with empty VPN chains and default-drop forwarding. The [native renderer](../image/kernel/vpn-firewall.hpp) validates the registry, profile and ceiling, then submits the listener, forwarding and masquerade rules as **one nftables transaction**. Only after success does PID 1 enable IPv4 forwarding and start the gateway. Private profiles leave forwarding and exit rules alone.
+
+- **Example startup.** With `exit 10.10.0.1 10.10.0.2` and `ens5 web`, one uplink accepts UDP 41202 from the configured peer. Only fwpoint0 with source 192.0.2.1 may use its matching exit route. Traffic from a tunnel addressed to the host is dropped before established traffic is accepted.
+- **Example expansion.** With 32 listeners and a coordinated token-exit ceiling of 256, the filter binds 256 interface/address pairs. The last pair is fwpoint255 and 198.51.100.128. No extra inbound ports open. A live limit reduction from 256 to 32 leaves the pairs installed while established connections drain.
+- **Disable or crash.** The supervisor waits for gateway exit, restores forwarding only if it enabled it and clears only the VPN chains. Unexpected exit starts a five-second retry delay. Cleanup failures are retried before restart. A rejected policy or unavailable forwarding keeps the gateway offline.
+- **Reboot.** The persistent marker requests a fresh transaction after the base firewall loads. Disable the gateway before replacing the complete host ruleset. A full firewall reload clears the dynamic chains, so start the gateway again afterwards. Older standalone or chroot supervisors need their own integration.
+
+Inspect `nft list chain inet fortis vpn_listen`, `vpn_forward`, `vpn_egress` and `nft list chain ip fortis_vpn post`. Check `fortis vpn status` and actual permitted and denied traffic. A disabled profile should have empty dynamic chains. The permanent host-input guard stays in place.
+
+Run `python3 -B tools/fortiswire/firewall-test.py /path/to/fortiswired` with a native static gateway and the local test images. This exercises the 15 ceilings, failed transaction, real TUN traffic, restart and cleanup. The deliberate missing-chain error tests atomic rejection. The managed boot harness separately verifies two boots with a signed root and a disposable gateway package signature.
 
 ## Authenticated roaming
 
@@ -39,7 +53,7 @@ exit 10.10.0.1 10.10.0.2,10.10.0.4 10.10.0.3
 
 Slot 1 can reconnect from either .2 or .4 on UDP 41202. Slot 2 remains restricted to .3 on UDP 41203. Use the addresses seen by the gateway after NAT. Each slot keeps one identity, one inner address and one revocation record. The gateway checks the source before starting DTLS. A new connection must complete certificate authentication against the active pin before receiving the route. This is a new session. Open TCP connections may break.
 
-Use matching gateway and policy generator revisions. Reject duplicates within a slot, empty entries, wildcards, ranges and the local address. To change a list, disable the service, verify it has stopped, update the configuration and firewall together, then restart and check the allowed and denied paths. The listener reads the source list at startup. Reverting to a single address requires updating both files as well. Preserve slot order and the device registry.
+To change a source list, disable the service and verify it has stopped. Update the gateway configuration and enable it again. PID 1 rebuilds the source rules at startup. Preserve slot order and the device registry.
 
 The [isolated test](https://github.com/FortisNet/fortiswire/blob/main/vpn/point/README.md#managed-gateway-qualification) uses disposable Linux networks. It cannot establish behavior on mobile carrier NAT or physical devices.
 
@@ -123,13 +137,13 @@ monitor SSH keys restricted to their existing commands.
 | `fortis vpn resume` | Reopen admissions up to that limit. |
 | `fortis vpn available` | Print the number of additional customer tunnels the local limit permits. |
 
-**The standard build supports up to 32 total slots.** The starting limit is
-the smaller of 32 and the number of configured listeners. Only the dual
-authority profile with slot 32 reserves that slot for its monitor. The
-monitor still has to authenticate. A 32-slot private test without a monitor
-can use all 32. A monitored production node has at most 31 customer tunnels.
-Other restrictions can lower usable capacity further. For example, the
-current direct product pool uses unpinned slots 29 through 31.
+**Capacity and listener count are separate.** Existing installations keep their saved limits. Unexpanded profiles support up to 32 listeners. With matching expanded gateway and account builds, place the provisioned ceiling in the root-owned registry file `app-channels.v1` as a decimal number with one trailing newline. A fresh expanded profile starts at up to 64, with a ceiling of 256 and one reserved monitor. Eight dedicated London channels leave 247 app places. A change to the provisioned ceiling requires a stop and start. Live admission adjustments within that ceiling do not.
+
+### Sizing larger machines
+
+Treat 8,192 as a prospective aggregate target. The current route allocator has 256 identities. The publisher supports up to 504 proof IDs per checkpoint, and the directory supports 255 connected customers. Raising only the firewall bound would leave the other components unable to admit or route these devices.
+
+For higher capacity, partition demand across independent gateway pairs, with one device assigned to one pair and failover within its pair. Each pair needs its own admission ledger, synchronized checkpoints, routing namespace, measured bandwidth and packet budget. The current account service has one pool, so this requires multi-pool support. At 247 app places per pair, 8,192 simultaneous app clients would require at least 34 such pairs before additional service headroom. For a larger single instance, first replace fixed route ranges, increase descriptor and queue capacity, distribute packet processing, and scale signed publication and telemetry. Test realistic packet rates and whole-host failure. CPU alone cannot qualify a ceiling.
 
 ### Example with 26 customers and a monitor
 

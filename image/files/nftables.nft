@@ -36,8 +36,13 @@ table inet fortis {
     update @web_ipv6 { ip6 saddr limit rate over 32/second burst 128 packets } counter name web_source_over jump web_excess
     limit rate over 512/second burst 1024 packets counter name web_global_over jump web_excess
   }
+  # Empty until PID 1 starts a managed exit. Only the VPN chains change.
+  chain vpn_listen {}
+  chain vpn_egress {}
+  chain vpn_forward {}
   chain input {
     type filter hook input priority filter; policy drop;
+    iifname "fwpoint*" drop
     iif "lo" accept
     ct state established,related accept
     ct state invalid drop
@@ -57,3 +62,13 @@ table inet fortis {
 
 # An empty include directory keeps observe mode. Only the host administrator writes it.
 include "/etc/fortis/firewall.d/*.nft"
+
+
+# Keep operator restrictions before the VPN accepts. Empty hooks open nothing.
+add rule inet fortis input jump vpn_listen
+add rule inet fortis forward jump vpn_forward
+table ip fortis_vpn {
+  chain post {
+    type nat hook postrouting priority srcnat; policy accept;
+  }
+}

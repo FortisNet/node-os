@@ -23,10 +23,14 @@ if test ! -f /test/reboot; then
   sleep 2
   if listen; then exit 1; fi
   forwarding 0
+  if nft list chain inet fortis vpn_listen | grep -q 41202; then exit 1; fi
+  if nft list chain ip fortis_vpn post | grep -q masquerade; then exit 1; fi
   "$gateway" --manage </test/grant
   touch /etc/fortis/fortiswire.enabled
   wait_listener
   forwarding 1
+  nft list chain inet fortis vpn_listen | grep -q 41202
+  nft list chain ip fortis_vpn post | grep -q masquerade
   printf 'revoke 1 %s\n' "$id" | "$gateway" --manage
   test -s "$state/deny-$id"
   touch /test/reboot
@@ -35,6 +39,8 @@ else
   # Nothing but PID 1 turns forwarding on after the reboot.
   wait_listener
   forwarding 1
+  nft list chain inet fortis vpn_listen | grep -q 41202
+  nft list chain ip fortis_vpn post | grep -q masquerade
   if "$gateway" --manage </test/grant; then exit 1; fi
   test -s "$state/deny-$id"
   "$gateway" --manage </test/replacement
@@ -43,6 +49,8 @@ else
   sleep 3
   if listen; then exit 1; fi
   forwarding 0
+  if nft list chain inet fortis vpn_listen | grep -q 41202; then exit 1; fi
+  if nft list chain ip fortis_vpn post | grep -q masquerade; then exit 1; fi
   echo MANAGED-RECOVERED
 fi
 trap - EXIT

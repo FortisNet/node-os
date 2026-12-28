@@ -123,7 +123,7 @@ string monitorProof(const string& gateway) {
 
 Response request(const string& iface, const string& applied, const string& proof = {}) {
   bool probe = !iface.empty();
-  Response out{{}, probe ? 131072u : 4096u};
+  Response out{{}, probe ? 131072u : 32776u};
   std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> client(curl_easy_init(),
                                                              curl_easy_cleanup);
   check(bool(client));
@@ -183,7 +183,7 @@ bool verified(const Response& r, const string& ip, int64_t now) {
 // non-product gateways continue to acknowledge the digest alone.
 string receipt(const string& digestValue, const string& result) {
   if (result == "ok leases\n") return digestValue;
-  for (unsigned n=0; n<=28; ++n) {
+  for (unsigned n=0; n<=252; ++n) {
     const auto count=to_string(n);
     if (result=="ok leases "+count+"\n") return digestValue+":"+count;
   }
@@ -217,6 +217,11 @@ int main(int argc, char** argv) try {
   using namespace fw;
   signal(SIGPIPE, SIG_IGN);
   if (argc == 2 && string(argv[1]) == "--self-test") {
+    check(receipt("id", "ok leases 252\n") == "id:252");
+    for (const auto* malformed : {"ok leases 253\n", "ok leases 01\n", "ok leases -1\n"}) {
+      try { (void)receipt("id", malformed); return 1; }
+      catch (const std::runtime_error&) {}
+    }
     check(summarize({42, 5, 17}).milliseconds == 17 &&
           summarize({0, 0, 7}).lost == 2 &&
           summarize({0, 0, 0}).milliseconds == 500 &&

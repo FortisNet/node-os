@@ -9,15 +9,16 @@
 #include <string_view>
 
 int main(int argc, char** argv) {
-  if (geteuid() != 0 || argc < 2 || argc > 5 || std::string_view(argv[1]) != "--capacity")
+  if (geteuid() != 0 || argc < 2 || argc > 6 || std::string_view(argv[1]) != "--capacity")
     return 2;
+  if (argc == 6 && std::string_view(argv[2]) != "resize") return 2;
   if (chroot("/opt/fw-london") != 0 || chdir("/") != 0) {
     std::perror("London gateway root");
     return 1;
   }
   char daemon[] = "/fortiswired";
   char* environment[] = {nullptr};
-  std::array<char*, 6> args{daemon};
+  std::array<char*, 7> args{daemon};
   std::copy_n(argv + 1, argc - 1, args.begin() + 1);
   execve(daemon, args.data(), environment);
   std::perror("London gateway capacity");
