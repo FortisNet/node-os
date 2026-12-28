@@ -2,23 +2,75 @@
 #include "observation_retention.h"
 
 namespace fortis::observations {
-// Wall time labels buckets. Only elapsed time may end a quarantine.
-// A second jump (including a correction) restarts the stability interval.
+// Keep a trusted UTC-to-elapsed mapping. Repeating an incorrect wall
+// time for hours must never turn it into evidence that history is old.
 class RecordingClock {
-  Number utc_{}, elapsed_{}, resume_{};
+  Number utc_{}, elapsed_{}, resume_{}, protect_{}, last_wall_{}, last_elapsed_{};
+  bool initialized_{}, displaced_{};
 
  public:
   Number corrections{};
+  bool expiring{};
+  void seed(Number utc, Number elapsed, Number protect) {
+    utc_ = utc;
+    elapsed_ = elapsed;
+    protect_ = protect;
+  }
+  Number protectedUntil() const { return protect_; }
+  Number anchorTime() const { return utc_; }
+  Number anchorTick() const { return elapsed_; }
   bool accept(Number now, Number ms, bool synced, Number checkpoint = 0) {
+    expiring = false;
     if (now <= 0 || ms < 0) return false;
-    if ((utc_ && (ms < elapsed_ || std::abs(now - utc_ - (ms - elapsed_) / 1000) > 300)) ||
-        (!utc_ && checkpoint > 0 && std::abs(now - checkpoint) > 300)) {
+    const bool step =
+        initialized_ && (ms < last_elapsed_ || std::abs(now - last_wall_ - (ms - last_elapsed_) / 1000) > 300);
+    const bool cold = !initialized_ && !utc_ && checkpoint > 0 && std::abs(now - checkpoint) > 300;
+    if (step || cold) {
       ++corrections;
-      resume_ = ms + 600000;
+      protect_ = ms + 86400000;
+      if (step) resume_ = ms + 600000;
+      // Across a reboot elapsed time is incomparable. A long outage and
+      // a bad RTC look identical until there is independent confirmation.
+      if (cold && (now < checkpoint || now - checkpoint > 86400)) resume_ = ms + 86400000;
     }
-    utc_ = now;
-    elapsed_ = ms;
-    return synced && ms >= resume_;
+    initialized_ = true;
+    last_wall_ = now;
+    last_elapsed_ = ms;
+    if (utc_ && (ms < elapsed_ || std::abs(now - utc_ - (ms - elapsed_) / 1000) > 300)) {
+      if (!displaced_ && !step) ++corrections;
+      displaced_ = true;
+      protect_ = ms + 86400000;
+      return false;
+    }
+    displaced_ = false;
+    if (ms < resume_ || (!utc_ && !synced)) return false;
+    if (synced) {
+      utc_ = now;
+      elapsed_ = ms;
+      expiring = ms >= protect_;
+    }
+    return true;
+  }
+};
+
+// An uncertain clock never writes a normal slot, edits a checkpoint,
+// starts an incident or signs a summary. Separate files use elapsed time.
+class UncertainHistory {
+  Snapshot previous_;
+  Bucket interval_;
+
+ public:
+  void record(const fs::path& runtime, const fs::path& proc, Number ms) {
+    auto next = read(proc, ms);
+    auto row = measure(previous_, next);
+    previous_ = std::move(next);
+    row[Samples] = 1;
+    const auto tick = ms / 300000;
+    if (interval_.start != tick * 300) interval_ = {tick * 300, {}, {}};
+    interval_.add(row);
+    const auto bytes = interval_.encode();
+    if (bytes.size() > 2048) throw std::runtime_error("oversized uncertain interval");
+    host::updates::AtomicFile(runtime / ("uncertain-" + std::to_string(tick % 288) + ".json"), bytes, 0600, false);
   }
 };
 
@@ -26,6 +78,8 @@ class RecordingClock {
 // minute. The five-minute endpoints are refreshed on a sweep and on commit.
 struct RecorderHealth {
   Number failures{}, retried{}, recovered{}, missed{}, dropped{}, oldest{}, newest{}, written{}, started{}, ticks{};
+  bool holdover{}, expiryPaused{};
+  Number isolated{};
   void historyRange(const fs::path& directory, bool sweep) {
     oldest = 0;
     if (sweep) newest = 0;
@@ -61,6 +115,7 @@ struct RecorderHealth {
       for (const auto& e : fs::directory_iterator(folder)) {
         const auto name = e.path().filename().string();
         if (!fs::is_regular_file(e.symlink_status())) continue;
+        if (!events && retention::owned(name, "uncertain-", ".json", 288)) bytes += Number(e.file_size());
         if (events ? retention::owned(name, "event-", ".jsonl", INT64_MAX)
                    : (name.starts_with("metrics-") && name.ends_with(".json"))) {
           bytes += Number(e.file_size());
@@ -74,6 +129,7 @@ struct RecorderHealth {
     if (fs::is_regular_file(root / "observation-open.v2")) bytes += Number(fs::file_size(root / "observation-open.v2"));
     std::ostringstream out;
     out << R"({"version":1,"time":)" << now << R"(,"trusted":)" << trusted << R"(,"corrections":)" << corrections
+        << R"(,"holdover":)" << holdover << R"(,"expiryPaused":)" << expiryPaused << R"(,"isolated":)" << isolated
         << R"(,"bytes":)" << bytes << R"(,"budget":50000000,"pages":)" << pages << R"(,"oldest":)" << oldest
         << R"(,"newest":)" << newest << R"(,"recovered":)" << recovered << R"(,"errors":)" << failures
         << R"(,"retried":)" << retried << R"(,"pending":)" << pending << R"(,"discarded":)" << dropped

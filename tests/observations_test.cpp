@@ -267,6 +267,8 @@ static void storageLimits() {
   recorder.sample(d, d, d, d, false, now + 35 * day, 1000, false);
   assert(std::distance(fs::directory_iterator(folder), fs::directory_iterator{}) == 33);
   recorder.sample(d, d, d, d, false, now + 35 * day + 605, 606000);
+  assert(std::distance(fs::directory_iterator(folder), fs::directory_iterator{}) == 33);
+  recorder.sample(d, d, d, d, false, now + 36 * day + 605, 87006000);
   assert(fs::exists(folder / "event-notes.jsonl"));
   assert(std::distance(fs::directory_iterator(folder), fs::directory_iterator{}) == 1);
   // A backwards wall clock cannot allocate a third daily page, even
@@ -379,6 +381,7 @@ static void resilience() {
   }
   tick(0, 620);
   for (const auto& path : paths) fs::remove(path);
+  r = Recorder{};  // The pending rows must survive a process exit.
   tick(5, 625);
   for (const auto& path : paths) assert(Read(path).contains(",2,"));
   tick(60, 680);
@@ -406,6 +409,111 @@ static void resilience() {
   fs::remove_all(d);
 }
 
+static void continuity() {
+  char pattern[] = "/tmp/obs-continuity-XXXXXX";
+  assert(mkdtemp(pattern));
+  const fs::path root(pattern);
+  constexpr Number day = 86400, base = 20000 * day;
+  for (int direction : {-1, 1}) {
+    const auto d = root / std::to_string(direction);
+    fs::create_directories(d / "sys/kernel/random");
+    std::ofstream(d / "sys/kernel/random/boot_id") << "same-boot";
+    Recorder r;
+    for (Number i = -29; i <= 0; ++i) r.sample(d, d, d, d, false, base + i * day, (i + 30) * day * 1000);
+    auto checkpoint = Read(d / "observation-open.v2");
+    auto file = d / ("metrics-86400-" + std::to_string((base / day - 1) / 120 % 32) + ".json");
+    auto history = Read(file);
+    assert(std::count(history.begin(), history.end(), '[') == 30);
+    for (Number i = 300; i <= 7 * day; i += 300) {
+      if (i == day) r = Recorder{};
+      r.sample(d, d, d, d, false, base + direction * 40 * day + i, (30 * day + i) * 1000);
+      if (i == 900 || i % day == 0) {
+        assert(Read(file) == history && Read(d / "observation-open.v2") == checkpoint);
+        assert(Read(d / "recorder-health.json").contains("\"trusted\":0"));
+      }
+    }
+    size_t files = 0;
+    for (const auto& e : fs::directory_iterator(d))
+      if (e.path().filename().string().starts_with("uncertain-")) ++files;
+    assert(files == 288);
+    // Repair only the bad timestamp and one malformed value.
+    auto damaged = history;
+    damaged[damaged.find("[[") + 2] = 'x';
+    auto second = damaged.find("],[") + 3;
+    damaged[damaged.find(',', second) + 1] = '?';
+    AtomicFile(file, damaged, 0644, false);
+    assert(retention::trim(file, day, base));
+    auto repaired = Read(file);
+    assert(std::count(repaired.begin(), repaired.end(), '[') == 28);
+  }
+  auto d = root / "steady";
+  fs::create_directories(d / "sys/kernel/random");
+  std::ofstream(d / "sys/kernel/random/boot_id") << "steady";
+  Recorder steady;
+  for (Number i = 0; i <= 43200; i += 5) {
+    if (i == 21600) steady = Recorder{};
+    steady.sample(d, d, d, d, false, base + i, i * 1000 + 1000, i == 0);
+  }
+  assert(Read(d / "fortis-observation")
+             .starts_with(std::to_string(base + 43200) + " " + std::to_string(base + 42900) + " "));
+  assert(Read(d / "recorder-health.json").contains("\"holdover\":1"));
+  size_t points = 0;
+  for (const auto& e : fs::directory_iterator(d))
+    if (e.path().filename().string().starts_with("metrics-300-")) {
+      auto data = Read(e.path(), 262144);
+      points += std::count(data.begin(), data.end(), '[') - 1;
+    }
+  assert(points == 144);
+  for (int skew : {0, -3}) {
+    const auto restart = root / ("restart" + std::to_string(skew));
+    fs::create_directory(restart);
+    Recorder r;
+    for (Number i = 0; i < 600; i += 5) r.sample(restart, restart, restart, restart, false, base + i, i * 1000 + 1);
+    auto before = Read(restart / "observation-open.v2");
+    r = Recorder{};
+    r.sample(restart, restart, restart, restart, false, base + 595 + skew, 600001);
+    assert(Read(restart / "observation-open.v2") == before);
+    r.sample(restart, restart, restart, restart, false, base + 600, 605001);
+    r.sample(restart, restart, restart, restart, false, base + day, day * 1000 + 5001);
+    auto file = restart / ("metrics-86400-" + std::to_string(base / day / 120 % 32) + ".json");
+    assert(Read(file).contains(",121,"));
+  }
+  // Damage a different row on every tier, including the last timestamp.
+  for (Number step : {5, 60, 300, 3600, 86400}) {
+    const auto path = root / ("damage" + std::to_string(step));
+    fs::create_directory(path);
+    Tier t{step, 2, {}};
+    const Number start = step * 120;
+    for (Number i = 0; i < 12; i++) t.commit(path, Bucket{start + step * i, {}, {}});
+    const auto file =
+        path / ("metrics-" + std::to_string(step) + "-" + std::to_string((step == 60 ? 2 : 1) % 2) + ".json");
+    auto bytes = Read(file);
+    bytes[bytes.rfind('[') + 1] = 'x';
+    AtomicFile(file, bytes, 0644, false);
+    t.commit(path, Bucket{start + 12 * step, {}, {}}, start + 13 * step);
+    bytes = Read(file);
+    assert(std::count(bytes.begin(), bytes.end(), '[') == 13);
+  }
+  RecordingClock changes;
+  assert(changes.accept(base, 0, true));
+  for (Number n = 1; n <= 40; ++n) assert(!changes.accept(base + n * 5 + (n % 2 ? day : -day), n * 5000, true));
+  assert(!changes.accept(base + 205, 205000, true));
+  assert(changes.accept(base + 805, 805000, true) && !changes.expiring);
+  assert(changes.accept(base + day + 805, (day + 805) * 1000, true) && changes.expiring);
+  // Exercising the full protected-page allowance must never erase a slot.
+  const auto pressure = root / "pressure";
+  fs::create_directory(pressure);
+  for (int i = 0; i < 85; ++i) interruptedPage(pressure / ("metrics-300-" + std::to_string(i) + ".json"));
+  bool capped = false;
+  try {
+    retention::requireSpace(pressure, 300, 217, base, false);
+  } catch (const std::runtime_error&) { capped = true; }
+  assert(capped && std::distance(fs::directory_iterator(pressure), fs::directory_iterator{}) == 85);
+  retention::requireSpace(pressure, 300, 217, base, true);
+  assert(fs::is_empty(pressure));
+  fs::remove_all(root);
+}
+
 int main(int argc, char** argv) try {
   if (argc == 2 && std::string_view(argv[1]) == "--rollover") {
     rollover();
@@ -418,6 +526,7 @@ int main(int argc, char** argv) try {
     return 0;
   }
 
+  continuity();
   hardening();
   counters();
   vpn();
