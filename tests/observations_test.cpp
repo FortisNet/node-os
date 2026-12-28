@@ -295,6 +295,12 @@ static void storageLimits() {
   fs::remove_all(d);
 }
 
+static void interruptedPage(const fs::path& path) {
+  std::ofstream empty(path);
+  empty.close();
+  assert(empty && fs::file_size(path) == 0);
+}
+
 // Accelerated history, one five-minute close per tick. Use the real page
 // writer and expiry logic for over two complete 30-day windows.
 static void rollover() {
@@ -306,7 +312,7 @@ static void rollover() {
   for (Number tick = 0; tick <= 366 * 288; ++tick) {
     if (tick == 288 || tick == 31 * 288) {
       auto slot = ((start + tick * 300) / 36000 + 100) % 217;
-      std::ofstream(d / ("metrics-300-" + std::to_string(slot) + ".json"));
+      interruptedPage(d / ("metrics-300-" + std::to_string(slot) + ".json"));
     }
     if (tick == 32 * 288) recorder = Recorder{};
     recorder.sample(d, d, d, d, false, start + tick * 300, 1 + tick * 300000);
@@ -378,7 +384,7 @@ static void resilience() {
   tick(60, 680);
   assert(Read(d / "recorder-health.json").contains("\"retried\":3"));
   std::ofstream(d / "metrics-86400-34.json") << "legacy";
-  std::ofstream(d / "metrics-300-1.json");
+  interruptedPage(d / "metrics-300-1.json");
   Tier tier{300, 217, {}};
   Bucket future{};
   future.start = midnight + 90 * day;
