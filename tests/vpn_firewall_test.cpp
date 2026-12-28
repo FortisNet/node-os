@@ -12,9 +12,7 @@ int main(int argc, char** argv) {
   auto invalid = [](string conf, string policy, string count) {
     try {
       (void)Render(conf, policy, count);
-    } catch (const std::exception&) {
-      return;
-    }
+    } catch (const std::exception&) { return; }
     throw std::runtime_error("unexpected acceptance");
   };
   for (auto count : {"0\n", "31\n", "65\n", "256", "0256\n", "257\n", "8192\n", "4294967360\n"})
