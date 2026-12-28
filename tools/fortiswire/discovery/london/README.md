@@ -167,3 +167,33 @@ private destination denial, spoofed sources, NAT and established returns.
 The chroot has per-interface forwarding. Keep global forwarding disabled.
 Stage the ceiling in the chroot registry only after qualification. An absent
 file preserves 32. A change to the ceiling requires a rolling restart.
+
+### Stage 3.8 controller access
+
+The dedicated controller key has a different purpose from the operator and
+monitor keys. A restricted SSH entry pins its source address and forces
+`/usr/bin/doas -n /usr/libexec/fortis/channel-guard`. Keep authorized_keys
+root-owned. Use a separate key created on the controller host. Never give
+that key a shell, port forwarding or unrestricted doas access. The doas
+rule for the London fortis account accepts only the root-owned guard with
+zero arguments and preserves SSH_ORIGINAL_COMMAND alone as input.
+
+Build channel-guard.cpp statically for x86_64 using C++23. Run --self-test,
+sign locally and verify the digest before installing root-owned, mode 0700.
+The guard recognizes the exact account controller probe. It reads a fixed
+set of counters and invokes the capacity adapter without interpreting shell
+input. Keep the probe in sync with account-page/src/channel-metrics.ts.
+
+The only write is a compare-and-set resize. For example, given revision 20
+and limit 48, revision 20 can request 32 or 64. A replay after the first
+write fails. The guard rejects jumps, limits over 64, extra arguments and
+noncanonical numbers. The worker rejects stale revisions and drains. The
+guard's ceiling also limits a misconfigured controller. Raising this ceiling
+requires another qualification and a reviewed release.
+
+Before manual maintenance, stop fortis-channels.service on the controller.
+Keep the previous channel policy and revision. Wait for zero customer
+adapters on the drained host before changing the provisioned ceiling.
+Never copy capacity.v1 from another host. Resume only after the monitor,
+firewall and new publisher receipts agree. Recheck both peers and restart
+the controller in observation mode after a partial write.
