@@ -1,4 +1,5 @@
 #include "outbound_https.h"
+#include "observation_store.h"
 #include "acme_client.h"
 #include "backup.h"
 #include "cache_https.h"
@@ -3863,6 +3864,7 @@ int main(int argc, char** argv) {
     std::cout << "Orchestrator supervising; runs in: " << HostKind() << '\n' << std::flush;
     KeyService keys;
     DashboardCache dashboard;
+    fortis::observations::Recorder recorder;
     unsigned failures = 0, fast_restarts = 0;
     std::string restart_release;
     auto last_restart = SteadyClock::now() - std::chrono::seconds(61);
@@ -3870,6 +3872,18 @@ int main(int argc, char** argv) {
       try {
         auto settings = Configure(config, false);
         keys.Tick(settings.keys_state);
+        // Monitoring must never turn a full disk into a worker restart.
+        if (!settings.emulated_fixture && settings.root == "/var/lib/fortis/state") {
+          try {
+            const auto directory = settings.root / "deployment/public";
+            if (fs::is_directory(directory)) {
+              recorder.sample(
+                  directory, settings.proc, "/run", "/var/lib/fortis/fortiswire",
+                  fs::exists("/etc/fortis/fortiswire.enabled"), std::time(nullptr),
+                  std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now().time_since_epoch()).count());
+            }
+          } catch (const std::exception&) { std::cerr << "Host observations unavailable\n"; }
+        }
         Controller controller(std::move(settings), &dashboard);
         controller.Action("tick");
         failures = 0;
