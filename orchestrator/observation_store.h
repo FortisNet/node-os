@@ -1,6 +1,10 @@
 #pragma once
 #include "native_control_support.h"
 #include "observations.h"
+#include <deque>
+#include <utility>
+#include <sys/timex.h>
+#include <ctime>
 
 namespace fortis::observations {
 using host::updates::AtomicFile;
@@ -8,16 +12,16 @@ using host::updates::Read;
 struct Tier {
   Number seconds, pages;
   Bucket current;
-  // One page spans 120 intervals. The extra page avoids overwriting
+  // The minute tier uses 60 rows to bound write amplification. Others use 120. The extra page avoids overwriting
   // yesterday's tail when a new page contains only one sample.
   void commit(const fs::path& directory, const Bucket& bucket) const {
-    const auto generation = bucket.start / (seconds * 120);
+    const auto generation = bucket.start / (seconds * (seconds == 60 ? 60 : 120));
     auto file = directory / ("metrics-" + std::to_string(seconds) + "-" + std::to_string(generation % pages) + ".json");
     const auto prefix = std::string("{\"version\":1,\"step\":") + std::to_string(seconds) +
                         ",\"generation\":" + std::to_string(generation) + ",\"points\":[";
     std::string page = prefix;
     if (fs::exists(file)) {
-      auto old = Read(file, 128 * 1024);
+      auto old = Read(file, 256 * 1024);
       if (old.starts_with(prefix) && old.ends_with("]]}")) {
         auto last = old.rfind('[');
         Number stamp = 0;
@@ -29,30 +33,140 @@ struct Tier {
     }
     AtomicFile(file, page + bucket.encode() + "]}", 0644, false);
   }
-  void push(const fs::path& directory, Number now, const Row& row) {
+  Bucket advance(Number now, const Row& row) {
+    Bucket closed{};
     auto start = now - now % seconds;
     if (start != current.start) {
       auto previous = current;
       current = {start, {}, {}};
-      if (previous.start > 0 && start > previous.start) commit(directory, previous);
+      if (previous.start > 0 && start > previous.start) closed = previous;
     }
     current.add(row);
+    return closed;
+  }
+  void push(const fs::path& directory, Number now, const Row& row) {
+    auto closed = advance(now, row);
+    if (closed.start) commit(directory, closed);
   }
 };
 class Recorder {
   Snapshot last_;
-  std::array<Tier, 5> tiers_{{{5, 13, {}}, {60, 25, {}}, {300, 217, {}}, {3600, 147, {}}, {86400, 366, {}}}};
+  std::array<Tier, 5> tiers_{{{5, 13, {}}, {60, 49, {}}, {300, 217, {}}, {3600, 147, {}}, {86400, 32, {}}}};
   Number last_probe_ = 0;
   Bucket completed_;
   WorkerBaseline previous_worker_;
+  Number errors_{}, last_checkpoint_{}, last_rtt_{-1}, last_incident_{}, capture_until_{}, previous_ready_{-1};
+  std::deque<std::pair<Number, std::string>> recent_;
+  std::string capture_;
+
+  static std::string ReadUptime(const fs::path& proc) {
+    std::ifstream stream(proc / "uptime");
+    std::string text;
+    if (!std::getline(stream, text)) throw std::runtime_error("uptime unavailable");
+    return text;
+  }
+  template <typename F>
+  void attempt(F job) {
+    try {
+      job();
+    } catch (const std::exception&) { ++errors_; }
+  }
+  // Persist exact open accumulators, including denominators. A restart
+  // cannot turn a partial average into a whole day at the last value.
+  void save(const fs::path& path, Number now) {
+    std::ostringstream out;
+    out << Count << ' ' << now << ' ' << last_probe_ << ' ' << last_incident_ << '\n';
+    for (size_t i = 1; i < tiers_.size(); ++i) {
+      const auto& b = tiers_[i].current;
+      out << b.start;
+      for (size_t j = 0; j < Count; ++j) out << ' ' << b.sum[j] << ' ' << b.samples[j];
+      out << '\n';
+    }
+    AtomicFile(path, out.str(), 0600, false);
+    last_checkpoint_ = now;
+  }
+  void restore(const fs::path& path, Number now) {
+    if (!fs::exists(path)) return;
+    std::istringstream in(Read(path, 65536));
+    auto next = tiers_;
+    Number count{}, stamp{}, probe{}, incident{};
+    if (!(in >> count >> stamp >> probe >> incident) || count != Count || stamp <= 0 || stamp >= now || probe > stamp ||
+        incident > stamp)
+      return;
+    for (size_t i = 1; i < next.size(); ++i) {
+      auto& b = next[i].current;
+      if (!(in >> b.start) || b.start != stamp - stamp % next[i].seconds) return;
+      for (size_t j = 0; j < Count; ++j)
+        if (!(in >> b.sum[j] >> b.samples[j]) || b.sum[j] < 0 || b.sum[j] > 20000000000000000LL || b.samples[j] < 0 ||
+            b.samples[j] > 20000)
+          return;
+    }
+    tiers_ = next;
+    last_checkpoint_ = stamp;
+    last_probe_ = probe;
+    last_incident_ = incident;
+  }
+
+  // Cap both burst frequency and disk use. One incident per hour at most.
+  void incidents(const fs::path& root, Number now, const Bucket& closed, const Row& row) {
+    if (!closed.start) return;
+    auto point = closed.encode() + "\n";
+    recent_.emplace_back(closed.start, point);
+    while (!recent_.empty() && (recent_.front().first < now - 600 || recent_.size() > 120)) recent_.pop_front();
+    const bool alert = row[Oom] > 0 || row[Lost] == 3 || row[Cpu] >= 95 || row[Steal] >= 15 ||
+                       (row[Ready] == 0 && previous_ready_ == 1) ||
+                       (row[TrackingMax] > 0 && row[Tracking] >= .95 * row[TrackingMax]);
+    previous_ready_ = row[Ready];
+    if (capture_until_ && now < last_incident_) {
+      // A wall-clock correction must not grow the capture without bound.
+      capture_until_ = 0;
+      capture_.clear();
+    }
+    if (!capture_until_ && alert && now - last_incident_ >= 3600) {
+      last_incident_ = now;
+      capture_until_ = now + 300;
+      for (const auto& item : recent_) capture_ += item.second;
+    } else if (capture_until_) capture_ += point;
+    if (capture_until_ && (now >= capture_until_ || now == last_incident_)) {
+      auto folder = root / "incidents";
+      fs::create_directories(folder);
+      const auto file = folder / ("event-" + std::to_string((last_incident_ / 3600) % 64) + ".jsonl");
+      if (now >= capture_until_) {
+        capture_until_ = 0;
+        auto data = std::move(capture_);
+        capture_.clear();
+        AtomicFile(file, data, 0600, false);
+      } else {
+        // Include the triggering sample immediately. The final copy uses
+        // its closed form from the ring, avoiding a duplicate event.
+        Bucket trigger{now, {}, {}};
+        trigger.add(row);
+        AtomicFile(file, capture_ + trigger.encode() + "\n", 0600, false);
+      }
+    }
+  }
 
  public:
   void sample(const fs::path& directory, const fs::path& proc, const fs::path& run, const fs::path& state, bool enabled,
               Number now, Number ms) {
-    if (last_.ms && ms >= last_.ms && ms - last_.ms < 4500) return;
+    const auto begin = std::clock();
+    const bool first = !last_.ms;
+    const auto root = run == "/run" ? directory.parent_path() : directory;
+    const auto checkpoint = root / "observation-open.v2";
+    if (first) attempt([&] { restore(checkpoint, now); });
     auto next = read(proc, ms);
     auto row = measure(last_, next);
+    row[Restarts] = first ? 1 : 0;
+    if (first && last_checkpoint_) row[MissingSeconds] = std::max<Number>(0, now - last_checkpoint_ - 5);
     last_ = std::move(next);
+    if (proc == "/proc") {
+      std::error_code ec;
+      auto disk = fs::space(directory, ec);
+      if (!ec) row[DiskFreeMiB] = Number(disk.available / 1048576);
+      struct timex tx {};
+      if (adjtimex(&tx) >= 0 && !(tx.status & STA_UNSYNC))
+        row[ClockOffset] = std::abs(tx.offset) / ((tx.status & STA_NANO) ? 1000 : 1);
+    }
     std::string health;
     if (enabled) {
       try {
@@ -60,6 +174,16 @@ class Recorder {
       } catch (const std::exception&) { /* optional */
       }
     }
+    // A local, owner-only input to the shadow capacity observer. Never
+    // distribute the boot ID in the signed or dashboard measurements.
+    if (enabled && proc == "/proc" && !health.empty() && !last_.boot.empty() && !last_.raw.empty())
+      attempt([&] {
+        const auto uptime = ReadUptime(proc);
+        while (!health.empty() && (health.back() == '\n' || health.back() == '\r')) health.pop_back();
+        AtomicFile(run / "fortis-channel-host.v1",
+                   last_.boot + "\n" + std::to_string(now) + "\n" + uptime + "\n" + health + "\n" + last_.raw, 0600,
+                   false);
+      });
     std::ifstream policy;
     if (enabled) policy.open(state / "capacity.v1");
     gateway(row, enabled, now, health, policy);
@@ -77,13 +201,45 @@ class Recorder {
     row[Samples] = 1;
     if (enabled) {
       try {
-        std::istringstream classes(Read(state / "session-counts.v1", 256));
+        std::istringstream classes(Read(state / "session-counts.v1", 640));
         sessions(row, now, classes, &previous_worker_);
       } catch (const std::exception&) { /* no coordinated pool */
       }
     }
-    if (tiers_[2].current.start != now - now % 300) completed_ = tiers_[2].current;
-    for (auto& tier : tiers_) tier.push(directory, now, row);
+    row[MinLimit] = row[Limit];
+    if (row[Ready] >= 0) {
+      row[ReadySeconds] = 5 * row[Ready];
+      row[KnownSeconds] = 5;
+    }
+    if (row[Drain] >= 0) row[DrainSeconds] = 5 * row[Drain];
+    if (row[Rtt] >= 0) {
+      constexpr std::array<Number, 5> edges{10, 25, 50, 100, 250};
+      std::fill(row.begin() + Rtt10, row.begin() + RttSlow + 1, 0);
+      row[Rtt10 + (std::lower_bound(edges.begin(), edges.end(), row[Rtt]) - edges.begin())] = 1;
+      if (last_rtt_ >= 0) row[Jitter] = std::abs(row[Rtt] - last_rtt_);
+      last_rtt_ = row[Rtt];
+    }
+    row[SampleCost] = Number(1e6 * (std::clock() - begin) / CLOCKS_PER_SEC);
+    row[WriteErrors] = std::exchange(errors_, 0);
+    std::array<Bucket, 5> closed{};
+    for (size_t i = 0; i < tiers_.size(); ++i) closed[i] = tiers_[i].advance(now, row);
+    if (closed[2].start) completed_ = closed[2];
+    // No failed sink can suppress a different tier or signed summary.
+    for (size_t i = 0; i < tiers_.size(); ++i)
+      if (closed[i].start)
+        attempt(
+            [&] { tiers_[i].commit(i == 0 && run == "/run" ? run / "fortis-observations" : directory, closed[i]); });
+    attempt([&] { incidents(root, now, closed[0], row); });
+    if (first || now - last_checkpoint_ >= 60 || closed[1].start) attempt([&] { save(checkpoint, now); });
+    if (closed[3].start)
+      attempt([&] {
+        auto folder = root / "incidents";
+        if (fs::exists(folder))
+          for (auto& entry : fs::directory_iterator(folder))
+            if (entry.path().filename().string().starts_with("event-") &&
+                fs::file_time_type::clock::now() - entry.last_write_time() > std::chrono::hours(720))
+              fs::remove(entry.path());
+      });
     // Advertise the previous closed bucket. The directory may sample at
     // any second in this bucket without getting partial counter totals.
     const auto& five = completed_;
@@ -91,12 +247,8 @@ class Recorder {
     // A short, numeric, additive registration field. No device, address,
     // account or packet data crosses from procfs to the directory.
     std::string brief = std::to_string(now) + " " + std::to_string(five.start);
-    for (auto field :
-         {Memory,      Steal,       StealPeak,   RxKbps,     TxKbps,  RxPps,     TxPps,     RxDrops,  TxDrops,
-          Retransmits, UdpErrors,   Limit,       TunnelPeak, Paid,    Free,      Dedicated, Unknown,  Pending,
-          Samples,     ProbeBursts, ProbeMisses, Rtt,        CpuPeak, RcvBuffer, SndBuffer, RxErrors, TxErrors})
-      brief += " " + std::to_string(five.get(field));
-    AtomicFile(run / "fortis-observation", brief + "\n", 0644, false);
+    for (auto field : signed_fields) brief += " " + std::to_string(five.get(field));
+    attempt([&] { AtomicFile(run / "fortis-observation", brief + "\n", 0644, false); });
   }
 };
 }  // namespace fortis::observations

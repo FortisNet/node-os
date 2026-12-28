@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include "observation_fields.h"
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -17,72 +18,12 @@ using Values = std::map<std::string, Number>;
 namespace fs = std::filesystem;
 // The field order is a versioned contract with the Node dashboard. Never
 // reorder fields. A negative value is missing, not a measured zero.
-enum Field : size_t {
-  Cpu,
-  Steal,
-  Wait,
-  Memory,
-  AvailableMiB,
-  SwapMiB,
-  RxKbps,
-  TxKbps,
-  RxPps,
-  TxPps,
-  RxErrors,
-  TxErrors,
-  RxDrops,
-  TxDrops,
-  Retransmits,
-  FailedOpens,
-  Resets,
-  ListenDrops,
-  ListenOverflows,
-  UdpIn,
-  UdpOut,
-  UdpErrors,
-  NoPorts,
-  RcvBuffer,
-  SndBuffer,
-  Checksum,
-  Oom,
-  Vpn,
-  Tunnels,
-  Rtt,
-  Lost,
-  Limit,
-  Drain,
-  CpuPeak,
-  StealPeak,
-  TunnelPeak,
-  TcpIn,
-  TcpOut,
-  Established,
-  ContextSwitches,
-  Processes,
-  RamMiB,
-  Ready,
-  Paid,
-  Free,
-  Dedicated,
-  Unknown,
-  Pending,
-  ProbeBursts,
-  ProbeMisses,
-  Samples,
-  BusyCore,
-  WorkerCpu,
-  Opened,
-  Replaced,
-  Retired,
-  AdapterFailures,
-  IoFailures,
-  Count
-};
 using Row = std::array<Number, Count>;
 struct Snapshot {
   Number ms{};
   Values counters;
   std::string links;
+  std::string boot{}, tunnels{}, raw{};
 };
 inline Number value(const Values& values, const std::string& name) {
   auto it = values.find(name);
@@ -103,6 +44,58 @@ inline void protocols(std::istream& in, Values& out) {
 inline Snapshot read(const fs::path& proc, Number ms) {
   Snapshot s{ms, {}, {}};
   auto& m = s.counters;
+  std::ifstream(proc / "sys/kernel/random/boot_id") >> s.boot;
+  for (auto k : {"cpu", "memory", "io"}) {
+    std::ifstream pressure(proc / "pressure" / k);
+    std::string prefix, avg;
+    if (pressure >> prefix >> avg && prefix == "some" && avg.starts_with("avg10=")) {
+      double d{};
+      if (std::from_chars(avg.data() + 6, avg.data() + avg.size(), d).ec == std::errc{} && d >= 0 && d <= 100)
+        m[std::string("psi.") + k] = static_cast<Number>(d * 100 + .5);
+    }
+  }
+  for (auto k : {"nf_conntrack_count", "nf_conntrack_max"}) {
+    Number v{};
+    if (std::ifstream(proc / "sys/net/netfilter" / k) >> v) m[k] = v;
+  }
+  Number x{}, y{}, z{};
+  if (std::ifstream(proc / "sys/fs/file-nr") >> x >> y >> z) {
+    m["files"] = x - y;
+    m["files.max"] = z;
+  }
+  double uptime{};
+  if (std::ifstream(proc / "uptime") >> uptime && uptime >= 0 && uptime < 1e11) m["uptime"] = Number(uptime);
+  std::ifstream soft(proc / "net/softnet_stat");
+  for (std::string l; std::getline(soft, l);) {
+    std::istringstream fields(l);
+    if (fields >> std::hex >> x >> y >> z) {
+      m["backlog"] += y;
+      m["squeeze"] += z;
+    }
+  }
+  std::ifstream sockets(proc / "net/sockstat");
+  for (std::string l; std::getline(sockets, l);) {
+    std::istringstream fields(l);
+    std::string k;
+    while (fields >> k)
+      if (k == "mem" && fields >> x) m["pages"] += x;
+  }
+  std::ifstream disks(proc / "diskstats");
+  for (std::string l; std::getline(disks, l);) {
+    std::istringstream fields(l);
+    std::string name;
+    if (!(fields >> x >> y >> name) || !(name.starts_with("vd") || name.starts_with("sd") || name.starts_with("nvme")))
+      continue;
+    if (name.starts_with("nvme") ? name.contains('p') : std::isdigit(static_cast<unsigned char>(name.back()))) continue;
+    std::array<Number, 8> stats{};
+    bool ok = true;
+    for (auto& v : stats)
+      if (!(fields >> v)) ok = false;
+    if (ok) {
+      m["readMs"] += stats[3];
+      m["writeMs"] += stats[7];
+    }
+  }
   std::string line, key;
   std::ifstream stat(proc / "stat");
   while (std::getline(stat, line)) {
@@ -113,6 +106,7 @@ inline Snapshot read(const fs::path& proc, Number ms) {
       for (const auto* field : {"user", "nice", "system", "idle", "wait", "irq", "soft", "steal"})
         if (in >> n) m[field] = n;
     } else if (key.starts_with("cpu") && key.size() > 3) {
+      s.raw += line + "\n";
       std::array<Number, 8> parts{};
       bool valid = true;
       for (auto& part : parts)
@@ -128,7 +122,10 @@ inline Snapshot read(const fs::path& proc, Number ms) {
     while (std::getline(file, line)) {
       std::istringstream in(line);
       Number n = 0;
-      if (in >> key >> n) m[key] = n;
+      if (in >> key >> n) {
+        m[key] = n;
+        if (key == "MemTotal:" || key == "MemAvailable:") s.raw += line + "\n";
+      }
     }
   }
   for (const auto* f : {"net/snmp", "net/netstat"}) {
@@ -143,13 +140,26 @@ inline Snapshot read(const fs::path& proc, Number ms) {
     if (colon == std::string::npos) continue;
     auto name = line.substr(0, colon);
     name.erase(0, name.find_first_not_of(" \t"));
-    if (!name.starts_with("eth") && !name.starts_with("en") && !name.starts_with("bond")) continue;
+    // Select hardware leaves, so VLANs, bridges and bond masters do
+    // not count the same packet a second time. Keep all physical uplinks.
+    if (name == "fwpoint31") continue;
+    const bool tunnel = name.starts_with("fwpoint");
+    auto sys = proc == "/proc" ? fs::path("/sys/class/net") : proc / "sys/class/net";
+    if (!tunnel && (fs::exists(sys) ? !fs::exists(sys / name / "device")
+                                    : (name.contains('.') || (!name.starts_with("eth") && !name.starts_with("en")))))
+      continue;
     std::array<Number, 16> a{};
     std::istringstream in(line.substr(colon + 1));
     bool ok = true;
     for (auto& n : a)
       if (!(in >> n) || n < 0 || n > INT64_MAX / 1024) ok = false;
     if (!ok) continue;
+    if (tunnel) {
+      s.tunnels += name + ",";
+      for (auto i : {0, 8, 1, 9}) m["vpn" + std::to_string(i)] += a[i];
+      continue;
+    }
+    s.raw += line + "\n";
     s.links += name + ",";
     for (size_t i = 0; i < a.size(); ++i) m["net" + std::to_string(i)] += a[i];
   }
@@ -157,7 +167,7 @@ inline Snapshot read(const fs::path& proc, Number ms) {
 }
 inline Number delta(const Snapshot& a, const Snapshot& b, const std::string& name) {
   auto old = value(a.counters, name), now = value(b.counters, name);
-  if (old < 0 || now < old || b.ms <= a.ms || b.ms - a.ms > 20000) return -1;
+  if (old < 0 || now < old || b.ms <= a.ms || a.boot != b.boot) return -1;
   return now - old;
 }
 inline Number percent(Number n, Number total) {
@@ -178,13 +188,18 @@ inline Row measure(const Snapshot& a, const Snapshot& b) {
     }
     ticks += d;
   }
-  if (ticks) {
+  const bool gap = b.ms - a.ms > 20000;
+  if (ticks && !gap) {
+    auto basis = [&](Number v) { return Number(10000.0 * v / ticks + .5); };
+    r[CpuBasis] = basis(ticks - delta(a, b, "idle") - delta(a, b, "wait") - delta(a, b, "steal"));
+    r[StealBasis] = basis(delta(a, b, "steal"));
+    r[SoftIrqBasis] = basis(delta(a, b, "soft"));
     r[Wait] = percent(delta(a, b, "wait"), ticks);
     r[Steal] = percent(delta(a, b, "steal"), ticks);
     r[Cpu] = percent(ticks - delta(a, b, "idle") - delta(a, b, "wait") - delta(a, b, "steal"), ticks);
   }
   for (const auto& [key, _] : m)
-    if (key.starts_with("cpu") && key.ends_with(".busy"))
+    if (!gap && key.starts_with("cpu") && key.ends_with(".busy"))
       r[BusyCore] =
           std::max(r[BusyCore], percent(delta(a, b, key), delta(a, b, key.substr(0, key.size() - 5) + ".total")));
   auto total = value(m, "MemTotal:"), available = value(m, "MemAvailable:");
@@ -198,7 +213,7 @@ inline Row measure(const Snapshot& a, const Snapshot& b) {
   if (!b.links.empty() && a.links == b.links) {
     for (size_t i = 0; i < 8; ++i) {
       auto d = delta(a, b, "net" + std::to_string(std::array{0, 8, 1, 9, 2, 10, 3, 11}[i]));
-      if (d >= 0)
+      if (d >= 0 && (i >= 4 || !gap))
         r[RxKbps + i] = i < 4 ? static_cast<Number>(static_cast<double>(d) * (i < 2 ? 8.0 : 1000.0) /
                                                     static_cast<double>(b.ms - a.ms))
                               : d;
@@ -224,6 +239,32 @@ inline Row measure(const Snapshot& a, const Snapshot& b) {
     r[field] = delta(a, b, name);
   r[Established] = value(m, "Tcp:CurrEstab");
   r[Processes] = value(m, "procs_running");
+  for (auto [i, k] : std::initializer_list<std::pair<Field, const char*>>{{CpuPressure, "psi.cpu"},
+                                                                          {MemoryPressure, "psi.memory"},
+                                                                          {IoPressure, "psi.io"},
+                                                                          {Tracking, "nf_conntrack_count"},
+                                                                          {TrackingMax, "nf_conntrack_max"},
+                                                                          {FileHandles, "files"},
+                                                                          {FileMax, "files.max"},
+                                                                          {SocketPages, "pages"},
+                                                                          {Uptime, "uptime"}})
+    r[i] = value(m, k);
+  r[TcpTimeouts] = delta(a, b, "TcpExt:TCPTimeouts");
+  r[BacklogDrops] = delta(a, b, "backlog");
+  r[BacklogSqueeze] = delta(a, b, "squeeze");
+  r[DiskReadMs] = delta(a, b, "readMs");
+  r[DiskWriteMs] = delta(a, b, "writeMs");
+  if (a.tunnels == b.tunnels && !b.tunnels.empty())
+    for (size_t i = 0; i < 4; ++i) r[VpnRxBytes + i] = delta(a, b, "vpn" + std::to_string(std::array{0, 8, 1, 9}[i]));
+  if (a.ms) {
+    r[CounterResets] = a.boot != b.boot || a.links != b.links;
+    for (auto k : {"Tcp:RetransSegs", "Udp:InErrors", "net0", "net8", "net2", "net3"})
+      if (value(m, k) >= 0 && value(a.counters, k) > value(m, k)) r[CounterResets] = 1;
+    r[MissingSeconds] = std::max<Number>(0, (b.ms - a.ms + 500) / 1000 - 5);
+  }
+  for (size_t i = 0; i < 4; ++i) r[RxPeak + i] = r[RxKbps + i];
+  r[CorePeak] = r[BusyCore];
+  r[MemoryPeak] = r[Memory];
   r[CpuPeak] = r[Cpu];
   r[StealPeak] = r[Steal];
   return r;
@@ -262,6 +303,9 @@ inline void gateway(Row& r, bool enabled, Number now, const std::string& health,
 struct WorkerBaseline {
   Number worker{}, stamp{};
   std::array<Number, 5> totals{};
+  Number failed{-1};
+  std::array<Number, 11> outcomes{};
+  bool valid{};
 };
 inline void sessions(Row& row, Number now, std::istream& in, WorkerBaseline* previous = nullptr) {
   Number stamp = 0;
@@ -278,16 +322,40 @@ inline void sessions(Row& row, Number now, std::istream& in, WorkerBaseline* pre
   for (auto& n : next.totals)
     if (!(in >> n) || n < 0) return;
   row[WorkerCpu] = cpu;
+  row[WorkerAge] = now - stamp;
+  Number memory{}, failed{}, duration{};
+  if (in >> memory >> failed >> duration && memory >= 0 && failed >= 0) {
+    row[WorkerMemory] = memory;
+    row[HandshakeMs] = duration;
+    if (previous->worker == next.worker && stamp > previous->stamp && previous->failed >= 0 &&
+        failed >= previous->failed)
+      row[HandshakeFailures] = failed - previous->failed;
+    next.failed = failed;
+    Number lag{};
+    if (in >> lag) {
+      row[PublisherAge] = lag;
+      next.valid = true;
+      for (auto& n : next.outcomes)
+        if (!(in >> n) || n < 0) next.valid = false;
+      if (next.valid && previous->valid && previous->worker == next.worker && stamp > previous->stamp)
+        for (size_t i = 0; i < next.outcomes.size(); ++i)
+          if (next.outcomes[i] >= previous->outcomes[i])
+            row[RejectedInbound + i] = next.outcomes[i] - previous->outcomes[i];
+    }
+  }
   // Read a repeated gauge freely, but never add the same events twice.
-  if (previous->worker == next.worker && stamp > previous->stamp && stamp - previous->stamp <= 20)
+  if (previous->worker == next.worker && stamp > previous->stamp)
     for (size_t i = 0; i < next.totals.size(); ++i)
       if (next.totals[i] >= previous->totals[i]) row[Opened + i] = next.totals[i] - previous->totals[i];
   *previous = next;
 }
 inline bool event(size_t i) {
-  return i >= Opened || i == ProbeBursts || i == ProbeMisses || i == Samples || (i >= RxErrors && i <= Oom) ||
-         i == TcpIn || i == TcpOut || i == ContextSwitches;
+  return i >= RejectedInbound || (i >= Opened && i <= IoFailures) || (i >= TcpTimeouts && i <= VpnTxPackets) ||
+         (i >= ReadySeconds && i <= RttSlow) || i == DiskReadMs || i == DiskWriteMs || i == HandshakeFailures ||
+         i == ProbeBursts || i == ProbeMisses || i == Samples || (i >= RxErrors && i <= Oom) || i == TcpIn ||
+         i == TcpOut || i == ContextSwitches;
 }
+inline bool peak(size_t i) { return (i >= CpuPeak && i <= TunnelPeak) || (i >= RxPeak && i <= MemoryPeak); }
 struct Bucket {
   Number start{};
   Row sum{}, samples{};
@@ -295,7 +363,8 @@ struct Bucket {
     for (size_t i = 0; i < Count; ++i) {
       auto v = row[i];
       if (v < 0 || v > 1000000000000LL) continue;
-      if (i >= CpuPeak && i <= TunnelPeak) sum[i] = std::max(sum[i], v);
+      if (i == MinLimit) sum[i] = samples[i] ? std::min(sum[i], v) : v;
+      else if (peak(i)) sum[i] = std::max(sum[i], v);
       else if (i == Limit || i == Drain || i == Vpn || i == Ready) sum[i] = v;
       else sum[i] += v;
       ++samples[i];
@@ -304,8 +373,7 @@ struct Bucket {
   Number get(size_t i) const {
     auto n = samples[i];
     if (!n) return -1;
-    if (event(i) || i == Limit || i == Drain || i == Vpn || i == Ready || (i >= CpuPeak && i <= TunnelPeak))
-      return sum[i];
+    if (event(i) || i == Limit || i == Drain || i == Vpn || i == Ready || peak(i) || i == MinLimit) return sum[i];
     return (sum[i] + n / 2) / n;
   }
   std::string encode() const {

@@ -48,6 +48,50 @@ constexpr unsigned kCrashThreshold = 3;
 std::string self_path;
 constexpr uid_t kKeysUser = 10005;
 
+// A child keeps blocking storage and certificate updates off each other's
+// schedule. There is no listening socket and no signal back to the updater.
+class ObservationService final {
+  pid_t pid_ = -1;
+
+ public:
+  ~ObservationService() {
+    if (pid_ > 0) {
+      kill(pid_, SIGTERM);
+      while (waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
+    }
+  }
+  void Tick(const fs::path& directory) {
+    if (pid_ > 0) {
+      auto status = waitpid(pid_, nullptr, WNOHANG);
+      if (status == 0 || (status < 0 && errno == EINTR)) return;
+      pid_ = -1;
+    }
+    std::error_code ec;
+    if (fs::create_directories("/run/fortis-observations", ec)) (void)chmod("/run/fortis-observations", 0755);
+    const auto parent = getpid();
+    pid_ = fork();
+    if (pid_ != 0) return;
+    if (prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) != 0 || getppid() != parent) _exit(1);
+    (void)prctl(PR_SET_NAME, "fortis-metrics", 0, 0, 0);
+    fortis::observations::Recorder recorder;
+    auto deadline = SteadyClock::now();
+    while (!interrupted) {
+      try {
+        if (fs::is_directory(directory))
+          recorder.sample(
+              directory, "/proc", "/run", "/var/lib/fortis/fortiswire", fs::exists("/etc/fortis/fortiswire.enabled"),
+              std::time(nullptr),
+              std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now().time_since_epoch()).count());
+      } catch (const std::exception&) { std::cerr << "Host observations unavailable\n"; }
+      // Skip missed ticks rather than inventing back-to-back samples.
+      do { deadline += std::chrono::seconds(5); } while (deadline <= SteadyClock::now());
+      while (!interrupted && SteadyClock::now() < deadline)
+        std::this_thread::sleep_until(std::min(deadline, SteadyClock::now() + std::chrono::milliseconds(250)));
+    }
+    _exit(0);
+  }
+};
+
 /** Run the identity service independently of node installation and updates.
  * The store is persistent. The socket lives in a separate runtime folder. */
 class KeyService final {
@@ -674,6 +718,8 @@ NodeContainer NodeRuntime(const Settings& c) {
   node.mounts.push_back(Bound("/app", c.root / "app", false, true));
   node.mounts.push_back(Bound("/data", c.data, true));
   node.mounts.push_back(Bound("/deployment", c.root / "deployment/public", false));
+  if (c.root == "/var/lib/fortis/state" && fs::is_directory("/run/fortis-observations"))
+    node.mounts.push_back(Bound("/observations", "/run/fortis-observations", false));
   if (!c.sandbox_control.empty()) {
     auto control = Bound(kSandboxControl, c.sandbox_control, false);
     node.sandbox_endpoints = c.sandbox_control == kSandboxControl;
@@ -3864,7 +3910,7 @@ int main(int argc, char** argv) {
     std::cout << "Orchestrator supervising; runs in: " << HostKind() << '\n' << std::flush;
     KeyService keys;
     DashboardCache dashboard;
-    fortis::observations::Recorder recorder;
+    ObservationService observations;
     unsigned failures = 0, fast_restarts = 0;
     std::string restart_release;
     auto last_restart = SteadyClock::now() - std::chrono::seconds(61);
@@ -3872,18 +3918,8 @@ int main(int argc, char** argv) {
       try {
         auto settings = Configure(config, false);
         keys.Tick(settings.keys_state);
-        // Monitoring must never turn a full disk into a worker restart.
-        if (!settings.emulated_fixture && settings.root == "/var/lib/fortis/state") {
-          try {
-            const auto directory = settings.root / "deployment/public";
-            if (fs::is_directory(directory)) {
-              recorder.sample(
-                  directory, settings.proc, "/run", "/var/lib/fortis/fortiswire",
-                  fs::exists("/etc/fortis/fortiswire.enabled"), std::time(nullptr),
-                  std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now().time_since_epoch()).count());
-            }
-          } catch (const std::exception&) { std::cerr << "Host observations unavailable\n"; }
-        }
+        if (!settings.emulated_fixture && settings.root == "/var/lib/fortis/state")
+          observations.Tick(settings.root/"deployment/public");
         Controller controller(std::move(settings), &dashboard);
         controller.Action("tick");
         failures = 0;

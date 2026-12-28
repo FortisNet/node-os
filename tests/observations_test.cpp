@@ -74,6 +74,15 @@ static void vpn() {
     sessions(fresh, 1000, stream, &baseline);
     assert(fresh[Opened] < 0);
   }
+  // Extension covers an admission ending and a burst of packet refusals.
+  WorkerBaseline worker{};
+  for (auto line : {"990 1 0 0 0 0 13 5 1 0 0 0 0 120 0 60 2 5 3 1 0 0 0 1 0 0 0 0",
+                    "995 0 0 0 0 0 13 7 2 0 2 0 0 140 2 55 3 8 3 1 1 1 0 2 0 0 0 0"}) {
+    std::istringstream stream(line);
+    sessions(r, 1000, stream, &worker);
+  }
+  assert(r[RejectedInbound] == 3 && r[Revoked] == 1 && r[PeerClose] == 1 && r[HandshakeFailures] == 2 &&
+         r[Hello100] == 1 && r[PublisherAge] == 3);
   std::istringstream tiers("999 1 2 3 4 5");
   sessions(r, 1000, tiers);
   assert(r[Paid] == 1 && r[Free] == 2 && r[Unknown] == 4);
@@ -97,11 +106,12 @@ static void history() {
   assert(latest.contains("\"generation\":4") && !latest.contains("[1200,"));
   for (auto step : {5, 60, 300, 3600, 86400}) {
     Tier tier{step, 2, {}};
-    for (auto n : {240, 241, 480, 481}) tier.push(d, step * n, row);
+    int width = step == 60 ? 60 : 120;
+    for (auto n : {2 * width, 2 * width + 1, 4 * width, 4 * width + 1}) tier.push(d, step * n, row);
     const auto file = d / ("metrics-" + std::to_string(step) + "-0.json");
     auto page = Read(file);
     assert(page.contains("\"generation\":4"));
-    assert(page.contains("[[" + std::to_string(480 * step) + ","));
+    assert(page.contains("[[" + std::to_string(4 * width * step) + ","));
     tier.commit(d, tier.current);
     auto closed = Read(file);
     tier.commit(d, tier.current);
@@ -113,7 +123,105 @@ static void history() {
   assert(measure(start, fortis::observations::read(d, 6000))[BusyCore] == 80);
   fs::remove_all(d);
 }
+static void hardening() {
+  char pattern[] = "/tmp/obs-faults-XXXXXX";
+  assert(mkdtemp(pattern));
+  fs::path d(pattern);
+  Snapshot before{5000, {{"net3", 5}, {"Tcp:RetransSegs", 10}, {"net0", 0}}, "eth0"};
+  Snapshot after{30000, {{"net3", 5005}, {"Tcp:RetransSegs", 310}, {"net0", 100000}}, "eth0"};
+  const auto gap = measure(before, after);
+  assert(gap[RxDrops] == 5000 && gap[Retransmits] == 300 && gap[RxKbps] < 0 && gap[MissingSeconds] == 20);
+  after.boot = "changed";
+  assert(measure(before, after)[RxDrops] < 0);
+  fs::create_directories(d / "net");
+  fs::create_directories(d / "pressure");
+  std::ofstream(d / "pressure/cpu") << "some avg10=0.40 avg60=0.42 total=310\n";
+  std::ofstream(d / "stat") << "cpu 0 0 0 0 0 0 0 0\n";
+  auto base = fortis::observations::read(d, 1000);
+  std::ofstream(d / "stat") << "cpu 0 0 0 996 0 0 0 4\n";
+  std::ofstream nic(d / "net/dev");
+  for (auto name : {"eth0", "eth1", "bond0", "bond0.8", "eth0.8"})
+    nic << name << ": 125000 10 0 0 0 0 0 0 10 10 0 0 0 0 0 0\n";
+  nic.close();
+  auto sample = fortis::observations::read(d, 6000);
+  assert(sample.counters.at("net0") == 250000);
+  auto fine = measure(base, sample);
+  assert(fine[StealBasis] == 40 && fine[CpuPressure] == 40);
+  for (int n = 0; n < 13; ++n) fs::create_directory(d / ("metrics-5-" + std::to_string(n) + ".json"));
+  std::ofstream(d / "capacity.v1") << "32 1 1";
+  Recorder recorder;
+  for (int i = 0; i <= 1440; ++i) {
+    const auto now = 86400 + i * 5;
+    if (i == 59) std::ofstream(d / "capacity.v1") << "64 0 2";
+    std::ofstream(d / "fortiswire-health.json")
+        << "{\"checkedAt\":" << now << ",\"gateway\":" << (i >= 57 ? "true" : "false")
+        << ",\"dns\":true,\"forwarding\":true,\"exit\":true}";
+    recorder.sample(d, d, d, d, true, now, now * 1000);
+    if (i == 60) {
+      std::istringstream text(Read(d / "fortis-observation"));
+      Number tick;
+      text >> tick;
+      std::array<Number, 50> brief{};
+      for (auto& v : brief) assert(text >> v);
+      assert(brief[30] == 15 && brief[31] == 300 && brief[32] == 295 && brief[33] == 32 && brief[48] > 0);
+    }
+    if (i == 720) recorder = Recorder{};
+  }
+  const auto page = Read(d / "metrics-300-2.json");
+  assert(std::count(page.begin(), page.end(), '[') == 25);
+  assert(Read(d / "observation-open.v2").size() > 500);
+  assert(Read(d / "metrics-3600-0.json").contains("[90000,"));
+  // One pre-trigger file can be reopened without waiting for post-roll.
+  std::ofstream(d / "fortiswire-health.json") << R"({"checkedAt":93605,"probeLost":3})";
+  recorder.sample(d, d, d, d, true, 93605, 93605000);
+  auto incident = d / "incidents" / ("event-" + std::to_string((93605 / 3600) % 64) + ".jsonl");
+  assert(fs::exists(incident));
+  const auto pre = fs::file_size(incident);
+  assert(pre > 0);
+  recorder.sample(d, d, d, d, true, 93610, 93610000);
+  recorder.sample(d, d, d, d, true, 93905, 93905000);
+  assert(fs::file_size(incident) > pre);
+  // An open day survives the checkpoint and the restart.
+  recorder.sample(d, d, d, d, true, 172800, 172800000);
+  auto daily = Read(d / "metrics-86400-0.json");
+  assert(daily.contains(",1444,"));
+  fs::remove_all(d);
+}
+// Offline steady-state write and CPU budget. Simulated time never changes
+// the host clock. Count logical bytes passed to persistent atomic writers.
+static void budget() {
+  char pattern[] = "/tmp/obs-cost-XXXXXX";
+  assert(mkdtemp(pattern));
+  fs::path d(pattern);
+  auto proc = d / "proc";
+  fs::create_directories(proc);
+  // Exercise a complete day of original reads against one fixed fixture.
+  std::ofstream(proc / "meminfo") << "MemTotal: 400000 kB\nMemAvailable: 100000 kB\n";
+  std::ofstream(proc / "stat") << "cpu 20 0 4 10 0 0 0 0\n";
+  Recorder r;
+  Number bytes = 0;
+  const auto start = std::clock();
+  for (int i = 0; i <= 17280; ++i) {
+    Number now = 86400 + i * 5;
+    r.sample(d, proc, d, d, false, now, now * 1000 + 1);
+    if (i % 12 == 0) bytes += fs::file_size(d / "observation-open.v2");
+    for (auto [step, pages] : std::array<std::pair<int, int>, 4>{{{60, 49}, {300, 217}, {3600, 147}, {86400, 32}}})
+      if (i && now % step == 0) {
+        auto slot = ((now - step) / step / (step == 60 ? 60 : 120)) % pages;
+        bytes += fs::file_size(d / ("metrics-" + std::to_string(step) + "-" + std::to_string(slot) + ".json"));
+      }
+  }
+  const auto cpu = 1000.0 * (std::clock() - start) / CLOCKS_PER_SEC;
+  std::cout << "Synthetic day: " << bytes << " logical persistent bytes, " << cpu << " CPU ms\n";
+  fs::remove_all(d);
+}
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--budget") {
+    budget();
+    return 0;
+  }
+
+  hardening();
   counters();
   vpn();
   history();

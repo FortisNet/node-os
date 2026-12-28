@@ -59,7 +59,7 @@ timeout: 0
 /FortisNet Linux
     protocol: linux
     path: boot():/vmlinuz-fortis
-    cmdline: root=PARTUUID=$partuuid rootfstype=ext4 rootwait $cmdline
+    cmdline: root=PARTUUID=$partuuid rootfstype=ext4 rootwait psi=1 $cmdline
 END
 for key in source_sha256 config_sha256; do
   digest=$(sed -n "s/^$key=//p" "$kernel/kernel.provenance")
