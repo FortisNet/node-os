@@ -1,6 +1,6 @@
 #pragma once
 #include "native_control_support.h"
-#include "observations.h"
+#include "observation_retention.h"
 #include <deque>
 #include <utility>
 #include <sys/timex.h>
@@ -21,17 +21,23 @@ struct Tier {
                         ",\"generation\":" + std::to_string(generation) + ",\"points\":[";
     std::string page = prefix;
     if (fs::exists(file)) {
-      auto old = Read(file, 256 * 1024);
-      if (old.starts_with(prefix) && old.ends_with("]]}")) {
+      auto old = Read(file, retention::page_bytes(seconds));
+      // A backwards clock can revisit the same slot in an older generation.
+      // Check the timestamp even when the requested generation differs.
+      if (old.ends_with("]]}") && old.contains('[')) {
         auto last = old.rfind('[');
         Number stamp = 0;
         if (std::from_chars(old.data() + last + 1, old.data() + old.size(), stamp).ec == std::errc{}) {
           if (stamp >= bucket.start) return;
-          page = old.substr(0, old.size() - 2) + ",";
+          if (old.starts_with(prefix)) page = old.substr(0, old.size() - 2) + ",";
         }
       }
+    } else {
+      retention::requireSpace(directory, seconds, pages);
     }
-    AtomicFile(file, page + bucket.encode() + "]}", 0644, false);
+    page += bucket.encode() + "]}";
+    if (page.size() > retention::page_bytes(seconds)) throw std::runtime_error("oversized metric page");
+    AtomicFile(file, page, 0644, false);
   }
   Bucket advance(Number now, const Row& row) {
     Bucket closed{};
@@ -52,6 +58,7 @@ struct Tier {
 class Recorder {
   Snapshot last_;
   std::array<Tier, 5> tiers_{{{5, 13, {}}, {60, 49, {}}, {300, 217, {}}, {3600, 147, {}}, {86400, 32, {}}}};
+  Number previous_tick_ = 0;
   Number last_probe_ = 0;
   Bucket completed_;
   WorkerBaseline previous_worker_;
@@ -82,6 +89,7 @@ class Recorder {
       for (size_t j = 0; j < Count; ++j) out << ' ' << b.sum[j] << ' ' << b.samples[j];
       out << '\n';
     }
+    if (out.view().size() > 65536) throw std::runtime_error("oversized observation checkpoint");
     AtomicFile(path, out.str(), 0600, false);
     last_checkpoint_ = now;
   }
@@ -90,8 +98,8 @@ class Recorder {
     std::istringstream in(Read(path, 65536));
     auto next = tiers_;
     Number count{}, stamp{}, probe{}, incident{};
-    if (!(in >> count >> stamp >> probe >> incident) || count != Count || stamp <= 0 || stamp >= now || probe > stamp ||
-        incident > stamp)
+    if (!(in >> count >> stamp >> probe >> incident) || count != Count || stamp <= 0 ||
+        stamp < now - retention::horizon || stamp >= now || probe > stamp || incident > stamp)
       return;
     for (size_t i = 1; i < next.size(); ++i) {
       auto& b = next[i].current;
@@ -126,11 +134,14 @@ class Recorder {
       last_incident_ = now;
       capture_until_ = now + 300;
       for (const auto& item : recent_) capture_ += item.second;
-    } else if (capture_until_) capture_ += point;
+    } else if (capture_until_ && capture_.size() + point.size() <= retention::incident_bytes) {
+      capture_ += point;
+    }
     if (capture_until_ && (now >= capture_until_ || now == last_incident_)) {
       auto folder = root / "incidents";
       fs::create_directories(folder);
-      const auto file = folder / ("event-" + std::to_string((last_incident_ / 3600) % 64) + ".jsonl");
+      const auto file = folder / ("event-" + std::to_string(last_incident_) + ".jsonl");
+      retention::pruneIncidents(folder, now);
       if (now >= capture_until_) {
         capture_until_ = 0;
         auto data = std::move(capture_);
@@ -142,6 +153,7 @@ class Recorder {
         Bucket trigger{now, {}, {}};
         trigger.add(row);
         AtomicFile(file, capture_ + trigger.encode() + "\n", 0600, false);
+        retention::pruneIncidents(folder, now);
       }
     }
   }
@@ -153,7 +165,31 @@ class Recorder {
     const bool first = !last_.ms;
     const auto root = run == "/run" ? directory.parent_path() : directory;
     const auto checkpoint = root / "observation-open.v2";
-    if (first) attempt([&] { restore(checkpoint, now); });
+    if (first) {
+      attempt([&] { restore(checkpoint, now); });
+      for (auto& folder : {directory, root, root / "incidents", run, run / "fortis-observations"})
+        attempt([&] { retention::cleanTemps(folder); });
+    }
+    // A restart or a large clock change can skip any number of ring slots.
+    // Otherwise only the page at the moving cutoff can have expired rows.
+    const bool sweep =
+        first || now < previous_tick_ || now - previous_tick_ > 300 || now / 86400 != previous_tick_ / 86400;
+    for (const auto& tier : tiers_) {
+      if (!sweep && (tier.seconds < 300 || now / tier.seconds == previous_tick_ / tier.seconds)) continue;
+      const auto& storage = tier.seconds == 5 && run == "/run" ? run / "fortis-observations" : directory;
+      const auto cutoff = now - retention::horizon;
+      const auto oldest = std::max<Number>(0, cutoff - tier.seconds) / (120 * tier.seconds) % tier.pages;
+      for (Number slot = 0; slot < tier.pages; ++slot) {
+        if (!sweep && slot != oldest) continue;
+        attempt([&] {
+          auto file = storage / ("metrics-" + std::to_string(tier.seconds) + "-" + std::to_string(slot) + ".json");
+          retention::trim(file, tier.seconds, now);
+        });
+      }
+    }
+    if (sweep || now / 3600 != previous_tick_ / 3600)
+      attempt([&] { retention::pruneIncidents(root / "incidents", now); });
+    previous_tick_ = now;
     auto next = read(proc, ms);
     auto row = measure(last_, next);
     row[Restarts] = first ? 1 : 0;
@@ -163,7 +199,7 @@ class Recorder {
       std::error_code ec;
       auto disk = fs::space(directory, ec);
       if (!ec) row[DiskFreeMiB] = Number(disk.available / 1048576);
-      struct timex tx {};
+      struct timex tx{};
       if (adjtimex(&tx) >= 0 && !(tx.status & STA_UNSYNC))
         row[ClockOffset] = std::abs(tx.offset) / ((tx.status & STA_NANO) ? 1000 : 1);
     }
@@ -180,6 +216,8 @@ class Recorder {
       attempt([&] {
         const auto uptime = ReadUptime(proc);
         while (!health.empty() && (health.back() == '\n' || health.back() == '\r')) health.pop_back();
+        if (last_.raw.size() + uptime.size() + last_.boot.size() + health.size() > 60000)
+          throw std::runtime_error("oversized shadow snapshot");
         AtomicFile(run / "fortis-channel-host.v1",
                    last_.boot + "\n" + std::to_string(now) + "\n" + uptime + "\n" + health + "\n" + last_.raw, 0600,
                    false);
@@ -226,20 +264,11 @@ class Recorder {
     if (closed[2].start) completed_ = closed[2];
     // No failed sink can suppress a different tier or signed summary.
     for (size_t i = 0; i < tiers_.size(); ++i)
-      if (closed[i].start)
+      if (closed[i].start && closed[i].start >= now - retention::horizon)
         attempt(
             [&] { tiers_[i].commit(i == 0 && run == "/run" ? run / "fortis-observations" : directory, closed[i]); });
     attempt([&] { incidents(root, now, closed[0], row); });
     if (first || now - last_checkpoint_ >= 60 || closed[1].start) attempt([&] { save(checkpoint, now); });
-    if (closed[3].start)
-      attempt([&] {
-        auto folder = root / "incidents";
-        if (fs::exists(folder))
-          for (auto& entry : fs::directory_iterator(folder))
-            if (entry.path().filename().string().starts_with("event-") &&
-                fs::file_time_type::clock::now() - entry.last_write_time() > std::chrono::hours(720))
-              fs::remove(entry.path());
-      });
     // Advertise the previous closed bucket. The directory may sample at
     // any second in this bucket without getting partial counter totals.
     const auto& five = completed_;

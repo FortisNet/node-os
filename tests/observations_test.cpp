@@ -116,6 +116,10 @@ static void history() {
     auto closed = Read(file);
     tier.commit(d, tier.current);
     assert(Read(file) == closed);
+    auto earlier = tier.current;
+    earlier.start -= 2 * width * step;
+    tier.commit(d, earlier);
+    assert(Read(file) == closed);
   }
   std::ofstream(d / "stat") << "cpu0 4 0 0 0 0 0 0 0\n";
   auto start = fortis::observations::read(d, 1000);
@@ -174,7 +178,7 @@ static void hardening() {
   // One pre-trigger file can be reopened without waiting for post-roll.
   std::ofstream(d / "fortiswire-health.json") << R"({"checkedAt":93605,"probeLost":3})";
   recorder.sample(d, d, d, d, true, 93605, 93605000);
-  auto incident = d / "incidents" / ("event-" + std::to_string((93605 / 3600) % 64) + ".jsonl");
+  auto incident = d / "incidents" / ("event-" + std::to_string(93605) + ".jsonl");
   assert(fs::exists(incident));
   const auto pre = fs::file_size(incident);
   assert(pre > 0);
@@ -215,7 +219,103 @@ static void budget() {
   std::cout << "Synthetic day: " << bytes << " logical persistent bytes, " << cpu << " CPU ms\n";
   fs::remove_all(d);
 }
+static void storageLimits() {
+  char pattern[] = "/tmp/obs-retention-XXXXXX";
+  assert(mkdtemp(pattern));
+  const fs::path d(pattern);
+  const Number day = 86400, now = 20000 * day;
+  Tier tier{300, 217, {}};
+  Bucket row{};
+  row.samples.fill(1);
+  row.sum.fill(1000000000000LL);
+  // One expired and one retained row in the same generation. Exercise
+  // restart with both a legacy page and an interrupted replacement.
+  row.start = now - retention::horizon;
+  tier.commit(d, row);
+  row.start += 300;
+  tier.commit(d, row);
+  const auto path = d / ("metrics-300-" + std::to_string(row.start / 36000 % 217) + ".json");
+  std::ofstream(d / "metrics-300-1.json.tmp-123") << "incomplete";
+  std::ofstream(d / "metrics-300-1.json.tmp-not-a-pid") << "keep";
+  std::ofstream(d / "unrelated.tmp-123") << "keep";
+  Recorder recorder;
+  recorder.sample(d, d, d, d, false, now + 300, 1000);
+  auto page = Read(path);
+  assert(!page.contains("[" + std::to_string(row.start - 300) + ","));
+  assert(page.contains("[" + std::to_string(row.start) + ","));
+  assert(!fs::exists(d / "metrics-300-1.json.tmp-123"));
+  assert(fs::exists(d / "metrics-300-1.json.tmp-not-a-pid") && fs::exists(d / "unrelated.tmp-123"));
+  recorder.sample(d, d, d, d, false, now + 600, 301000);
+  assert(!fs::exists(path));
+  const auto folder = d / "incidents";
+  fs::create_directories(folder);
+  std::ofstream(folder / "event-notes.jsonl") << "keep";
+  for (int i = 0; i < 80; ++i) {
+    auto stamp = now + i * 3600;
+    std::ofstream(folder / ("event-" + std::to_string(stamp) + ".jsonl")) << i;
+    retention::pruneIncidents(folder, stamp);
+  }
+  assert(std::distance(fs::directory_iterator(folder), fs::directory_iterator{}) == 33);
+  for (int i = 0; i < 80; ++i)
+    assert(fs::exists(folder / ("event-" + std::to_string(now + i * 3600) + ".jsonl")) == (i >= 48));
+  recorder.sample(d, d, d, d, false, now + 35 * day, 400000);
+  assert(fs::exists(folder / "event-notes.jsonl"));
+  assert(std::distance(fs::directory_iterator(folder), fs::directory_iterator{}) == 1);
+  // A backwards wall clock cannot allocate a third daily page, even
+  // though the legacy filename modulus permits 32 slots.
+  std::ofstream(d / "metrics-86400-2.json") << "old";
+  std::ofstream(d / "metrics-86400-3.json") << "new";
+  bool full = false;
+  try {
+    retention::requireSpace(d, 86400, 32);
+  } catch (const std::runtime_error&) { full = true; }
+  assert(full);
+  // A full generation of wide cumulative counters still fits the reader.
+  Tier wide{300, 217, {}};
+  for (Number n = 0; n < 120; n++) {
+    row.start = (500 * 120 + n) * 300;
+    row.samples.fill(17280);
+    row.sum.fill(17280000000000000LL);
+    wide.commit(d, row);
+  }
+  auto largest = Read(d / "metrics-300-66.json", retention::page_bytes(300));
+  assert(std::count(largest.begin(), largest.end(), '[') == 121);
+  fs::remove_all(d);
+}
+
+// Accelerated history, one five-minute close per tick. Use the real page
+// writer and expiry logic for over two complete 30-day windows.
+static void rollover() {
+  char pattern[] = "/tmp/obs-wrap-XXXXXX";
+  assert(mkdtemp(pattern));
+  const fs::path d(pattern);
+  const Number start = 20000 * 86400;
+  Recorder recorder;
+  for (Number tick = 0; tick <= 65 * 288; ++tick) {
+    if (tick == 32 * 288) recorder = Recorder{};
+    recorder.sample(d, d, d, d, false, start + tick * 300, 1 + tick * 300000);
+  }
+  size_t bytes = 0, rows = 0, pages = 0;
+  for (const auto& entry : fs::directory_iterator(d)) {
+    if (!entry.is_regular_file()) continue;
+    bytes += entry.file_size();
+    if (!entry.path().filename().string().starts_with("metrics-300-")) continue;
+    ++pages;
+    auto data = Read(entry.path(), 262144);
+    rows += std::count(data.begin(), data.end(), '[') - 1;
+  }
+  assert(pages <= 73 && rows == 8640);
+  assert(bytes <= retention::budget);
+  std::cout << "65 days including restart: " << rows << " five-minute rows in " << pages << " pages, " << bytes
+            << " logical bytes, cap " << retention::budget << " bytes\n";
+  fs::remove_all(d);
+}
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--rollover") {
+    rollover();
+    return 0;
+  }
+  storageLimits();
   if (argc == 2 && std::string_view(argv[1]) == "--budget") {
     budget();
     return 0;

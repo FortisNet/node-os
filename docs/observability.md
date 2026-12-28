@@ -40,15 +40,27 @@ The gateway sources require `/etc/fortis/fortiswire.enabled`. Health becomes unk
 
 ## Persistence and bounded cost
 
-Each file `metrics-STEP-SLOT.json` contains at most 120 closed points. The generation is floor(UTC seconds / (page width × step)). The slot is generation modulo page count. A reader checks the exact generation. A page from a previous trip around the ring cannot appear current. Duplicate or backward writes to the same generation cannot replace a newer point.
+Each file `metrics-STEP-SLOT.json` contains at most 120 closed points. The generation is floor(UTC seconds / (page width × step)). The slot is generation modulo the filename modulus. A reader checks the exact generation. A page from a previous trip around the ring cannot appear current. Duplicate or backward writes cannot replace a newer point, even if the clock moves back a whole ring.
 
-| Seconds | Files | Page duration | Full pages before the current page |
-|---:|---:|---:|---:|
-| 5 | 13 | 10 min | 2 hours |
-| 60 | 49 | 1 hour | 48 hours |
-| 300 | 217 | 10 hours | 90 days |
-| 3600 | 147 | 5 days | 730 days |
-| 86400 | 32 | 120 days | 3,720 days |
+| Interval | Filename modulus | Maximum populated pages | Page duration | Local history |
+|---|---:|---:|---|---|
+| 5 seconds | 13 | 13 | 10 minutes | 2 hours plus partial page |
+| 1 minute | 49 | 49 | 1 hour | 48 hours plus partial page |
+| 5 minutes | 217 | 73 | 10 hours | Up to 30 days |
+| 1 hour | 147 | 7 | 5 days | Up to 30 days |
+| 1 day | 32 | 2 | 120 days | Up to 30 days |
+
+The larger filename moduli avoid renaming current files during upgrades. A separate limit counts actual populated pages. A five-minute ring contains up to 8,640 complete intervals in 30 days. Those rows span 72 whole pages or portions of 73 pages when the cutoff falls inside a page. The recorder removes expired rows on the oldest page when the tier advances. Empty pages are deleted. Startup, UTC day changes, backwards clock steps and gaps over five minutes also trigger a sweep. The operator API independently checks row timestamps on every read, including when the recorder is stopped. Physical removal can lag by one tier interval, longer while stopped or if disk operations fail. Expiry uses interval start, so a bucket straddling the cutoff drops as a unit.
+
+## Storage audit and upgrade
+
+[Retention rules](../orchestrator/observation_retention.h) reserve **44,433,408 logical bytes** against a per-node limit of 50,000,000. The calculation covers 95 pages of 256 KiB, 49 pages of 128 KiB, 32 captures of 384 KiB, one 384 KiB replacement and 128 KiB for the checkpoint and current reports. Only one recorder writes at a time. The upper bound includes volatile pages. Filesystem blocks, journal, backups, process heap and separately operated central SQLite storage have different costs. This is a bound on valid recorder files after successful cleanup, not a filesystem quota. An existing installation can begin above budget. Inspect write errors, free space and leftover files after migration. The recorder never removes unrelated files to make room.
+
+For example, a corrected clock can point to an earlier page while newer records still occupy the ring. Preserve newer records. If another long-term page would exceed the limit, report a write error and keep sampling the other tiers. The API suppresses future timestamps. Check time synchronization before attributing missing data to an outage.
+
+Before activation, back up older local history privately if needed. Upgrade the protected API first. The first recorder sweep expires historical rows beyond 30 days, trims old incident files and removes stale recorder temporary files with a numeric PID suffix. Downgrading cannot restore discarded data. The previous slot layout remains readable. The central reporting database keeps its existing separate retention policy.
+
+Run the Linux observations test normally, then run it with `--budget` and `--rollover`. The first benchmark simulates five-second sampling for one day on sparse host inputs. About 37 MB of logical writes describes cumulative write traffic, excluding incident captures, mature boundary trimming and filesystem overhead. The second advances one tick per five-minute close over 65 days with a restart. It checks exactly 8,640 retained five-minute rows. This sparse exercise does not measure a fully loaded machine. On a canary compare apparent file sizes, allocated blocks and device writes separately. Monitor at least one full day after the oldest page begins expiring.
 
 Minute pages hold 60 points. Other widths are 120. The extra page allows the current generation to fill. The five-second tier lives in `/run/fortis-observations` on volatile storage, read-only at `/observations` inside Node. Check that /run is tmpfs. Reboot drops those pages. Persistent pages live under `deployment/public` in the state root. The directory name reflects the report mount, not access policy. Only the authenticated Node routes may serve these files. Never configure a static file server on either directory.
 
@@ -64,7 +76,7 @@ Every minute `deployment/observation-open.v2` saves open persistent accumulators
 4. Compare physical traffic and the separate fwpoint counters. Tunnel totals describe inner bytes and packets, exclude monitor 31 and can reset when membership changes. Do not add them to NIC traffic. Disk time counters measure accumulated work in milliseconds. Multiple operations may overlap. Clock offset measures the local kernel estimate. Neither metric is a client latency measurement.
 5. Use burst histograms to detect long tails. Each distinct successful burst contributes one median. The absolute difference between consecutive RTT observations estimates jitter. Lost bursts contribute to loss and have no latency. With 87 independent probes and 1% loss, the probability of observing no loss is about 42%. Use a longer view.
 
-The recorder keeps up to ten minutes of recent observations for local incident files. A ready-to-down transition, three missed probes in one burst, OOM kill, CPU at least 95%, steal at least 15% or tracking at least 95% can trigger a capture. The first copy includes the trigger and the final copy adds about five minutes. Look in root-only `deployment/incidents/event-N.jsonl`. At most one capture starts per hour. The hour modulo 64 chooses the slot, so later events can replace earlier ones. Hourly cleanup expires files older than 30 days. A restart can interrupt post-event collection. These files contain detailed aggregate activity. Keep them private and apply equivalent limits to backups.
+The recorder keeps up to ten minutes of recent observations for local incident files. A ready-to-down transition, three missed probes in one burst, OOM kill, CPU at least 95%, steal at least 15% or tracking at least 95% can trigger a capture. The first copy includes the trigger and the final copy adds about five minutes. Look in root-only `deployment/incidents/event-N.jsonl`. At most one capture starts per hour. The trigger UTC second supplies N. Keep the latest 32 captures or 30 days, whichever is reached first. This preserves irregularly spaced events without collisions. For legacy slots 0 through 63, modification time provides an approximate trigger date. Hourly cleanup and new captures enforce expiry. Each capture is bounded at 384 KiB. A restart can interrupt post-event collection. These files contain detailed aggregate activity. Keep them private and apply equivalent limits to backups.
 
 ## Changing a measurement
 
