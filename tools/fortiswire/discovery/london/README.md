@@ -151,31 +151,19 @@ revision, current limit and next limit. A fresh 256-channel profile starts
 at 64, giving London 55 app places. The maximum is 247. An old saved limit
 of 32 remains 32 until explicitly changed.
 
-The existing IPv4 firewall stops at 192.0.2.33. On an offline build host,
-compile the extra route renderer and prepare an include for review.
+The old chroot firewall used one source range through 192.0.2.33. Replace
+its entire startup ruleset generator with the signed static build of
+`expanded-routes.cpp`. Run the generator as root from /opt/fw-london after
+writing the gateway configuration, passing the expected local IPv4 address.
+It validates the address, 32 roaming listeners and optional ceiling. Save
+the output to start.nft, check it with `nft -c -f start.nft`, then load it
+in one transaction before launching the gateway. Never append to an older
+policy. On shutdown the existing hook removes the fw-london-test handles
+and its fw_exit table. The host firewall and SSH service stay in place.
 
-```sh
-c++ -std=c++23 -Wall -Wextra -Werror expanded-routes.cpp -o expanded-routes
-./expanded-routes 256 > extra-forwarding.nft
-```
-
-The include targets London’s eth0, inet fortis forward and ip fw_exit post
-chains. Check those names against the staged host. Each number from 32 to
-255 is a zero-based interface index. The 224 additions each get a specific
-outbound interface/source rule, an established reply rule and source NAT.
-Verify fwpoint32 ↔ 192.0.2.34, fwpoint127 ↔ 192.0.2.129,
-fwpoint128 ↔ 198.51.100.1 and fwpoint255 ↔ 198.51.100.128.
-
-Review the full candidate in an isolated namespace. Keep the existing
-fwpoint input denial and forbidden-destination rules ahead of allows.
-Include the file once after the base chains exist and before terminal
-drops. Validate the complete candidate with `nft -c -f` and exercise
-forwarding, return traffic, spoofed sources and blocked destinations
-before release. Syntax validation alone does not qualify NAT or egress.
-Keep IPv6 expansion off. No new inbound ports are needed.
-
-Provision the ceiling in the chroot registry under
-`/opt/fw-london/var/lib/fortis/fortiswire/app-channels.v1` only after these
-checks. The content is the decimal ceiling followed by one newline.
-Use the matching account-page Stage 3.7 guide for paired commissioning.
-Remove the extra rules only after higher-numbered interfaces have drained.
+The native and chroot profiles share the same interface/address pairs,
+public roaming limits and internet egress policy. Verify approved DNS,
+private destination denial, spoofed sources, NAT and established returns.
+The chroot has per-interface forwarding. Keep global forwarding disabled.
+Stage the ceiling in the chroot registry only after qualification. An absent
+file preserves 32. A change to the ceiling requires a rolling restart.

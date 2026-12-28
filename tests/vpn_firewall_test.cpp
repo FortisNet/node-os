@@ -27,6 +27,14 @@ int main(int argc, char** argv) {
   const auto fixed = Render("exit 10.10.0.1 10.10.0.2,10.10.0.3", "ens5 web", "");
   assert(fixed.find("ip saddr { 10.10.0.2, 10.10.0.3 }") != string::npos);
   assert(fixed.find("!= 53") == string::npos);
+  // London keeps an older base table and uses tagged cleanup.
+  const auto london = Render(config, "eth0 internet", "256\n", Layout::LondonChroot);
+  assert(london.find("vpn_egress") == string::npos);
+  assert(london.find("fw-london-test") != string::npos);
+  assert(london.find("198.51.100.128") != string::npos);
+  if (argc == 2 && string(argv[1]) == "london") assert(Apply(london));
+  // Native packet tests use a fresh namespace, without legacy jumps.
+  if (argc == 2 && string(argv[1]) == "london") return 0;
   assert(Apply(fixed));
   for (unsigned n = 32; n <= 256; n += 16) {
     auto rules = Render(config, "eth0 internet", std::to_string(n) + "\n");

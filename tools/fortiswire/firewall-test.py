@@ -25,6 +25,13 @@ with tempfile.TemporaryDirectory() as work:
         done""")
     runtime_args = [*docker, "--cap-add", "NET_ADMIN", "-v", f"{work}:/test:ro",
                     "-v", f"{root}/image/files/nftables.nft:/base:ro", "--entrypoint", "/bin/sh"]
+    check(*runtime_args, runtime, "-ec", """
+        nft -f /base
+        /test/vpn_firewall_test london
+        test "$(nft list chain inet fortis input | grep -c fw-london-test)" = 33
+        test "$(nft list chain inet fortis forward | grep -c fw-london-test)" = 6
+        nft list chain ip fw_exit post | grep -q 198.51.100.128
+    """)
     # Share a network namespace between nft and the packet generator.
     # It has only loopback until the test creates its two TUNs.
     cid = subprocess.check_output([*runtime_args, "-d", "--sysctl", "net.ipv4.ip_forward=1",
