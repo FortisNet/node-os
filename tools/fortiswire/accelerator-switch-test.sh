@@ -105,7 +105,7 @@ scenario() {
     test "$(cat /proc/sys/net/ipv4/ip_forward)" = 1; test "$(up)" = 2
     rm /etc/fortis/fortiswire.enabled; sleep 8
     test "$(cat /proc/sys/net/ipv4/ip_forward)" = 0; test "$(up)" = 0; test "$(rules)" = 0' \
-    --sysctl net.ipv4.ip_forward=0 --cap-add NET_ADMIN --security-opt systempaths=unconfined &
+    --sysctl net.ipv4.ip_forward=0 --cap-add NET_ADMIN --security-opt systempaths=unconfined --security-opt apparmor=unconfined &
   f=$!
   scenario 'no gateway without forwarding' exit : '
     test "$(up)" = 0; test ! -e /run/started; test "$(rules)" = 0' --sysctl net.ipv4.ip_forward=0 &
