@@ -10,6 +10,12 @@ their own history in the node repository.
 
 ## Unreleased
 
+### Added
+
+- The host records its own CPU, memory, disk and network measurements, and
+  VPN gateway counters where the gateway is enabled. It keeps up to 30 days
+  and stays below 50 MB. See [observability](docs/observability.md).
+
 ## [0.13.0] - 2026-12-29
 
 Node OS images bundle signed FortisNet Node `0.0.11`.
