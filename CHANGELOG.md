@@ -10,6 +10,10 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.14.0] - 2026-12-29
+
+Node OS images bundle signed FortisNet Node `0.0.11`.
+
 ### Added
 
 - The host records its own CPU, memory, disk and network measurements, and
