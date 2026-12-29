@@ -189,6 +189,16 @@ The guard recognizes the exact account controller probe. It reads a fixed
 set of counters and invokes the capacity adapter without interpreting shell
 input. Keep the probe in sync with account-page/src/channel-metrics.ts.
 
+On 29 December 2026 both hosts ran the same guard, SHA-256
+`d137658be5e0689b5a8ac2439762be92eb503e5febfc8254b6e2e6e62ec3cf03`. Alpine 3.24
+with GCC 15.2.0 on x86-64 rebuilt that exact file from the source here:
+
+```sh
+g++ -std=c++23 -O2 -static -s channel-guard.cpp -o channel-guard
+```
+
+Another compiler or C library version gives a different hash.
+
 The only write is a compare-and-set resize. For example, given revision 20
 and limit 48, revision 20 can request 32 or 64. A replay after the first
 write fails. The guard rejects jumps, limits over 64, extra arguments and
@@ -270,9 +280,9 @@ trial. Select the first boot entry in the provider console then.
 5. With zero customers, restart the host. Check the node, the health report
    and `fortis vpn accelerator status` again.
 
-London 02 restarted with the new program on 29 December 2026 and was healthy
-after 32 seconds with its identity, registry and revocations unchanged. London
-01 has the new files but has not restarted since.
+London 02 and then London 01 restarted with the new program on 29 December
+2026. Each was healthy after 32 seconds with its identity, registry and
+revocations unchanged.
 
 **Rehearsed on 29 December 2026** in an x86-64 virtual machine with the system
 files of London 02, throwaway keys and an unsigned build of FortisWire
