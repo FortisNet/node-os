@@ -48,6 +48,21 @@ int main(int argc, char** argv) {
     }
     assert(Apply(rules));
   }
+  // The accelerator is opt in and unavailable on the older London layout.
+  assert(Render(config, "eth0 web", "").find("tproxy") == string::npos);
+  try {
+    (void)Render(config, "eth0 web", "", Layout::LondonChroot, true);
+    throw std::logic_error("unexpected acceptance");
+  } catch (const std::logic_error&) { throw; } catch (const std::runtime_error&) {
+  }
+  for (auto count : {"", "256\n"}) {
+    const auto rules = Render(config, "eth0 web", count, Layout::Native, true);
+    assert(rules.find("tproxy ip to 127.0.0.1:19443") != string::npos);
+    assert(rules.find("meta skuid 65532 counter drop") != string::npos);
+    // Needs nft_socket and nft_tproxy, which some container hosts lack.
+    if (argc == 2 && string(argv[1]) == "accelerator") assert(Apply(rules) && Apply(rules));
+  }
+  assert(Apply(Render(config, "eth0 web", "")));
   // A rejected update must leave the last complete transaction intact.
   assert(!Apply(Clear + "add rule inet fortis missing_chain drop\n"));
   std::cout << "All 15 channel profiles applied. Expected invalid batch rejected.\n";

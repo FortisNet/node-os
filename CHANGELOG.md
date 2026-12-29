@@ -10,6 +10,13 @@ their own history in the node repository.
 
 ## Unreleased
 
+### Added
+
+- An optional TCP accelerator for the managed FortisWire gateway, off by
+  default. It speeds up web downloads for customers on lossy or distant
+  connections. It needs a gateway package that includes it: the pinned one
+  does not yet. [TCP accelerator](docs/fortiswire-managed-gateway.md#tcp-accelerator)
+
 ## [0.12.0] - 2026-12-27
 
 Node OS images bundle signed FortisNet Node `0.0.9`.

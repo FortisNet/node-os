@@ -26,6 +26,10 @@ inline const string Clear =
     "flush chain inet fortis vpn_listen\n"
     "flush chain inet fortis vpn_forward\n"
     "flush chain inet fortis vpn_egress\n"
+    "flush chain inet fortis vpn_divert\n"
+    "flush chain inet fortis vpn_accelerator_in\n"
+    "flush chain inet fortis vpn_accelerator_out\n"
+    "flush set inet fortis vpn_accelerated\n"
     "flush chain ip fortis_vpn post\n";
 inline const string Deny =
     "{ 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,"
@@ -85,9 +89,33 @@ inline string Routes(unsigned count) {
   return result + " }";
 }
 
+// The TCP accelerator (fortiswired --accelerate) ends web connections from the
+// tunnels on this host. These rules keep every limit the forward path has.
+// The port, mark and user are fixed in its accelerator.hpp.
+inline string Accelerator(const string& pairs, const string& uplink, const string& local) {
+  const string add = "add rule inet fortis ";
+  const string tunnel =
+      "iifname . ip saddr " + pairs + " ip daddr != " + Deny + " ip daddr != " + local + " tcp dport { 80, 443 } ";
+  const string fresh = tunnel + "tcp flags & (fin | syn | rst | ack) == syn ct state new ";
+  const string mark = "meta mark set 0x46574143 ";
+  // The process has no privileges, but its connections leave from the host
+  // and skip the forward policy, so its own traffic is limited here.
+  const string own = add + "vpn_accelerator_out meta skuid 65532 ";
+  return
+      // Connections it already holds.
+      add + "vpn_divert " + tunnel + "socket transparent 1 " + mark + "accept\n" +
+      // Over the limit a new connection is forwarded as usual.
+      add + "vpn_divert " + fresh + "add @vpn_accelerated { ip saddr ct count over 128 } counter accept\n" +
+      // Without a listener tproxy does not match, and forwarding applies too.
+      add + "vpn_divert " + fresh + "tproxy ip to 127.0.0.1:19443 " + mark + "counter accept\n" + add +
+      "vpn_accelerator_in " + tunnel + "meta mark 0x46574143 accept\n" + own + "oifname . ip daddr " + pairs +
+      " tcp sport { 80, 443 } accept\n" + own + "oifname " + uplink + " ip daddr != " + Deny + " ip daddr != " + local +
+      " tcp dport { 80, 443 } counter accept\n" + own + "counter drop\n";
+}
+
 enum class Layout { Native, LondonChroot };
 inline string Render(const string& config, const string& profile, const string& channels,
-                     Layout layout = Layout::Native) {
+                     Layout layout = Layout::Native, bool accelerate = false) {
   std::istringstream input(config), settings(profile);
   string mode, local, peer, nic, access, extra;
   Check(bool(input >> mode >> local) && config.size() <= 4096);
@@ -148,6 +176,9 @@ inline string Render(const string& config, const string& profile, const string& 
   } else {
     rules += exit + "tcp dport { 80, 443 } counter accept" + end;
   }
+  // Older London hosts have no chains for it.
+  Check(!accelerate || !legacy);
+  if (accelerate) rules += Accelerator(pairs, uplink, local);
   return rules;
 }
 

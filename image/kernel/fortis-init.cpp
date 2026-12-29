@@ -24,7 +24,10 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
-enum class StartAfter { Immediate, Mounts, Setup, Sandbox, Gateway, Registration };
+enum class StartAfter { Immediate, Mounts, Setup, Sandbox, Gateway, Accelerator, Registration };
+
+// Off by default. Read when the gateway starts, like its firewall profile.
+constexpr const char *kAccelerator = "/etc/fortis/fortiswire.accelerator";
 
 struct Service {
   const char *name;
@@ -129,7 +132,8 @@ class Forwarding {
       const auto rules = vpn_firewall::Render(
           vpn_firewall::Read("/var/lib/fortis/fortiswire/gateway.conf"),
           vpn_firewall::Read("/etc/fortis/fortiswire.firewall", "eth0 web"),
-          vpn_firewall::Read("/var/lib/fortis/fortiswire/app-channels.v1", ""));
+          vpn_firewall::Read("/var/lib/fortis/fortiswire/app-channels.v1", ""),
+          vpn_firewall::Layout::Native, access(kAccelerator, F_OK) == 0);
       if (rules.empty()) return true;  // Private links have no exit policy.
       std::ifstream current(kPath);
       char value = 0;
@@ -213,7 +217,7 @@ int main() {
   for (const int signal : {SIGINT, SIGTERM, SIGUSR1, SIGUSR2}) sigaction(signal, &action, nullptr);
   if (sigprocmask(SIG_BLOCK, &signals, nullptr) < 0) std::perror("fortis-init: signal mask");
 
-  std::array<Service, 11> services{{
+  std::array<Service, 12> services{{
       {"boot", nullptr, {"/usr/libexec/fortis/vm-start.sh"}},
       {"serial login", nullptr, {"/sbin/getty", "-L", "115200", "ttyS0", "vt100"}},
       {"VGA login", nullptr, {"/sbin/getty", "38400", "tty1", "linux"}},
@@ -226,6 +230,8 @@ int main() {
        {"/usr/libexec/fortis/vm-sandbox.sh", "broker"}, StartAfter::Sandbox},
       {"FortisWire", "/var/log/fortiswire.log",
        {"/usr/libexec/fortis/fortiswired", "--gateway"}, StartAfter::Gateway},
+      {"TCP accelerator", "/var/log/fortiswire-accelerator.log",
+       {"/usr/libexec/fortis/fortiswired", "--accelerate"}, StartAfter::Accelerator},
       {"Service registration", "/var/log/fortis-registration.log",
        {"/usr/libexec/fortis/fortis-register"}, StartAfter::Registration},
       {"Node OS", "/var/log/fortis-orchestrator.log",
@@ -250,8 +256,10 @@ int main() {
         // Also clean up on an unexpected exit, during the restart backoff.
         if (service.after == StartAfter::Gateway && service.pid == 0) forwarding.Release();
         const bool registration = service.after == StartAfter::Registration;
-        if ((service.after == StartAfter::Gateway || registration) &&
+        const bool accelerator = service.after == StartAfter::Accelerator;
+        if ((service.after == StartAfter::Gateway || registration || accelerator) &&
             (!booted || access("/etc/fortis/fortiswire.enabled", F_OK) != 0 ||
+             (accelerator && (!gateway_running || access(kAccelerator, F_OK) != 0)) ||
              (registration &&
               (!gateway_running || access("/etc/fortis/registration.json", R_OK) != 0 ||
                access("/run/fortis-keys/node.sock", F_OK) != 0)) ||

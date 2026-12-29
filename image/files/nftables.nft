@@ -40,8 +40,21 @@ table inet fortis {
   chain vpn_listen {}
   chain vpn_egress {}
   chain vpn_forward {}
+  # Empty unless the TCP accelerator is enabled. Then new web connections from
+  # the tunnels go to its local listener, up to a limit per tunnel address.
+  set vpn_accelerated {
+    type ipv4_addr
+    flags dynamic
+    size 256
+  }
+  chain vpn_divert {
+    type filter hook prerouting priority mangle; policy accept;
+  }
+  chain vpn_accelerator_in {}
+  chain vpn_accelerator_out {}
   chain input {
     type filter hook input priority filter; policy drop;
+    iifname "fwpoint*" jump vpn_accelerator_in
     iifname "fwpoint*" drop
     iif "lo" accept
     ct state established,related accept
@@ -57,6 +70,7 @@ table inet fortis {
   }
   chain output {
     type filter hook output priority filter; policy accept;
+    jump vpn_accelerator_out
   }
 }
 
