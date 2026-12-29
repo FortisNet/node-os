@@ -65,6 +65,8 @@ jobs:
           "$RUNNER_TEMP/monitor" --self-test
           c++ -std=c++23 -Wall -Wextra -Werror discovery/receipt.cpp -o "$RUNNER_TEMP/receipt"
           "$RUNNER_TEMP/receipt" --self-test
+          c++ -std=c++23 -Wall -Wextra -Werror discovery/london/channel-guard.cpp -o "$RUNNER_TEMP/channel-guard"
+          "$RUNNER_TEMP/channel-guard" --self-test
           docker build -f service/Dockerfile --target api -t fortiswire-api:ci .
           docker build -f service/Dockerfile --target issuer -t fortiswire-issuer:ci .
           for name in api issuer; do
