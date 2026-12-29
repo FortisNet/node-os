@@ -23,6 +23,7 @@ import termios
 import unittest
 
 # Releases are per processor architecture; the orchestrator under test accepts its own.
+PORTS_PER_WORKER = 2500
 ARCHITECTURE = {'arm64': 'aarch64', 'amd64': 'x86_64'}.get(platform.machine(), platform.machine())
 
 from acme_fixture import Authority
@@ -243,23 +244,27 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.release = self.package('one')
         self.addCleanup(self.stop_keeper)
 
-    @staticmethod
-    def free_port():
-        with socket.socket() as probe:
-            probe.bind(('127.0.0.1', 0))
-            return probe.getsockname()[1]
+    # A program under test binds its port some time after the test chose it.
+    # The kernel could give a port it had just called free to another worker or
+    # to an outgoing connection. These ranges are below the ones it gives out,
+    # and a worker never uses a port twice.
+    first_port = 20000 + PORTS_PER_WORKER * int(os.environ.get('FORTIS_TEST_WORKER', '0'))
+    unused_ports = iter(range(first_port, first_port + PORTS_PER_WORKER))
 
-    @staticmethod
-    def free_ports(count):
-        """Ports that differ: asked for one after another, the same one can come back."""
-        probes = [socket.socket() for _ in range(count)]
-        try:
-            for probe in probes:
-                probe.bind(('127.0.0.1', 0))
-            return [probe.getsockname()[1] for probe in probes]
-        finally:
-            for probe in probes:
-                probe.close()
+    @classmethod
+    def free_port(cls):
+        for port in cls.unused_ports:
+            with socket.socket() as probe:
+                try:
+                    probe.bind(('127.0.0.1', port))
+                except OSError:
+                    continue
+                return port
+        raise RuntimeError('This worker has used all of its test ports')
+
+    @classmethod
+    def free_ports(cls, count):
+        return [cls.free_port() for _ in range(count)]
 
     def keeper(self, request):
         with socket.socket(socket.AF_UNIX) as client:
@@ -3157,14 +3162,14 @@ def run_parallel():
     batches = [names[i::workers] for i in range(workers)]
     print(f'Running {len(names)} native update cases across {workers} processes', flush=True)
 
-    def run(batch):
+    def run(worker, batch):
         result = subprocess.run([sys.executable, __file__, *batch], stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT)
+                                stderr=subprocess.STDOUT, env=dict(os.environ, FORTIS_TEST_WORKER=str(worker)))
         sys.stdout.buffer.write(result.stdout)
         return result.returncode
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(run, batches))
+        results = list(pool.map(run, range(workers), batches))
     return int(any(results))
 
 

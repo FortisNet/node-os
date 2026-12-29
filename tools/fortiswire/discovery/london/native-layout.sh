@@ -48,12 +48,15 @@ choose() {
 choose_old() { boot_disk; choose "$(cat "$base/previous/entry")"; rm -f "$base/accepted"; sync; }
 
 upgrade_layout() {
-  native && test -e "$base/accepted" || fail 'accept the installed package first'
+  native || fail 'the native layout is not running'
+  test -e "$base/accepted" || fail 'accept the installed package first'
   test "$(cd "$(dirname "$0")" && pwd)" = "$next" || fail "unpack the new package as $next and run its own layout script"
   (cd "$next" && sha256sum -c SHA256SUMS >/dev/null) || fail 'the package is damaged'
   verify || fail 'the installed package is damaged'
   test ! -e "$before" || fail "$before exists, remove it first"
-  test ! -e "$next/previous" && test ! -e "$next/receiver" && test ! -e "$next/accepted" || fail 'the new package was used before'
+  for used in previous receiver accepted; do
+    test ! -e "$next/$used" || fail 'the new package was used before'
+  done
   # A download has no executable bits, and PID 1 needs them to start.
   chmod 755 "$next/fortis-init" "$next/fortiswired" "$next/fortis-receipt" "$next/fortis-register"
   cp -Rp "$base/previous" "$base/receiver" "$base/receiver.sha256" "$next/"
