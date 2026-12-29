@@ -75,6 +75,8 @@ On a VM, run `doas fortis COMMAND` after logging in. For a container, run
 | `fortis status` | The full health report and the running release, as JSON |
 | `fortis firewall [IP [BEFORE]]` | Show administrator-only source statistics and request history. The public page at `/firewall` uses rotating source hashes. [Firewall guide](firewall.md) |
 | `fortis sandbox [status\|jobs\|job ID\|output ID\|stop ID\|remove ID\|doctor\|recover]` | Inspect and manage the sandbox that runs agent applications. The public page at `/sandbox` shows limits and totals without naming a job. [Sandbox](sandbox.md) |
+| `fortis vpn status\|drain\|resume\|slots set N` | Show or change how many customers the VPN gateway admits. [VPN capacity](fortiswire-managed-gateway.md#stage-29--change-capacity-without-restarting) |
+| `fortis vpn accelerator [status\|on\|off]` | Show or change the VPN's TCP accelerator with BBR, on by default. [TCP accelerator](fortiswire-managed-gateway.md#tcp-accelerator) |
 | `fortis releases` | The releases the store offers, and which this host can run |
 | `fortis fetch VERSION` | Download and verify a release, without installing it |
 | `fortis update VERSION` | Install a downloaded release; `fortis update FOLDER` installs a release folder |

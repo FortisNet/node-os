@@ -170,7 +170,7 @@ file preserves 32. A change to the ceiling requires a rolling restart.
 
 ### Move to the native gateway
 
-**Not done on either host yet.** The TCP accelerator needs the native gateway
+**London 02 moved on 29 December 2026. London 01 has not.** The TCP accelerator needs the native gateway
 that PID 1 supervises. A published disk image is the wrong way to get it on
 these hosts:
 

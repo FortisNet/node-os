@@ -143,13 +143,13 @@ class Forwarding {
       // Even a lost reply could follow a successful commit. On failure
       // remove the dedicated rules before trying to start another worker.
       installed_ = true;
-      if (access(kAcceleratorOff, F_OK) != 0) {
-        accelerated_ = vpn_firewall::Apply(
-            vpn_firewall::Render(config, profile, channels, vpn_firewall::Layout::Native, true));
-        // The gateway must also work where these rules do not load.
-        if (!accelerated_) {
-          std::fputs("fortis-init: starting without the TCP accelerator\n", stderr);
-        }
+      // Load the accelerator's rules even while it is off. Without a listener
+      // they match nothing, and it can be turned on without a restart.
+      accelerated_ = vpn_firewall::Apply(
+          vpn_firewall::Render(config, profile, channels, vpn_firewall::Layout::Native, true));
+      // The gateway must also work where these rules do not load.
+      if (!accelerated_) {
+        std::fputs("fortis-init: starting without the TCP accelerator\n", stderr);
       }
       if ((!accelerated_ && !vpn_firewall::Apply(rules)) || (value == '0' && !Write("1"))) {
         std::fputs("fortis-init: VPN firewall or forwarding failed\n", stderr);
