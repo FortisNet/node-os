@@ -175,7 +175,7 @@ file preserves 32. A change to the ceiling requires a rolling restart.
 
 ### Move to the native gateway
 
-**London 02 moved on 29 December 2026. London 01 has not.** The TCP accelerator needs the native gateway
+**Both hosts moved on 29 December 2026**, London 02 first. The TCP accelerator needs the native gateway
 that PID 1 supervises. A published disk image is the wrong way to get it on
 these hosts:
 
@@ -211,6 +211,11 @@ Move London 02 first while London 01 is ready, then London 01.
    receiver and a real customer connection. Then run `layout accept`, resume
    the host and start the controller.
 6. To go back at any time, drain, run `layout rollback` and restart.
+
+London 01 keeps its state on a separate volume. The native layout mounts the
+registry inside it, so PID 1 cannot unmount the volume when the host restarts.
+It writes all data out first, and ext4 replays its journal on the next boot.
+A restart of London 01 out of the native layout has not been tested yet.
 
 A kernel or PID 1 that fails before the startup script runs cannot undo the
 trial. Select the first boot entry in the provider console then.
