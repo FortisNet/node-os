@@ -14,6 +14,7 @@
 # The images are built from releases by image/build-image.sh.
 
 BUILD ?= build
+comma := ,
 CXX ?= c++
 CC ?= cc
 DEFAULT_CXXFLAGS := -O2 -std=c++23 -fno-rtti -Wall -Wextra -Wpedantic -Werror -Wformat=2 -Wundef -Wcast-align -Woverloaded-virtual -Wnon-virtual-dtor -ffp-contract=off
@@ -74,7 +75,7 @@ LIB_SOURCES := lib/bounded_json.cpp lib/outbound_https.cpp lib/sandbox_socket.cp
 FORTISAUTH_SOURCES := $(addprefix $(FORTISAUTH)/src/,auth.cpp key_algorithms.cpp randomness.cpp mldsa87.cpp sqisign_v.cpp secp256k1.cpp key_log.cpp)
 KEYS_CLIENT_SOURCES := keys/client/key_client.cpp keys/client/socket_io.cpp $(FORTISAUTH_SOURCES)
 KEYS_SOURCES := $(addprefix keys/,key_service.cpp key_store.cpp secret_memory.cpp signing_log.cpp)
-TEST_SOURCES := tests/cloud_metadata_test.cpp tests/firewall_test.cpp tests/release_ledger_test.cpp tests/update_plan_test.cpp tests/maintenance_cache_test.cpp tests/sandbox_spec_test.cpp tests/parser_fuzz.cpp tests/keys_test.cpp tests/key_client_tool.cpp
+TEST_SOURCES := tests/cloud_metadata_test.cpp tests/firewall_test.cpp tests/release_ledger_test.cpp tests/update_plan_test.cpp tests/maintenance_cache_test.cpp tests/sandbox_spec_test.cpp tests/parser_fuzz.cpp tests/keys_test.cpp tests/key_client_tool.cpp tests/vpn_firewall_rules_test.cpp
 # How long `make fuzz` runs.
 FUZZ_SECONDS ?= 60
 SOURCES := $(ORCHESTRATOR_SOURCES) $(SANDBOX_SOURCES) $(LIB_SOURCES) $(KEYS_CLIENT_SOURCES) $(KEYS_SOURCES) $(TEST_SOURCES)
@@ -182,10 +183,16 @@ fuzz: $(BUILD)/parser_fuzz
 $(BUILD)/cloud_metadata_test: $(call object,tests/cloud_metadata_test.cpp orchestrator/cloud_metadata.cpp orchestrator/first_boot.cpp lib/outbound_https.cpp) $(MBEDTLS_LIBS)
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS_LIBS) -pthread -o $@
 
-UNIT_TESTS := $(BUILD)/cloud_metadata_test $(BUILD)/firewall_test $(BUILD)/release_ledger_test $(BUILD)/update_plan_test $(BUILD)/maintenance_cache_test $(BUILD)/sandbox_spec_test $(BUILD)/keys_test
+# The rules PID 1 gives nft. The wrapped calls let the test provoke failures.
+VPN_RULES_CALLS := fstat memfd_create lseek dup2 waitpid execl _exit
+$(BUILD)/tests/vpn_firewall_rules_test.o: image/kernel/vpn-firewall.hpp
+$(BUILD)/vpn_firewall_rules_test: $(call object,tests/vpn_firewall_rules_test.cpp)
+	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(addprefix -Wl$(comma)--wrap=,$(VPN_RULES_CALLS)) -o $@
+UNIT_TESTS := $(BUILD)/vpn_firewall_rules_test $(BUILD)/cloud_metadata_test $(BUILD)/firewall_test $(BUILD)/release_ledger_test $(BUILD)/update_plan_test $(BUILD)/maintenance_cache_test $(BUILD)/sandbox_spec_test $(BUILD)/keys_test
 .PHONY: verification-binaries
 verification-binaries: all $(UNIT_TESTS) $(BUILD)/key_client_tool $(BUILD)/fortis-provision
 unit-tests: $(UNIT_TESTS)
+	$(BUILD)/vpn_firewall_rules_test
 	$(BUILD)/cloud_metadata_test
 	$(BUILD)/firewall_test
 	$(BUILD)/release_ledger_test

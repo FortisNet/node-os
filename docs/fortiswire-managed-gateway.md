@@ -29,9 +29,30 @@ The [VM supervisor](../image/kernel/fortis-init.cpp) owns the switch. The [base 
 - **Disable or crash.** The supervisor waits for gateway exit, restores forwarding only if it enabled it and clears only the VPN chains. Unexpected exit starts a five-second retry delay. Cleanup failures are retried before restart. A rejected policy or unavailable forwarding keeps the gateway offline.
 - **Reboot.** The persistent marker requests a fresh transaction after the base firewall loads. Disable the gateway before replacing the complete host ruleset. A full firewall reload clears the dynamic chains, so start the gateway again afterwards. Older standalone or chroot supervisors need their own integration.
 
-Inspect `nft list chain inet fortis vpn_listen`, `vpn_forward`, `vpn_egress` and `nft list chain ip fortis_vpn post`. Check `fortis vpn status` and actual permitted and denied traffic. A disabled profile should have empty dynamic chains. The permanent host-input guard stays in place.
+Inspect `nft list chain inet fortis vpn_listen`, `vpn_forward`, `vpn_egress`, `vpn_divert`, `vpn_accelerator_in`, `vpn_accelerator_out` and `nft list chain ip fortis_vpn post`. Check `fortis vpn status` and actual permitted and denied traffic. A disabled profile should have empty dynamic chains. The permanent host-input guard stays in place.
 
 Run `python3 -B tools/fortiswire/firewall-test.py /path/to/fortiswired` with a native static gateway and the local test images. This exercises the 15 ceilings, failed transaction, real TUN traffic, restart and cleanup. The deliberate missing-chain error tests atomic rejection. The managed boot harness separately verifies two boots with a signed root and a disposable gateway package signature.
+
+## TCP accelerator
+
+**Experimental, on by default for exit gateways.** Without it the gateway only forwards a customer's TCP connections. With it the gateway ends web connections (TCP 80 and 443) itself and opens a second connection to the website, so it can resend lost data quickly and use BBR on both halves. [How it works, tests and measurements](https://github.com/FortisNet/fortiswire/blob/main/docs/tcp-accelerator.md)
+
+The gateway package pinned in `image/fortiswire-gateway.conf` predates it. Until a newer package is pinned, the process exits at start, PID 1 tries again every five minutes and traffic is forwarded as before.
+
+PID 1 adds the rules with the gateway's other rules and runs `fortiswired --accelerate`. If the kernel or `nft` rejects these rules, the gateway starts without the accelerator.
+
+To turn it off, create the root-owned file `/etc/fortis/fortiswire.accelerator-off`. PID 1 stops the process within seconds, open accelerated connections break and new ones are forwarded. The rules stay loaded without effect until the gateway restarts. To turn it on again, remove the file. If the gateway started while the file existed, also restart the gateway by removing and restoring `/etc/fortis/fortiswire.enabled`.
+
+- **What is accelerated.** New TCP connections to ports 80 and 443 at public addresses, from an exact tunnel interface and address pair, up to 128 per tunnel address and 1,024 in total. DNS, UDP and QUIC are not touched.
+- **When it is full or stopped.** The `tproxy` rule needs a listener. Without one it does not match, and new connections take the normal forward path. The process closes its listener while it is full or while TCP memory on the host is short.
+- **What the process may do.** It runs as UID and GID 65532 without capabilities. Reserve that identity. Its connections leave from the host and skip the forward policy, so `vpn_accelerator_out` limits that user to web ports at public addresses on the uplink and to answers into the tunnels. Everything else it sends is dropped and counted.
+- **Tunnel isolation.** `vpn_accelerator_in` runs before the rule that drops traffic from tunnels to the host. It accepts only packets the divert rule marked.
+- **Privacy.** Encrypted traffic stays encrypted. Plain HTTP passes through the memory of one more process. No address, name or per-customer count is logged.
+- **Accounting.** Accelerated connections do not pass the counters in `vpn_forward` and `vpn_egress`. Look at `vpn_divert` and `vpn_accelerator_out` as well.
+
+The older standalone and chroot layouts do not support it.
+
+Run `COVERAGE=1 sh tools/fortiswire/accelerator-switch-test.sh` after changing the rules or the switch. It uses the real PID 1 with stub programs and fails if a line of them is not tested. `tests/vpn_firewall_rules_test.cpp` compares the rules word for word, and `required.why` keeps BBR in the kernel.
 
 ## Authenticated roaming
 

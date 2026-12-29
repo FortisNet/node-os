@@ -72,6 +72,22 @@ class KernelConfigTest(unittest.TestCase):
         for option in ("INET", "IPV6", "NET_NS", "TUN", "NET_UDP_TUNNEL"):
             self.assertEqual(config["CONFIG_" + option], "y", option)
 
+    def test_tcp_accelerator_needs_bbr_and_its_rules(self):
+        config = parse_config(KERNEL_DIR / "config.x86_64")
+        required = parse_reasons(KERNEL_DIR / "required.why")
+        for option in ("TCP_CONG_BBR", "NFT_TPROXY", "NFT_SOCKET", "NFT_CONNLIMIT", "IP_MULTIPLE_TABLES"):
+            with self.subTest(option=option):
+                self.assertEqual(config["CONFIG_" + option], "y")
+                self.assertIn("CONFIG_" + option, required)
+
+    def test_firewall_has_the_accelerator_chains(self):
+        base = (KERNEL_DIR.parent / "files/nftables.nft").read_text(encoding="utf-8")
+        for name in ("set vpn_accelerated {", "chain vpn_divert {", "chain vpn_accelerator_in {}",
+                     "chain vpn_accelerator_out {}", "jump vpn_accelerator_out"):
+            self.assertEqual(base.count(name), 1, name)
+        # Its packets are accepted before everything else from a tunnel is dropped.
+        self.assertLess(base.index('iifname "fwpoint*" jump vpn_accelerator_in'), base.index('iifname "fwpoint*" drop'))
+
     def test_committed_config_satisfies_all_reason_files(self):
         self.assertEqual(check_config(KERNEL_DIR / "config.x86_64", KERNEL_DIR), [])
 
