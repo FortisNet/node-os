@@ -215,10 +215,34 @@ Move London 02 first while London 01 is ready, then London 01.
 London 01 keeps its state on a separate volume. The native layout mounts the
 registry inside it, so PID 1 cannot unmount the volume when the host restarts.
 It writes all data out first, and ext4 replays its journal on the next boot.
-A restart of London 01 out of the native layout has not been tested yet.
+A restart of London 01 on 29 December 2026 confirmed this: it was back after
+23 seconds, and the node identity, registry and revocations were unchanged. A
+sudden power loss has not been tested on it.
 
 A kernel or PID 1 that fails before the startup script runs cannot undo the
 trial. Select the first boot entry in the provider console then.
+
+**Host program.** The gateway package does not contain the host program or the
+`fortis` command. Both hosts took them from Node OS `v0.13.0` on 29 December
+2026, which adds `fortis vpn accelerator`. To update them again:
+
+1. Download the x86-64 orchestrator archive of the release, check it with
+   `gh attestation verify` and compare `native-controller` with
+   `controller.manifest`. Take `image/files/fortis` from the same tag.
+2. Check what changed between the installed version and the new one. This way
+   replaces only these two files, so a release that also changes the key
+   service, the sandbox or PID 1 needs more.
+3. On the host, keep a copy of `/usr/libexec/fortis/native-controller` and
+   `/usr/sbin/fortis`. Write each new file next to the old one and rename it
+   into place. The gateway and the node keep running.
+4. Check `fortis vpn accelerator status`. The command is new at once, but the
+   running supervisor stays on the old program until the host restarts.
+5. With zero customers, restart the host. Check the node, the health report
+   and `fortis vpn accelerator status` again.
+
+London 02 restarted with the new program on 29 December 2026 and was healthy
+after 32 seconds with its identity, registry and revocations unchanged. London
+01 has the new files but has not restarted since.
 
 **Rehearsed on 29 December 2026** in an x86-64 virtual machine with the system
 files of London 02, throwaway keys and an unsigned build of FortisWire
