@@ -20,9 +20,11 @@ supervises registration.
 3. Reserve slot 32 on the issuer. The account publisher must supply its
    short-lived signed lease before the client can connect. Check monitor
    certificate validity and the publisher authorization deadline separately.
-   On 16 December 2026 the first London authorization was configured to end
-   at 00:00 UTC on 9 January 2027. Rotate before then. Removing or expiring
-   the authorization stops fresh health reports and withdraws discovery.
+   Both were renewed on 29 December 2026. The authorization ends at 02:49 UTC
+   on 28 April 2027. Rotate before then. Removing or expiring the
+   authorization stops fresh health reports and withdraws discovery. Read the
+   date in force from `VPN_MONITOR` in the environment of the running
+   publisher. The last systemd drop-in wins and older ones keep earlier dates.
 4. Run the monitor, then enable fortis-london-health.timer and
    fortis-london-recycle.timer. Confirm a fresh /run/fortiswire-health.json
    on the gateway. With three allocated customer slots the correct count is
@@ -97,8 +99,11 @@ for other platforms. Removing the file does not revoke granted access.
 The web host uses compose.pool.yaml after compose.london.yaml. The health
 timers are fortis-london-health.timer and fortis-london02-health.timer.
 The two monitors have different credentials on slot 32. **Renew both before
-9 January 2027 00:00 UTC**, when their staging publisher rules expire.
-Rotate certificate pins and the staging CA before their individual deadlines.
+28 April 2027 02:49 UTC**, when their staging publisher rules expire. The
+monitor certificates and the server certificates of both gateways end at
+02:50 UTC the same day, so rotate them together. No timer does this.
+The product device CA ends on 18 December 2027 and the staging CA on
+28 December 2029. Rotate certificate pins and both CAs before then.
 
 For rollback, stop new pool enrollment first. Preserve the current issuer
 database and revocations. Keep both relay routes and public pins until
