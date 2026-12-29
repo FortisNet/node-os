@@ -16,25 +16,39 @@ on:
         description: Full FortisWire commit on main
         required: true
         type: string
+      profile:
+        description: standard for images, london for the two London hosts
+        required: true
+        default: standard
+        type: choice
+        options: [standard, london]
   pull_request:
     paths:
       - '.github/workflows/sign-fortiswire-gateway.yml'
       - 'tools/fortiswire/build-gateway-package.sh'
       - 'image/stage-fortiswire.py'
+      - 'tools/fortiswire/discovery/receipt.cpp'
+      - 'tools/fortiswire/discovery/london/native-layout.sh'
 permissions:
   contents: read
 concurrency:
-  group: sign-fortiswire-gateway-${{ inputs.revision || github.ref }}
+  group: sign-fortiswire-gateway-${{ inputs.revision || github.ref }}-${{ inputs.profile }}
   cancel-in-progress: false
 env:
   # Pull requests build this commit and sign nothing.
-  REVISION: ${{ inputs.revision || 'e5ac9ce59f83c9dde21a7b9965fc7f289d6f60dd' }}
+  REVISION: ${{ inputs.revision || 'c6331422bde491c45d155d7340c02332f9665ba1' }}
 jobs:
   build:
     name: Build and check the gateway
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # A signing run has one profile, so its outputs are those of one job.
+    strategy:
+      matrix:
+        profile: ${{ fromJSON(github.event_name == 'pull_request' && '["standard","london"]' || format('["{0}"]', inputs.profile)) }}
+    env:
+      PROFILE: ${{ matrix.profile }}
     outputs:
       manifest: ${{ steps.check.outputs.manifest }}
       tag: ${{ steps.check.outputs.tag }}
@@ -63,7 +77,7 @@ jobs:
           git clone --quiet https://github.com/FortisNet/fortisauth.git fortisauth
           git -C fortisauth checkout --quiet --detach "$auth"
       - name: Build the package
-        run: sh node-os/tools/fortiswire/build-gateway-package.sh fortiswire fortisauth package
+        run: sh node-os/tools/fortiswire/build-gateway-package.sh fortiswire fortisauth package "$PROFILE"
       - name: Check the package the way an image build does
         id: check
         env:
@@ -71,6 +85,9 @@ jobs:
         run: |
           manifest=$(sha256sum package/SHA256SUMS | cut -d ' ' -f 1)
           tag=fortiswire-gateway-$(printf '%.12s' "$REVISION")
+          # The London package also depends on this repository's commit.
+          [ "$PROFILE" = standard ] ||
+            tag=fortiswire-gateway-london-$(printf '%.12s' "$REVISION")-$(git -C node-os rev-parse --short=12 HEAD)
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             [ "$GITHUB_EVENT_NAME" = pull_request ] ||
               { echo "$tag already exists. A signed gateway is never replaced." >&2; exit 1; }
@@ -85,7 +102,15 @@ jobs:
             openssl pkey -in trial.key -pubout -out release-public.pem
             openssl dgst -sha256 -sign trial.key -out package/SHA256SUMS.sig package/SHA256SUMS
             rm trial.key
-            python3 -B stage-fortiswire.py package staged "$manifest"
+            if [ "$PROFILE" = standard ]; then
+              python3 -B stage-fortiswire.py package staged "$manifest"
+            else
+              # The London gateway must never reach an image.
+              (cd package && sha256sum --strict -c SHA256SUMS && [ "$(cat PROFILE)" = london ])
+              if python3 -B stage-fortiswire.py package staged "$manifest"; then
+                echo 'An image build accepts the London package.' >&2; exit 1
+              fi
+            fi
           )
           [ "$(cat package/REVISION)" = "$REVISION" ]
           {
@@ -93,7 +118,7 @@ jobs:
             echo "tag=$tag"
           } >> "$GITHUB_OUTPUT"
           {
-            echo "## FortisWire gateway \`$REVISION\`, not signed"
+            echo "## FortisWire gateway \`$REVISION\`, $PROFILE, not signed"
             echo
             echo "FortisAuth commit \`$(cat package/FORTISAUTH_REVISION)\`. Manifest SHA-256 \`$manifest\`."
             echo
@@ -104,7 +129,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: gateway-package
+          name: gateway-package-${{ matrix.profile }}
           path: package/
           retention-days: 14
           if-no-files-found: error
@@ -130,7 +155,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: gateway-package
+          name: gateway-package-${{ inputs.profile }}
           path: package
       - name: Confirm these are the files that were checked
         run: |
@@ -153,9 +178,16 @@ jobs:
       - name: Publish the signed package
         env:
           GH_TOKEN: ${{ github.token }}
+          PROFILE: ${{ inputs.profile }}
         run: |
+          purpose='The FortisWire gateway for the x86-64 Node OS disk image'
+          note='This is an input for image builds, not a Node OS release. The gateway stays off until an operator sets it up.'
+          if [ "$PROFILE" = london ]; then
+            purpose='The FortisWire gateway for the two London hosts, with eight dedicated channels'
+            note='Do not use it in an image or on another host.'
+          fi
           {
-            echo "The FortisWire gateway for the x86-64 Node OS disk image, built from FortisNet/fortiswire \`$REVISION\` and signed with the release key. This is an input for image builds, not a Node OS release. The gateway stays off until an operator sets it up."
+            echo "$purpose, built from FortisNet/fortiswire \`$REVISION\` and signed with the release key. $note"
             echo
             echo '```'
             echo "source=https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
@@ -164,5 +196,5 @@ jobs:
             echo '```'
           } > notes.md
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
-            --title "FortisWire gateway $(printf '%.12s' "$REVISION")" --notes-file notes.md package/*
+            --title "FortisWire gateway $(printf '%.12s' "$REVISION"), $PROFILE" --notes-file notes.md package/*
           cat notes.md >> "$GITHUB_STEP_SUMMARY"

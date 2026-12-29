@@ -18,6 +18,8 @@ fortis firewall [IP [BEFORE]]  Show private source statistics or page through re
 fortis sandbox [status]    The sandbox for agent applications: limits, reservations and every job, as JSON
 fortis sandbox jobs|job ID|output ID [POSITION]   List jobs, show one, or print a job's kept output
 fortis sandbox stop ID|remove ID|doctor|recover   Stop a job, delete a finished one, or check the installation
+fortis vpn status|drain|resume|slots set N   Show or change how many customers the VPN gateway admits
+fortis vpn accelerator [status|on|off]   The VPN's TCP accelerator with BBR (default on)
 fortis releases            The releases the store offers, and which this host can run
 fortis fetch VERSION       Download and verify a release, without installing it
 fortis update VERSION      Install a downloaded release (or: fortis update FOLDER)

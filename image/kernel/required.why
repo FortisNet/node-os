@@ -42,6 +42,11 @@ CONFIG_NF_NAT	Generic connection translation for routed workloads
 CONFIG_NF_NAT_MASQUERADE	Generic dynamic uplink translation
 CONFIG_NFT_NAT	Generic nftables NAT chains
 CONFIG_NFT_MASQ	Generic nftables masquerading
+CONFIG_TCP_CONG_BBR	The FortisWire TCP accelerator sends with BBR and refuses to start without it
+CONFIG_NFT_TPROXY	image/kernel/vpn-firewall.hpp hands web connections to the TCP accelerator
+CONFIG_NFT_SOCKET	image/kernel/vpn-firewall.hpp recognises connections the TCP accelerator holds
+CONFIG_NFT_CONNLIMIT	image/kernel/vpn-firewall.hpp limits accelerated connections per customer
+CONFIG_IP_MULTIPLE_TABLES	The TCP accelerator routes the packets marked for it to the host
 CONFIG_NFT_LIMIT	image/files/nftables.nft rate limits incoming web requests
 CONFIG_TUN	Userspace IP tunnels including FortisWire require /dev/net/tun
 CONFIG_NET_UDP_TUNNEL	Keep generic kernel UDP tunnel infrastructure available

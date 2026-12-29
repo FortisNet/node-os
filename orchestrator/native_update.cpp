@@ -13,6 +13,7 @@
 #include "release_ledger.h"
 #include "sandbox_report.h"
 #include "update_plan.h"
+#include "vpn_accelerator.h"
 #include <arpa/inet.h>
 #include <fstream>
 #include <iostream>
@@ -3704,10 +3705,16 @@ int main(int argc, char** argv) {
     if (argc >= 3 && std::string_view(argv[2]) == "vpn") {
       if (argc == 4 && std::string_view(argv[3]) == "help") {
         std::cout << "fortis vpn status | stats | slots | slots set N | drain | resume\n"
+                     "fortis vpn accelerator [status | on | off]   TCP accelerator with BBR, on by default\n"
                      "N includes the reserved monitor where configured. Existing tunnels finish normally.\n";
         return 0;
       }
       Require(geteuid() == 0, "VPN administration requires root");
+      if (argc >= 4 && std::string_view(argv[3]) == "accelerator") {
+        Require(argc <= 5, "usage: fortis vpn accelerator [status|on|off]");
+        std::cout << fortis::host::Accelerator(argc == 5 ? argv[4] : "status") << '\n';
+        return 0;
+      }
       char program[] = "/usr/libexec/fortis/fortiswired";
       char command[] = "--capacity";
       Require(argc <= 6, "too many VPN arguments");

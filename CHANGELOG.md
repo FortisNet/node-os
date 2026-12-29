@@ -10,6 +10,34 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.13.0] - 2026-12-29
+
+Node OS images bundle signed FortisNet Node `0.0.11`.
+
+### Added
+
+- A TCP accelerator for the managed FortisWire gateway, on by default. It
+  speeds up web downloads for customers on lossy or distant connections.
+  `fortis vpn accelerator off` turns it off and `on` turns it on again,
+  without restarting the gateway.
+  [TCP accelerator](docs/fortiswire-managed-gateway.md#tcp-accelerator)
+- A signed package and a reversible script that move the two London VPN hosts
+  to the native gateway without replacing their disks.
+  [London runbook](tools/fortiswire/discovery/london/README.md#move-to-the-native-gateway)
+
+### Changed
+
+- The x86-64 disk image carries the signed FortisWire gateway built from
+  `c6331422`. Besides the TCP accelerator it brings live capacity management,
+  coordinated failover, up to 256 channels and a larger receive queue. The
+  gateway itself stays off until an operator sets it up.
+
+### Fixed
+
+- The FortisWire health receipt works on a native gateway. It looked for a
+  firewall table that only the older London layout has, so every report from a
+  native gateway was refused.
+
 ## [0.12.0] - 2026-12-27
 
 Node OS images bundle signed FortisNet Node `0.0.9`.
