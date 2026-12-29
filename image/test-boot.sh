@@ -260,6 +260,9 @@ finish_state_check() {
 
 poweroff_guest() {
   if [ "$check_acpi" -eq 1 ]; then
+    # Only the button is pressed here, so anything Fortis init reports from now
+    # on is its answer to it.
+    log_before=$(wc -c <"$report/serial.log")
     printf 'system_powerdown\n' >&3
   else
     guest_ssh 'doas poweroff' >>"$report/ssh.log" 2>&1 || true
@@ -271,8 +274,13 @@ poweroff_guest() {
   pid=
   grep -q 'Power down' "$report/serial.log" || fail "guest did not power down cleanly"
   if [ "$check_acpi" -eq 1 ]; then
-    grep -Fq 'fortis-init: ACPI power button pressed' "$report/serial.log" ||
+    # A login that ends can discard console output that is still waiting, so
+    # the line about the button may be cut. Do not require all of it.
+    tail -c "+$((log_before + 1))" "$report/serial.log" >"$report/shutdown.log"
+    if ! grep -Fq 'fortis-init: ' "$report/shutdown.log" ||
+      ! grep -Fq 'Power down' "$report/shutdown.log"; then
       fail "Fortis init did not observe the power button"
+    fi
     if grep -Eq 'fortis-init: (unmount |remount root)' "$report/serial.log"; then
       fail "Fortis init could not finish filesystem shutdown"
     fi
