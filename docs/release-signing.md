@@ -193,8 +193,9 @@ pins one. It stays off until an operator sets it up
 
 The two London hosts need a gateway with eight dedicated channels. Add
 `-f profile=london` to build that package. It also holds PID 1, the base
-firewall, the health receipt program and the script that moves a host to the
-native layout, all under one signature. Its release is named
+firewall, the health receipt program, the registration agent and the script that
+moves a host to the native layout, all under one signature. The agent comes from
+the node commit in `NODE_REVISION` of the workflow. Its release is named
 `fortiswire-gateway-london-<commit>-<Node OS commit>`. Do not pin it: an image
 build refuses it.
 

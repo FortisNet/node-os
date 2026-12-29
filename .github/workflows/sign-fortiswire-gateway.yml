@@ -37,6 +37,8 @@ concurrency:
 env:
   # Pull requests build this commit and sign nothing.
   REVISION: ${{ inputs.revision || 'c6331422bde491c45d155d7340c02332f9665ba1' }}
+  # The London package takes its registration agent from node release 0.0.11.
+  NODE_REVISION: de6456875bf50ea24e68e005e5666b8d94949bd8
 jobs:
   build:
     name: Build and check the gateway
@@ -76,8 +78,18 @@ jobs:
           )
           git clone --quiet https://github.com/FortisNet/fortisauth.git fortisauth
           git -C fortisauth checkout --quiet --detach "$auth"
+      - name: Check out the node release with the registration agent
+        if: matrix.profile == 'london'
+        run: |
+          git clone --quiet https://github.com/FortisNet/node.git node
+          git -C node merge-base --is-ancestor "$NODE_REVISION" origin/main ||
+            { echo 'The commit is not on node main.' >&2; exit 1; }
+          git -C node checkout --quiet --detach "$NODE_REVISION"
+          python3 -B node-os/tools/check_fortisauth.py
       - name: Build the package
-        run: sh node-os/tools/fortiswire/build-gateway-package.sh fortiswire fortisauth package "$PROFILE"
+        run: |
+          if [ "$PROFILE" = london ]; then set -- london node; else set -- standard; fi
+          sh node-os/tools/fortiswire/build-gateway-package.sh fortiswire fortisauth package "$@"
       - name: Check the package the way an image build does
         id: check
         env:
@@ -106,7 +118,8 @@ jobs:
               python3 -B stage-fortiswire.py package staged "$manifest"
             else
               # The London gateway must never reach an image.
-              (cd package && sha256sum --strict -c SHA256SUMS && [ "$(cat PROFILE)" = london ])
+              (cd package && sha256sum --strict -c SHA256SUMS && [ "$(cat PROFILE)" = london ] &&
+                [ "$(cat NODE_REVISION)" = "$NODE_REVISION" ])
               if python3 -B stage-fortiswire.py package staged "$manifest"; then
                 echo 'An image build accepts the London package.' >&2; exit 1
               fi

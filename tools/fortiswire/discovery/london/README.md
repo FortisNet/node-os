@@ -262,6 +262,31 @@ sudden power loss has not been tested on it.
 A kernel or PID 1 that fails before the startup script runs cannot undo the
 trial. Select the first boot entry in the provider console then.
 
+**Upgrade the package.** A newer London package takes the place of the installed
+one. The lease receiver, the registry and the saved boot files stay.
+
+1. Verify the package as in step 1 above. Copy it to `/opt/fw-native.next`, owned
+   by root with mode 0700.
+2. Stop `fortis-channels.service` on the controller, drain the host and wait for
+   zero customers.
+3. Run `sh /opt/fw-native.next/layout upgrade`. It checks both packages and
+   renames the directories. The running gateway is not touched. From here until
+   the next step every boot is the old chroot layout.
+4. Run `sh /opt/fw-native/layout arm`, restart, check the host and run `accept`,
+   as in steps 4 and 5 above. Resume the host and start the controller.
+5. If the trial fails, the host returns to the chroot layout. Run
+   `sh /opt/fw-native/layout undo`, then `arm`, restart and `accept`, to go back
+   to the package from before. It is kept in `/opt/fw-native.before`. Remove that
+   directory only when the upgrade has proved itself.
+
+Packages built after 29 December 2026 also load the accelerator's rules while it
+is off, so it can be turned on without a gateway restart. They bring the
+registration agent of node `0.0.11`, which sends the measurements to the
+directory, and add `psi=1` to the native boot entry for the pressure fields.
+[The layout test](../../native-layout-test.sh) covers the upgrade with stand-ins
+for the programs. Rehearse it in a virtual machine with the signed package before
+the first host.
+
 **Host program.** The gateway package does not contain the host program or the
 `fortis` command. Both hosts run them from Node OS `v0.14.0` since 29 December
 2026. `v0.13.0` added `fortis vpn accelerator` and `v0.14.0` the
