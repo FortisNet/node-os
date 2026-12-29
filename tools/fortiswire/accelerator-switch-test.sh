@@ -2,7 +2,7 @@
 # Exercise the TCP accelerator switch with real PID 1. The gateway, nft and the
 # boot job are stubs, so no kernel support or gateway package is needed.
 # With COVERAGE=1 it also fails unless the scenarios and the rules test reach
-# every line of vpn-firewall.hpp, of PID 1's forwarding and of the switch.
+# every line of vpn-firewall.hpp, of vpn_accelerator.h, of PID 1's forwarding and of the switch.
 set -eu
 cd "$(dirname "$0")/../.."
 image=${BUILDER:-fortis-kernel-toolchain-qualification:20261202}
@@ -39,7 +39,9 @@ STUB
   build 'g++ -std=c++23 -O0 --coverage -fPIE -static-pie -Wl,--wrap=reboot image/kernel/fortis-init.cpp /out/reboot.cpp -o /out/init
     wrap=; for call in fstat memfd_create lseek dup2 waitpid execl _exit; do wrap="$wrap -Wl,--wrap=$call"; done
     g++ -std=c++23 -O0 --coverage -DFORTIS_COVERAGE tests/vpn_firewall_rules_test.cpp $wrap -o /out/rules
-    /out/rules'
+    /out/rules
+    g++ -std=c++23 -O0 --coverage -Ilib tests/vpn_accelerator_test.cpp -o /out/switch
+    /out/switch'
 else
   build 'g++ -std=c++23 -Wall -Wextra -Wpedantic -Werror -Os -fPIE -static-pie image/kernel/fortis-init.cpp -o /out/init'
 fi
@@ -88,8 +90,9 @@ scenario() {
     touch $off; sleep 3; test "$(up)" = 1; test "$(started --gateway)" = 1
     rm $off; sleep 8; test "$(up)" = 2; test "$(started --gateway)" = 1' &
   a=$!
-  scenario 'turned off before the start' exit 'touch /etc/fortis/fortiswire.accelerator-off' '
-    test "$(rules)" = 0; test "$(up)" = 1; test "$(started --accelerate)" = 0' &
+  scenario 'turned off before the start, then on' exit 'touch /etc/fortis/fortiswire.accelerator-off' '
+    test "$(rules)" = 1; test "$(up)" = 1; test "$(started --accelerate)" = 0
+    rm $off; sleep 8; test "$(up)" = 2; test "$(started --gateway)" = 1' &
   b=$!
   scenario 'rejected rules keep the gateway up' exit 'touch /run/no-tproxy' '
     test "$(rules)" = 0; grep -q masquerade /run/rules
@@ -123,14 +126,14 @@ for job in $a $b $c $d $e $f $g $h $i; do wait "$job" || failed=1; done
 if test "${COVERAGE:-0}" = 1 && test "$failed" = 0; then
   # shellcheck disable=SC2016  # Expanded in the container.
   build 'cd /out && for file in *init*.gcno; do for run in coverage/*/; do cp "$file" "$run"; done; done
-    cd /src && gcov -t /out/coverage/*/*.gcda /out/*rules*.gcda 2>/dev/null >/out/report'
+    cd /src && gcov -t /out/coverage/*/*.gcda /out/*rules*.gcda /out/*switch*.gcda 2>/dev/null >/out/report'
   awk -F: '
     $3 == "Source" { file = $4; sub(/.*\//, "", file); part = 0; next }
     { line = $2 + 0; text = $0; sub(/^[^:]*:[^:]*:/, "", text) }
     !line { next }
     file == "fortis-init.cpp" && text ~ /^class Forwarding/ { part = 1 }
     file == "fortis-init.cpp" && text ~ /^};/ { part = 0 }
-    file != "vpn-firewall.hpp" && !(file == "fortis-init.cpp" && (part || text ~ /[aA]ccelerat/)) { next }
+    file != "vpn-firewall.hpp" && file != "vpn_accelerator.h" && !(file == "fortis-init.cpp" && (part || text ~ /[aA]ccelerat/)) { next }
     { count = $1; gsub(/[ *]/, "", count); key = file ":" line }
     count == "-" { next }
     { seen[key] = text }

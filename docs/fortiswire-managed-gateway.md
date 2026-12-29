@@ -41,7 +41,15 @@ It needs a gateway package built from FortisWire `c6331422` or later, which `ima
 
 PID 1 adds the rules with the gateway's other rules and runs `fortiswired --accelerate`. If the kernel or `nft` rejects these rules, the gateway starts without the accelerator.
 
-To turn it off, create the root-owned file `/etc/fortis/fortiswire.accelerator-off`. PID 1 stops the process within seconds, open accelerated connections break and new ones are forwarded. The rules stay loaded without effect until the gateway restarts. To turn it on again, remove the file. If the gateway started while the file existed, also restart the gateway by removing and restoring `/etc/fortis/fortiswire.enabled`.
+Turn it off or on with the operator command. The setting survives a restart, and neither direction restarts the gateway.
+
+```sh
+doas fortis vpn accelerator          # on or off, and whether it accepts connections
+doas fortis vpn accelerator off
+doas fortis vpn accelerator on
+```
+
+`off` creates the root-owned file `/etc/fortis/fortiswire.accelerator-off` and `on` removes it. PID 1 acts within seconds. When it is turned off, open accelerated connections break and new ones are forwarded. The rules stay loaded without effect. Hosts moved with the London package have an older PID 1: if their gateway started while the file existed, restart it after `on`.
 
 - **What is accelerated.** New TCP connections to ports 80 and 443 at public addresses, from an exact tunnel interface and address pair, up to 128 per tunnel address and 1,024 in total. DNS, UDP and QUIC are not touched.
 - **When it is full or stopped.** The `tproxy` rule needs a listener. Without one it does not match, and new connections take the normal forward path. The process closes its listener while it is full or while TCP memory on the host is short.
@@ -156,6 +164,7 @@ monitor SSH keys restricted to their existing commands.
 | `fortis vpn slots set 24` | Save a total limit of 24 and apply it to the next admission. |
 | `fortis vpn drain` | Pause new customer tunnels. Keep the saved limit. |
 | `fortis vpn resume` | Reopen admissions up to that limit. |
+| `fortis vpn accelerator [status\|on\|off]` | Show or change the [TCP accelerator](#tcp-accelerator). |
 | `fortis vpn available` | Print the number of additional customer tunnels the local limit permits. |
 
 **Capacity and listener count are separate.** Existing installations keep their saved limits. Unexpanded profiles support up to 32 listeners. With matching expanded gateway and account builds, place the provisioned ceiling in the root-owned registry file `app-channels.v1` as a decimal number with one trailing newline. A fresh expanded profile starts at up to 64, with a ceiling of 256 and one reserved monitor. Eight dedicated London channels leave 247 app places. A change to the provisioned ceiling requires a stop and start. Live admission adjustments within that ceiling do not.

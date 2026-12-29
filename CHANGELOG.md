@@ -10,11 +10,16 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.13.0] - 2026-12-29
+
+Node OS images bundle signed FortisNet Node `0.0.11`.
+
 ### Added
 
 - A TCP accelerator for the managed FortisWire gateway, on by default. It
   speeds up web downloads for customers on lossy or distant connections.
-  Create `/etc/fortis/fortiswire.accelerator-off` to turn it off.
+  `fortis vpn accelerator off` turns it off and `on` turns it on again,
+  without restarting the gateway.
   [TCP accelerator](docs/fortiswire-managed-gateway.md#tcp-accelerator)
 - A signed package and a reversible script that move the two London VPN hosts
   to the native gateway without replacing their disks.
