@@ -167,3 +167,57 @@ private destination denial, spoofed sources, NAT and established returns.
 The chroot has per-interface forwarding. Keep global forwarding disabled.
 Stage the ceiling in the chroot registry only after qualification. An absent
 file preserves 32. A change to the ceiling requires a rolling restart.
+
+### Move to the native gateway
+
+**Not done on either host yet.** The TCP accelerator needs the native gateway
+that PID 1 supervises. A published disk image is the wrong way to get it on
+these hosts:
+
+- Its gateway reserves three dedicated channels. With a customer in slots 4
+  to 8 it refuses the whole access list with `app slot collision`.
+- Replacing the disk erases the registry with its revocations and, on
+  London 02, the node identity.
+
+[native-layout.sh](native-layout.sh) moves a host in place. It adds a boot
+entry with the new PID 1 and leaves every old program where it is. The new
+programs are bind mounts that a boot of the old entry does not make. Both
+layouts use the registry in the chroot, so grants, revocations and the saved
+limit survive a move in either direction.
+
+Move London 02 first while London 01 is ready, then London 01.
+
+1. Build and sign the package with `profile=london`
+   ([signing](../../../../docs/release-signing.md#signing-the-fortiswire-gateway)).
+   Verify `SHA256SUMS.sig` with `image/release-public.pem` and compare the
+   manifest hash with the approved run.
+2. Stop `fortis-channels.service` on the controller, drain the host and wait
+   for zero customers.
+3. Copy the package to `/opt/fw-native`, owned by root with mode 0700. Make
+   `fortis-init`, `fortiswired` and `fortis-receipt` executable. Run
+   `sh /opt/fw-native/layout install /opt/fw-stage37-46794b6`. The directory
+   is the installed release whose lease receiver stays in use. Nothing
+   changes until the next boot.
+4. Run `layout arm` and restart. This boot is a trial. It selects the old
+   entry again before anything else, so a power cycle returns to the old
+   layout, and after 15 minutes without `accept` the host restarts into it.
+5. Check `layout status`, the node, `fortis vpn status`, two fresh ready
+   reports in the directory, one `fortiswired --accelerate` process, the lease
+   receiver and a real customer connection. Then run `layout accept`, resume
+   the host and start the controller.
+6. To go back at any time, drain, run `layout rollback` and restart.
+
+A kernel or PID 1 that fails before the startup script runs cannot undo the
+trial. Select the first boot entry in the provider console then.
+
+**Rehearsed on 29 December 2026** in an x86-64 virtual machine with the system
+files of London 02, throwaway keys and an unsigned build of FortisWire
+`c6331422`. Before, during and after the move the monitor, a customer in
+slot 7 and an app customer connected and downloaded 20 MB intact, private
+addresses stayed blocked and a health report was accepted. Revocations made in
+either layout held in the other. A gateway crash, the accelerator switch, a
+power cut, the timeout, `accept` and `rollback` behaved as described. The lease
+receiver took its files from the package then. It now comes from the installed
+release, which only [the layout test](../../native-layout-test.sh) covers, so
+repeat the rehearsal with the signed package. The machine had no node data and
+no route to the account service, and says nothing about speed.

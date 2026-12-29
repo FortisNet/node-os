@@ -16,6 +16,9 @@ their own history in the node repository.
   speeds up web downloads for customers on lossy or distant connections.
   Create `/etc/fortis/fortiswire.accelerator-off` to turn it off.
   [TCP accelerator](docs/fortiswire-managed-gateway.md#tcp-accelerator)
+- A signed package and a reversible script that move the two London VPN hosts
+  to the native gateway without replacing their disks.
+  [London runbook](tools/fortiswire/discovery/london/README.md#move-to-the-native-gateway)
 
 ### Changed
 
@@ -23,6 +26,12 @@ their own history in the node repository.
   `c6331422`. Besides the TCP accelerator it brings live capacity management,
   coordinated failover, up to 256 channels and a larger receive queue. The
   gateway itself stays off until an operator sets it up.
+
+### Fixed
+
+- The FortisWire health receipt works on a native gateway. It looked for a
+  firewall table that only the older London layout has, so every report from a
+  native gateway was refused.
 
 ## [0.12.0] - 2026-12-27
 
