@@ -20,9 +20,11 @@ supervises registration.
 3. Reserve slot 32 on the issuer. The account publisher must supply its
    short-lived signed lease before the client can connect. Check monitor
    certificate validity and the publisher authorization deadline separately.
-   On 16 December 2026 the first London authorization was configured to end
-   at 00:00 UTC on 9 January 2027. Rotate before then. Removing or expiring
-   the authorization stops fresh health reports and withdraws discovery.
+   Both were renewed on 29 December 2026. The authorization ends at 02:49 UTC
+   on 28 April 2027. Rotate before then. Removing or expiring the
+   authorization stops fresh health reports and withdraws discovery. Read the
+   date in force from `VPN_MONITOR` in the environment of the running
+   publisher. The last systemd drop-in wins and older ones keep earlier dates.
 4. Run the monitor, then enable fortis-london-health.timer and
    fortis-london-recycle.timer. Confirm a fresh /run/fortiswire-health.json
    on the gateway. With three allocated customer slots the correct count is
@@ -97,8 +99,11 @@ for other platforms. Removing the file does not revoke granted access.
 The web host uses compose.pool.yaml after compose.london.yaml. The health
 timers are fortis-london-health.timer and fortis-london02-health.timer.
 The two monitors have different credentials on slot 32. **Renew both before
-9 January 2027 00:00 UTC**, when their staging publisher rules expire.
-Rotate certificate pins and the staging CA before their individual deadlines.
+28 April 2027 02:49 UTC**, when their staging publisher rules expire. The
+monitor certificates and the server certificates of both gateways end at
+02:50 UTC the same day, so rotate them together. No timer does this.
+The product device CA ends on 18 December 2027 and the staging CA on
+28 December 2029. Rotate certificate pins and both CAs before then.
 
 For rollback, stop new pool enrollment first. Preserve the current issuer
 database and revocations. Keep both relay routes and public pins until
@@ -184,6 +189,16 @@ The guard recognizes the exact account controller probe. It reads a fixed
 set of counters and invokes the capacity adapter without interpreting shell
 input. Keep the probe in sync with account-page/src/channel-metrics.ts.
 
+On 29 December 2026 both hosts ran the same guard, SHA-256
+`d137658be5e0689b5a8ac2439762be92eb503e5febfc8254b6e2e6e62ec3cf03`. Alpine 3.24
+with GCC 15.2.0 on x86-64 rebuilt that exact file from the source here:
+
+```sh
+g++ -std=c++23 -O2 -static -s channel-guard.cpp -o channel-guard
+```
+
+Another compiler or C library version gives a different hash.
+
 The only write is a compare-and-set resize. For example, given revision 20
 and limit 48, revision 20 can request 32 or 64. A replay after the first
 write fails. The guard rejects jumps, limits over 64, extra arguments and
@@ -197,3 +212,89 @@ adapters on the drained host before changing the provisioned ceiling.
 Never copy capacity.v1 from another host. Resume only after the monitor,
 firewall and new publisher receipts agree. Recheck both peers and restart
 the controller in observation mode after a partial write.
+
+### Move to the native gateway
+
+**Both hosts moved on 29 December 2026**, London 02 first. The TCP accelerator needs the native gateway
+that PID 1 supervises. A published disk image is the wrong way to get it on
+these hosts:
+
+- Its gateway reserves three dedicated channels. With a customer in slots 4
+  to 8 it refuses the whole access list with `app slot collision`.
+- Replacing the disk erases the registry with its revocations and, on
+  London 02, the node identity.
+
+[native-layout.sh](native-layout.sh) moves a host in place. It adds a boot
+entry with the new PID 1 and leaves every old program where it is. The new
+programs are bind mounts that a boot of the old entry does not make. Both
+layouts use the registry in the chroot, so grants, revocations and the saved
+limit survive a move in either direction.
+
+Move London 02 first while London 01 is ready, then London 01.
+
+1. Build and sign the package with `profile=london`
+   ([signing](../../../../docs/release-signing.md#signing-the-fortiswire-gateway)).
+   Verify `SHA256SUMS.sig` with `image/release-public.pem` and compare the
+   manifest hash with the approved run.
+2. Stop `fortis-channels.service` on the controller, drain the host and wait
+   for zero customers.
+3. Copy the package to `/opt/fw-native`, owned by root with mode 0700. Make
+   `fortis-init`, `fortiswired` and `fortis-receipt` executable. Run
+   `sh /opt/fw-native/layout install /opt/fw-stage37-46794b6`. The directory
+   is the installed release whose lease receiver stays in use. Nothing
+   changes until the next boot.
+4. Run `layout arm` and restart. This boot is a trial. It selects the old
+   entry again before anything else, so a power cycle returns to the old
+   layout, and after 15 minutes without `accept` the host restarts into it.
+5. Check `layout status`, the node, `fortis vpn status`, two fresh ready
+   reports in the directory, one `fortiswired --accelerate` process, the lease
+   receiver and a real customer connection. Then run `layout accept`, resume
+   the host and start the controller.
+6. To go back at any time, drain, run `layout rollback` and restart.
+
+London 01 keeps its state on a separate volume. The native layout mounts the
+registry inside it, so PID 1 cannot unmount the volume when the host restarts.
+It writes all data out first, and ext4 replays its journal on the next boot.
+A restart of London 01 on 29 December 2026 confirmed this: it was back after
+23 seconds, and the node identity, registry and revocations were unchanged. A
+sudden power loss has not been tested on it.
+
+A kernel or PID 1 that fails before the startup script runs cannot undo the
+trial. Select the first boot entry in the provider console then.
+
+**Host program.** The gateway package does not contain the host program or the
+`fortis` command. Both hosts took them from Node OS `v0.13.0` on 29 December
+2026, which adds `fortis vpn accelerator`. To update them again:
+
+1. Download the x86-64 orchestrator archive of the release, check it with
+   `gh attestation verify` and compare `native-controller` with
+   `controller.manifest`. Take `image/files/fortis` from the same tag.
+2. Check what changed between the installed version and the new one. This way
+   replaces only these two files, so a release that also changes the key
+   service, the sandbox or PID 1 needs more.
+3. On the host, keep a copy of `/usr/libexec/fortis/native-controller` and
+   `/usr/sbin/fortis`. Write each new file next to the old one and rename it
+   into place. The gateway and the node keep running.
+4. Check `fortis vpn accelerator status`. The command is new at once, but the
+   running supervisor stays on the old program until the host restarts.
+5. Stop `fortis-channels.service` on the controller. With zero customers,
+   restart the host. Check the node, the health report and
+   `fortis vpn accelerator status` again, then start the controller. If it
+   keeps running, it sees a changed configuration, reports `operator-review`
+   and makes no more capacity changes until it is restarted.
+
+London 02 and then London 01 restarted with the new program on 29 December
+2026. Each was healthy after 32 seconds with its identity, registry and
+revocations unchanged.
+
+**Rehearsed on 29 December 2026** in an x86-64 virtual machine with the system
+files of London 02, throwaway keys and an unsigned build of FortisWire
+`c6331422`. Before, during and after the move the monitor, a customer in
+slot 7 and an app customer connected and downloaded 20 MB intact, private
+addresses stayed blocked and a health report was accepted. Revocations made in
+either layout held in the other. A gateway crash, the accelerator switch, a
+power cut, the timeout, `accept` and `rollback` behaved as described. The lease
+receiver took its files from the package then. It now comes from the installed
+release, which only [the layout test](../../native-layout-test.sh) covers, so
+repeat the rehearsal with the signed package. The machine had no node data and
+no route to the account service, and says nothing about speed.
