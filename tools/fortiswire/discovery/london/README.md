@@ -277,8 +277,11 @@ trial. Select the first boot entry in the provider console then.
    into place. The gateway and the node keep running.
 4. Check `fortis vpn accelerator status`. The command is new at once, but the
    running supervisor stays on the old program until the host restarts.
-5. With zero customers, restart the host. Check the node, the health report
-   and `fortis vpn accelerator status` again.
+5. Stop `fortis-channels.service` on the controller. With zero customers,
+   restart the host. Check the node, the health report and
+   `fortis vpn accelerator status` again, then start the controller. If it
+   keeps running, it sees a changed configuration, reports `operator-review`
+   and makes no more capacity changes until it is restarted.
 
 London 02 and then London 01 restarted with the new program on 29 December
 2026. Each was healthy after 32 seconds with its identity, registry and
