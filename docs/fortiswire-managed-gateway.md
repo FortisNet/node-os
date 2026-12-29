@@ -37,7 +37,7 @@ Run `python3 -B tools/fortiswire/firewall-test.py /path/to/fortiswired` with a n
 
 **Experimental, on by default for exit gateways.** Without it the gateway only forwards a customer's TCP connections. With it the gateway ends web connections (TCP 80 and 443) itself and opens a second connection to the website, so it can resend lost data quickly and use BBR on both halves. [How it works, tests and measurements](https://github.com/FortisNet/fortiswire/blob/main/docs/tcp-accelerator.md)
 
-The gateway package pinned in `image/fortiswire-gateway.conf` predates it. Until a newer package is pinned, the process exits at start, PID 1 tries again every five minutes and traffic is forwarded as before.
+It needs a gateway package built from FortisWire `c6331422` or later, which `image/fortiswire-gateway.conf` pins. With an older package the process exits at start, PID 1 tries again every five minutes and traffic is forwarded as before.
 
 PID 1 adds the rules with the gateway's other rules and runs `fortiswired --accelerate`. If the kernel or `nft` rejects these rules, the gateway starts without the accelerator.
 
