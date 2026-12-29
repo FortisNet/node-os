@@ -26,8 +26,8 @@ using namespace std::chrono_literals;
 
 enum class StartAfter { Immediate, Mounts, Setup, Sandbox, Gateway, Accelerator, Registration };
 
-// Off by default. Read when the gateway starts, like its firewall profile.
-constexpr const char *kAccelerator = "/etc/fortis/fortiswire.accelerator";
+// The TCP accelerator is on unless this file exists.
+constexpr const char *kAcceleratorOff = "/etc/fortis/fortiswire.accelerator-off";
 
 struct Service {
   const char *name;
@@ -71,7 +71,10 @@ void Reap(auto &services, bool &booted) {
     for (auto &service : services) {
       if (service.pid != pid) continue;
       service.pid = 0;
-      service.restart = Clock::now() + 5s;
+      // An older gateway package has no accelerator and fails at once. Traffic
+      // is forwarded meanwhile, so there is no hurry to try again.
+      const bool failed = WIFEXITED(status) && WEXITSTATUS(status) != 0;
+      service.restart = Clock::now() + (service.after == StartAfter::Accelerator && failed ? 300s : 5s);
       if (&service == &services.front() && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
         booted = true;
       } else {
@@ -129,11 +132,10 @@ class Forwarding {
   bool Prepare() {
     if (installed_ || owned_) return false;  // Previous cleanup must finish.
     try {
-      const auto rules = vpn_firewall::Render(
-          vpn_firewall::Read("/var/lib/fortis/fortiswire/gateway.conf"),
-          vpn_firewall::Read("/etc/fortis/fortiswire.firewall", "eth0 web"),
-          vpn_firewall::Read("/var/lib/fortis/fortiswire/app-channels.v1", ""),
-          vpn_firewall::Layout::Native, access(kAccelerator, F_OK) == 0);
+      const auto config = vpn_firewall::Read("/var/lib/fortis/fortiswire/gateway.conf");
+      const auto profile = vpn_firewall::Read("/etc/fortis/fortiswire.firewall", "eth0 web");
+      const auto channels = vpn_firewall::Read("/var/lib/fortis/fortiswire/app-channels.v1", "");
+      const auto rules = vpn_firewall::Render(config, profile, channels);
       if (rules.empty()) return true;  // Private links have no exit policy.
       std::ifstream current(kPath);
       char value = 0;
@@ -141,7 +143,13 @@ class Forwarding {
       // Even a lost reply could follow a successful commit. On failure
       // remove the dedicated rules before trying to start another worker.
       installed_ = true;
-      if (!vpn_firewall::Apply(rules) || (value == '0' && !Write("1"))) {
+      if (access(kAcceleratorOff, F_OK) != 0) {
+        accelerated_ = vpn_firewall::Apply(
+            vpn_firewall::Render(config, profile, channels, vpn_firewall::Layout::Native, true));
+        // The gateway must also work where these rules do not load.
+        if (!accelerated_) std::fputs("fortis-init: starting without the TCP accelerator\n", stderr);
+      }
+      if ((!accelerated_ && !vpn_firewall::Apply(rules)) || (value == '0' && !Write("1"))) {
         std::fputs("fortis-init: VPN firewall or forwarding failed\n", stderr);
         Release();
         return false;
@@ -153,7 +161,9 @@ class Forwarding {
       return false;
     }
   }
+  bool Accelerated() const { return accelerated_; }
   void Release() {
+    accelerated_ = false;
     if (owned_ && Write("0")) owned_ = false;
     if (installed_) {
       installed_ = !vpn_firewall::Apply(vpn_firewall::Clear);
@@ -163,6 +173,7 @@ class Forwarding {
 
  private:
   bool installed_ = false;
+  bool accelerated_ = false;
   static constexpr const char *kPath = "/proc/sys/net/ipv4/ip_forward";
   static bool Write(const char *value) {
     const int fd = open(kPath, O_WRONLY | O_CLOEXEC);
@@ -259,7 +270,8 @@ int main() {
         const bool accelerator = service.after == StartAfter::Accelerator;
         if ((service.after == StartAfter::Gateway || registration || accelerator) &&
             (!booted || access("/etc/fortis/fortiswire.enabled", F_OK) != 0 ||
-             (accelerator && (!gateway_running || access(kAccelerator, F_OK) != 0)) ||
+             (accelerator &&
+              (!gateway_running || !forwarding.Accelerated() || access(kAcceleratorOff, F_OK) == 0)) ||
              (registration &&
               (!gateway_running || access("/etc/fortis/registration.json", R_OK) != 0 ||
                access("/run/fortis-keys/node.sock", F_OK) != 0)) ||

@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
     }
     assert(Apply(rules));
   }
-  // The accelerator is opt in and unavailable on the older London layout.
+  // PID 1 asks for the accelerator. It is unavailable on the older London layout.
   assert(Render(config, "eth0 web", "").find("tproxy") == string::npos);
   try {
     (void)Render(config, "eth0 web", "", Layout::LondonChroot, true);

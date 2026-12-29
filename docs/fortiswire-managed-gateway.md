@@ -35,11 +35,13 @@ Run `python3 -B tools/fortiswire/firewall-test.py /path/to/fortiswired` with a n
 
 ## TCP accelerator
 
-**Experimental, off by default.** Normally the gateway only forwards a customer's TCP connections. With the accelerator it ends web connections (TCP 80 and 443) itself and opens a second connection to the website, so it can resend lost data quickly and use BBR on both halves. [How it works, tests and measurements](https://github.com/FortisNet/fortiswire/blob/main/docs/tcp-accelerator.md)
+**Experimental, on by default for exit gateways.** Without it the gateway only forwards a customer's TCP connections. With it the gateway ends web connections (TCP 80 and 443) itself and opens a second connection to the website, so it can resend lost data quickly and use BBR on both halves. [How it works, tests and measurements](https://github.com/FortisNet/fortiswire/blob/main/docs/tcp-accelerator.md)
 
-The gateway package pinned in `image/fortiswire-gateway.conf` predates it. Until a newer package is pinned, the process exits at start and traffic is forwarded as before.
+The gateway package pinned in `image/fortiswire-gateway.conf` predates it. Until a newer package is pinned, the process exits at start, PID 1 tries again every five minutes and traffic is forwarded as before.
 
-To turn it on, create the root-owned file `/etc/fortis/fortiswire.accelerator`, then restart the gateway by removing and restoring `/etc/fortis/fortiswire.enabled`. PID 1 adds the rules with the gateway's other rules and runs `fortiswired --accelerate`. Remove the file and restart the gateway to turn it off. Removing the file alone stops the process, and new connections are forwarded. Open accelerated connections break either way.
+PID 1 adds the rules with the gateway's other rules and runs `fortiswired --accelerate`. If the kernel or `nft` rejects these rules, the gateway starts without the accelerator.
+
+To turn it off, create the root-owned file `/etc/fortis/fortiswire.accelerator-off`. PID 1 stops the process within seconds, open accelerated connections break and new ones are forwarded. The rules stay loaded without effect until the gateway restarts. To turn it on again, remove the file. If the gateway started while the file existed, also restart the gateway by removing and restoring `/etc/fortis/fortiswire.enabled`.
 
 - **What is accelerated.** New TCP connections to ports 80 and 443 at public addresses, from an exact tunnel interface and address pair, up to 128 per tunnel address and 1,024 in total. DNS, UDP and QUIC are not touched.
 - **When it is full or stopped.** The `tproxy` rule needs a listener. Without one it does not match, and new connections take the normal forward path. The process closes its listener while it is full or while TCP memory on the host is short.
@@ -49,6 +51,8 @@ To turn it on, create the root-owned file `/etc/fortis/fortiswire.accelerator`, 
 - **Accounting.** Accelerated connections do not pass the counters in `vpn_forward` and `vpn_egress`. Look at `vpn_divert` and `vpn_accelerator_out` as well.
 
 The older standalone and chroot layouts do not support it.
+
+Run `sh tools/fortiswire/accelerator-switch-test.sh` after changing the switch. It uses the real PID 1 with stub programs.
 
 ## Authenticated roaming
 

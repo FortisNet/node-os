@@ -12,9 +12,9 @@ their own history in the node repository.
 
 ### Added
 
-- An optional TCP accelerator for the managed FortisWire gateway, off by
-  default. It speeds up web downloads for customers on lossy or distant
-  connections. It needs a gateway package that includes it: the pinned one
+- A TCP accelerator for the managed FortisWire gateway, on by default. It
+  speeds up web downloads for customers on lossy or distant connections.
+  Create `/etc/fortis/fortiswire.accelerator-off` to turn it off. It needs a gateway package that includes it: the pinned one
   does not yet. [TCP accelerator](docs/fortiswire-managed-gateway.md#tcp-accelerator)
 
 ## [0.12.0] - 2026-12-27

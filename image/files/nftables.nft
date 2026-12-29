@@ -40,7 +40,7 @@ table inet fortis {
   chain vpn_listen {}
   chain vpn_egress {}
   chain vpn_forward {}
-  # Empty unless the TCP accelerator is enabled. Then new web connections from
+  # Empty while the TCP accelerator is off. Then new web connections from
   # the tunnels go to its local listener, up to a limit per tunnel address.
   set vpn_accelerated {
     type ipv4_addr
