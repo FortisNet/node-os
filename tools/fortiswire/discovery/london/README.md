@@ -263,8 +263,9 @@ A kernel or PID 1 that fails before the startup script runs cannot undo the
 trial. Select the first boot entry in the provider console then.
 
 **Host program.** The gateway package does not contain the host program or the
-`fortis` command. Both hosts took them from Node OS `v0.13.0` on 29 December
-2026, which adds `fortis vpn accelerator`. To update them again:
+`fortis` command. Both hosts run them from Node OS `v0.14.0` since 29 December
+2026. `v0.13.0` added `fortis vpn accelerator` and `v0.14.0` the
+[measurements](../../../../docs/observability.md). To update them again:
 
 1. Download the x86-64 orchestrator archive of the release, check it with
    `gh attestation verify` and compare `native-controller` with
@@ -272,20 +273,33 @@ trial. Select the first boot entry in the provider console then.
 2. Check what changed between the installed version and the new one. This way
    replaces only these two files, so a release that also changes the key
    service, the sandbox or PID 1 needs more.
-3. On the host, keep a copy of `/usr/libexec/fortis/native-controller` and
+3. Stop `fortis-channels.service` on the controller. If it keeps running
+   during a restart, it sees a changed configuration, reports
+   `operator-review` and makes no more capacity changes until it is restarted.
+4. Start with London 02 while London 01 is ready. Keep a copy of
+   `/usr/libexec/fortis/native-controller` and, if it changed,
    `/usr/sbin/fortis`. Write each new file next to the old one and rename it
-   into place. The gateway and the node keep running.
-4. Check `fortis vpn accelerator status`. The command is new at once, but the
-   running supervisor stays on the old program until the host restarts.
-5. Stop `fortis-channels.service` on the controller. With zero customers,
-   restart the host. Check the node, the health report and
-   `fortis vpn accelerator status` again, then start the controller. If it
-   keeps running, it sees a changed configuration, reports `operator-review`
-   and makes no more capacity changes until it is restarted.
+   into place. The gateway and the node keep running, and the running
+   supervisor stays on the old program until the host restarts.
+5. With zero customers, restart the host. Check the node, the health report,
+   `fortis vpn accelerator status` and that the identity and registry are
+   unchanged. `/run/fortis-observations/recorder-health.json` must show
+   `"trusted":1` and no errors. It is refreshed once a minute.
+6. Repeat steps 4 and 5 on London 01, then start the controller. Its journal
+   must show decisions again, not only a running service.
 
-London 02 and then London 01 restarted with the new program on 29 December
-2026. Each was healthy after 32 seconds with its identity, registry and
-revocations unchanged.
+To go back, put the saved files back the same way and restart the host with the
+controller stopped.
+
+The update to `v0.14.0` followed these steps. London 02 was healthy 32 seconds
+after its restart and London 01 after 34, with identity, registry and
+revocations unchanged. The update to `v0.13.0` earlier that day did not stop the
+controller, which then stopped making changes. Going back was tested only on
+copies of the files.
+
+Two parts of the measurements are missing on these hosts. The registration agent
+from the gateway package is older and does not send the summary to the
+directory. The boot entries lack `psi=1`, so the pressure fields stay empty.
 
 **Rehearsed on 29 December 2026** in an x86-64 virtual machine with the system
 files of London 02, throwaway keys and an unsigned build of FortisWire
