@@ -36,12 +36,12 @@ extern "C" void __gcov_dump();
 extern "C" int __wrap_reboot(int) { __gcov_dump(); _exit(0); }
 STUB
   # shellcheck disable=SC2016  # Expanded in the container.
-  build 'g++ -std=c++23 -O0 --coverage -static-pie -Wl,--wrap=reboot image/kernel/fortis-init.cpp /out/reboot.cpp -o /out/init
+  build 'g++ -std=c++23 -O0 --coverage -fPIE -static-pie -Wl,--wrap=reboot image/kernel/fortis-init.cpp /out/reboot.cpp -o /out/init
     wrap=; for call in fstat memfd_create lseek dup2 waitpid execl _exit; do wrap="$wrap -Wl,--wrap=$call"; done
     g++ -std=c++23 -O0 --coverage -DFORTIS_COVERAGE tests/vpn_firewall_rules_test.cpp $wrap -o /out/rules
     /out/rules'
 else
-  build 'g++ -std=c++23 -Wall -Wextra -Wpedantic -Werror -Os -static-pie image/kernel/fortis-init.cpp -o /out/init'
+  build 'g++ -std=c++23 -Wall -Wextra -Wpedantic -Werror -Os -fPIE -static-pie image/kernel/fortis-init.cpp -o /out/init'
 fi
 
 # scenario NAME MODE SETUP CHECK [DOCKER OPTION]...
