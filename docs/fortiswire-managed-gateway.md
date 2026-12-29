@@ -52,7 +52,7 @@ To turn it off, create the root-owned file `/etc/fortis/fortiswire.accelerator-o
 
 The older standalone and chroot layouts do not support it.
 
-Run `sh tools/fortiswire/accelerator-switch-test.sh` after changing the switch. It uses the real PID 1 with stub programs.
+Run `COVERAGE=1 sh tools/fortiswire/accelerator-switch-test.sh` after changing the rules or the switch. It uses the real PID 1 with stub programs and fails if a line of them is not tested. `tests/vpn_firewall_rules_test.cpp` compares the rules word for word, and `required.why` keeps BBR in the kernel.
 
 ## Authenticated roaming
 

@@ -147,7 +147,9 @@ class Forwarding {
         accelerated_ = vpn_firewall::Apply(
             vpn_firewall::Render(config, profile, channels, vpn_firewall::Layout::Native, true));
         // The gateway must also work where these rules do not load.
-        if (!accelerated_) std::fputs("fortis-init: starting without the TCP accelerator\n", stderr);
+        if (!accelerated_) {
+          std::fputs("fortis-init: starting without the TCP accelerator\n", stderr);
+        }
       }
       if ((!accelerated_ && !vpn_firewall::Apply(rules)) || (value == '0' && !Write("1"))) {
         std::fputs("fortis-init: VPN firewall or forwarding failed\n", stderr);
