@@ -14,8 +14,15 @@ their own history in the node repository.
 
 - A TCP accelerator for the managed FortisWire gateway, on by default. It
   speeds up web downloads for customers on lossy or distant connections.
-  Create `/etc/fortis/fortiswire.accelerator-off` to turn it off. It needs a gateway package that includes it: the pinned one
-  does not yet. [TCP accelerator](docs/fortiswire-managed-gateway.md#tcp-accelerator)
+  Create `/etc/fortis/fortiswire.accelerator-off` to turn it off.
+  [TCP accelerator](docs/fortiswire-managed-gateway.md#tcp-accelerator)
+
+### Changed
+
+- The x86-64 disk image carries the signed FortisWire gateway built from
+  `c6331422`. Besides the TCP accelerator it brings live capacity management,
+  coordinated failover, up to 256 channels and a larger receive queue. The
+  gateway itself stays off until an operator sets it up.
 
 ## [0.12.0] - 2026-12-27
 
