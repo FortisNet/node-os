@@ -1,12 +1,13 @@
 #!/usr/bin/env sh
 # Build the x86-64 FortisWire gateway package from checked out sources.
 #
-#   build-gateway-package.sh FORTISWIRE_CHECKOUT FORTISAUTH_CHECKOUT NEW_OUTPUT [london]
+#   build-gateway-package.sh FORTISWIRE_CHECKOUT FORTISAUTH_CHECKOUT NEW_OUTPUT [london NODE_CHECKOUT]
 #
 # "london" builds for the two London hosts. They reserve eight dedicated
 # channels instead of three, and move to the native gateway in place, so their
-# package also has PID 1, the base firewall, the health receipt program and
-# native-layout.sh. An image build refuses these extra files.
+# package also has PID 1, the base firewall, the health receipt program, the
+# registration agent of the node repository and native-layout.sh. An image
+# build refuses these extra files.
 #
 # This follows the FortisWire "Static Linux gateway" workflow. The result is
 # unsigned: only "Sign FortisWire gateway" signs a package for images.
@@ -15,14 +16,15 @@ profile=${4:-standard}
 flags=
 case "$#:$profile" in
   3:standard | 4:standard) ;;
-  4:london) flags=-DFW_LONDON_PIN_MIGRATION ;;
-  *) sed -n '2,12p' "$0" >&2; exit 2 ;;
+  5:london) flags=-DFW_LONDON_PIN_MIGRATION ;;
+  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
 esac
 tools=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 source=$(CDPATH='' cd -- "$1" && pwd)
 auth=$(CDPATH='' cd -- "$2" && pwd)
 mkdir -- "$3"
 output=$(CDPATH='' cd -- "$3" && pwd)
+if [ "$profile" = london ]; then node=$(CDPATH='' cd -- "$5" && pwd); fi
 jobs=$(nproc)
 cd "$source"
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
@@ -52,12 +54,19 @@ git -C "$auth" rev-parse HEAD > "$output/FORTISAUTH_REVISION"
 git rev-parse HEAD > "$output/REVISION"
 extra=
 if [ "$profile" = london ]; then
-  extra='fortis-init fortis-receipt nftables.nft layout NODE_OS_REVISION PROFILE'
+  extra='fortis-init fortis-receipt fortis-register nftables.nft layout NODE_OS_REVISION NODE_REVISION PROFILE'
   node_os=$(CDPATH='' cd -- "$tools/../.." && pwd)
   g++ -std=c++23 -Wall -Wextra -Wpedantic -Werror -Os -static-pie -fPIE -fstack-protector-strong \
     -Wl,-z,relro,-z,now -s "$node_os/image/kernel/fortis-init.cpp" -o "$output/fortis-init"
   g++ -std=c++23 -Wall -Wextra -Werror -Os -static -s "$tools/discovery/receipt.cpp" -o "$output/fortis-receipt"
   "$output/fortis-receipt" --self-test
+  # The agent uses the identity library of this repository.
+  registration=$(mktemp -d)
+  make -C "$node/service-registration" "-j$jobs" package NODE_OS="$node_os" OUT="$registration/package"
+  make -C "$node/service-registration" "-j$jobs" test NODE_OS="$node_os" BUILD="$registration/package/build"
+  cp "$registration/package/fortis-register" "$output/fortis-register"
+  rm -r "$registration"
+  git -C "$node" rev-parse HEAD > "$output/NODE_REVISION"
   cp "$node_os/image/files/nftables.nft" "$output/nftables.nft"
   cp "$tools/discovery/london/native-layout.sh" "$output/layout"
   git -C "$node_os" rev-parse HEAD > "$output/NODE_OS_REVISION"

@@ -6,6 +6,9 @@
 #   layout arm         start the native layout once, on the next boot
 #   layout accept      keep the native layout for every boot
 #   layout rollback    start the old layout on every following boot
+#   layout upgrade     put the package this script came with in the place of the
+#                      installed one. Then "arm" and "accept" it like the first
+#   layout undo        put the package from before the upgrade back
 #   layout status      show the running layout and the default boot entry
 #
 # vm-start.sh also calls "native", "early" and "boot". Install this file with
@@ -13,9 +16,15 @@
 # native programs are bind mounts that a boot of the old entry does not make.
 # Both layouts use the one registry in the chroot, so grants, revocations and
 # capacity survive a move in either direction.
+#
+# An upgrade renames whole directories, so the running programs keep their
+# files. From before the first rename until "arm", every boot is the old layout,
+# which needs nothing from this directory.
 set -eu
 umask 077
 base=/opt/fw-native
+next=/opt/fw-native.next
+before=/opt/fw-native.before
 old=/opt/fw-london
 registry=var/lib/fortis/fortiswire
 bin=/usr/libexec/fortis
@@ -34,6 +43,43 @@ choose() {
   sed "s/^default_entry: .*/default_entry: $1/" "$limine" >"$limine.new"
   grep -qx "default_entry: $1" "$limine.new" || fail 'cannot select a boot entry'
   replace "$limine.new" "$limine"
+}
+# Leaves the old layout as the choice for every boot.
+choose_old() { boot_disk; choose "$(cat "$base/previous/entry")"; rm -f "$base/accepted"; sync; }
+
+upgrade_layout() {
+  native || fail 'the native layout is not running'
+  test -e "$base/accepted" || fail 'accept the installed package first'
+  test "$(cd "$(dirname "$0")" && pwd)" = "$next" || fail "unpack the new package as $next and run its own layout script"
+  (cd "$next" && sha256sum -c SHA256SUMS >/dev/null) || fail 'the package is damaged'
+  verify || fail 'the installed package is damaged'
+  test ! -e "$before" || fail "$before exists, remove it first"
+  for used in previous receiver accepted; do
+    test ! -e "$next/$used" || fail 'the new package was used before'
+  done
+  # A download has no executable bits, and PID 1 needs them to start.
+  chmod 755 "$next/fortis-init" "$next/fortiswired" "$next/fortis-receipt" "$next/fortis-register"
+  cp -Rp "$base/previous" "$base/receiver" "$base/receiver.sha256" "$next/"
+  (cd "$next" && sha256sum -c receiver.sha256 >/dev/null) || fail 'the lease receiver was not copied'
+  choose_old
+  # The kernel records CPU, memory and disk pressure only when asked.
+  sed '/ fortiswire\.layout=native /{/ psi=1/!s/$/ psi=1/;}' "$limine" >"$limine.new"
+  replace "$limine.new" "$limine"
+  mv "$base" "$before"
+  mv "$next" "$base"
+  sync
+  echo 'upgraded, the old layout is the default until "arm"'
+}
+
+undo_upgrade() {
+  test -e "$before/previous/entry" || fail 'there is no package from before an upgrade'
+  test ! -e "$next" || fail "$next exists, remove it first"
+  choose_old
+  mv "$base" "$next"
+  mv "$before" "$base"
+  rm -f "$base/accepted"
+  sync
+  echo 'the package from before is back, the old layout is the default until "arm"'
 }
 
 install_layout() {
@@ -75,7 +121,7 @@ install_layout() {
   line=$(echo "$line" | sed "s#init=$bin/fortis-init#init=$base/fortis-init#")
   {
     cat "$limine"
-    printf '\n/FortisWire native\n    protocol: linux\n    path: %s\n    cmdline: %s fortiswire.layout=native panic=30\n' "$path" "$line"
+    printf '\n/FortisWire native\n    protocol: linux\n    path: %s\n    cmdline: %s fortiswire.layout=native panic=30 psi=1\n' "$path" "$line"
   } >"$limine.new"
   grep -c '^/' "$limine.new" >"$base/previous/native-entry"
   # The old layout ignores this file.
@@ -106,6 +152,8 @@ boot() {
   # The issuer and the lease receiver enter the chroot for one command.
   mount -o bind "$base/fortiswired" "$old/fortiswired"
   mount -o bind "$base/fortis-receipt" "$bin/fortis-receipt"
+  # PID 1 starts the registration agent after the first health report.
+  mount -o bind "$base/fortis-register" "$bin/fortis-register"
   # PID 1 starts the gateway when this script ends. Until this mount the
   # path holds the capacity adapter, which cannot start a gateway.
   mount -o bind "$base/fortiswired" "$bin/fortiswired"
@@ -135,12 +183,13 @@ case "${1:-}" in
     native || fail 'the native layout is not running'
     boot_disk; choose "$(cat "$base/previous/native-entry")"; touch "$base/accepted"; sync; echo accepted ;;
   rollback)
-    boot_disk; choose "$(cat "$base/previous/entry")"; rm -f "$base/accepted"; sync
-    echo 'the next boot is the old layout' ;;
+    choose_old; echo 'the next boot is the old layout' ;;
+  upgrade) upgrade_layout ;;
+  undo) undo_upgrade ;;
   status)
     boot_disk
     if native; then echo native; else echo chroot; fi
     echo "default entry $(default_entry)"
     if test -e "$base/accepted"; then echo accepted; fi ;;
-  *) sed -n '2,9p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,12p' "$0" >&2; exit 2 ;;
 esac
