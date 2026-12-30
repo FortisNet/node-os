@@ -1,6 +1,7 @@
 #pragma once
 #include "native_control_support.h"
 #include "observation_health.h"
+#include "transport_observation.h"
 #include <deque>
 #include <iomanip>
 #include <utility>
@@ -87,6 +88,7 @@ class Recorder {
   Number last_probe_ = 0;
   Bucket completed_;
   WorkerBaseline previous_worker_;
+  TransportObservation transport_;
   Number errors_{}, last_checkpoint_{}, last_rtt_{-1}, last_incident_{}, capture_until_{}, previous_ready_{-1};
   std::deque<std::pair<Number, std::string>> recent_;
   std::string capture_;
@@ -378,6 +380,23 @@ class Recorder {
         std::istringstream classes(Read(state / "session-counts.v1", 640));
         sessions(row, now, classes, &previous_worker_);
       } catch (const std::exception&) { /* no coordinated pool */
+      }
+    }
+    if (!enabled) {
+      transport_.reset();
+    } else {
+      // Separate from the signed host schema and the history retention budget.
+      // A legacy gateway may have no transport file at all.
+      try {
+        if (auto sample = transport_.sample(now, Read(state / "transport-counts.v1", 768))) {
+          attempt([&] {
+            const auto folder = run / "fortis-transport";
+            fs::create_directories(folder);
+            const auto file = folder / TransportObservation::filename(transport_.stamp());
+            AtomicFile(file, *sample, 0600, false);
+          });
+        }
+      } catch (const std::exception&) { /* optional diagnostics unavailable */
       }
     }
     row[MinLimit] = row[Limit];
