@@ -3752,22 +3752,21 @@ int main(int argc, char** argv) {
     // dedicated command, without taking the node update lock or restarting it.
     if (argc >= 3 && std::string_view(argv[2]) == "vpn") {
       if (argc == 4 && std::string_view(argv[3]) == "help") {
-        std::cout << "fortis vpn status | stats | protocol | transport [history] | slots | slots set N | drain | resume\n"
-                     "fortis vpn accelerator [status | on | off]   TCP accelerator with BBR, on by default\n"
-                     "N includes the reserved monitor where configured. Existing tunnels finish normally.\n";
+        std::cout
+            << "fortis vpn status | stats | protocol | transport [history] | slots | slots set N | drain | resume\n"
+               "fortis vpn accelerator [status | on | off]   TCP accelerator with BBR, on by default\n"
+               "N includes the reserved monitor where configured. Existing tunnels finish normally.\n";
         return 0;
       }
       Require(geteuid() == 0, "VPN administration requires root");
       if (argc >= 4 && std::string_view(argv[3]) == "transport") {
         Require(argc == 4 || (argc == 5 && std::string_view(argv[4]) == "history"),
                 "usage: fortis vpn transport [history]");
-        std::cout << fortis::observations::TransportObservation::report(std::time(nullptr), argc == 5,
-            [](const std::string& name) {
+        std::cout << fortis::observations::TransportObservation::report(
+            std::time(nullptr), argc == 5, [](const std::string& name) {
               try {
                 return Read("/run/fortis-transport/" + name, 2048);
-              } catch (const std::exception&) {
-                return std::string{};
-              }
+              } catch (const std::exception&) { return std::string{}; }
             });
         return 0;
       }

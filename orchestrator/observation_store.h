@@ -396,7 +396,8 @@ class Recorder {
             AtomicFile(file, *sample, 0600, false);
           });
         }
-      } catch (const std::exception&) { /* optional diagnostics unavailable */ }
+      } catch (const std::exception&) { /* optional diagnostics unavailable */
+      }
     }
     row[MinLimit] = row[Limit];
     if (row[Ready] >= 0) {
