@@ -152,11 +152,11 @@ class NativeIssuer(unittest.TestCase):
         self.call(req,ok=False)
 
     def test_pool_retirement(self):
-        backup="138.68.172.190"
+        backup="1.1.1.1"
         (self.root/"backups").mkdir()
         (self.root/"backups"/(backup+".ip")).write_text("127.0.0.1")
         (self.root/"failover.json").write_text(json.dumps(dict(primary="127.0.0.1",
-            backups=[backup],location="London, UK")))
+            backups=[backup],location="Paris, FR")))
         (self.root/"backups"/(backup+".pem")).write_bytes((self.root/"server.pem").read_bytes())
         self.call(self.request(),ok=False)
 

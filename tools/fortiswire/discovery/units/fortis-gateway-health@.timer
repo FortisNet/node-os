@@ -1,5 +1,5 @@
 [Unit]
-Description=Sample the London FortisWire path
+Description=Check the FortisWire gateway %i every six seconds
 [Timer]
 OnBootSec=10
 OnUnitActiveSec=6

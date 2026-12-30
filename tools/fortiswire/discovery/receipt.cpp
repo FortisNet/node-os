@@ -117,16 +117,13 @@ string runProgram(const char* const* args) {
           WEXITSTATUS(status) == 0 && n == 0 && out.size() <= 65536);
   return out;
 }
-// The native gateway translates addresses in fortis_vpn. The older London
-// chroot layout uses fw_exit. A host runs one of them, and nft fails for a
-// table that does not exist, so ask for the whole list once.
+// The gateway translates addresses in its own table.
 bool translates(const string& tables) {
   string table;
   std::istringstream lines(tables);
   for (string line; std::getline(lines, line);) {
     if (line.starts_with("table ")) table = line;
-    if ((table == "table ip fortis_vpn {" || table == "table ip fw_exit {") &&
-        line.contains("oifname") && line.ends_with(" masquerade")) return true;
+    if (table == "table ip fortis_vpn {" && line.contains("oifname") && line.ends_with(" masquerade")) return true;
   }
   return false;
 }
@@ -165,12 +162,8 @@ void test() {
   require(!clientCount(entries + 5, 1));
   const string chain = " {\n\tchain post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n";
   const string rule = "\t\toifname \"eth0\" iifname . ip saddr { \"fwpoint0\" . 192.0.2.1 } masquerade\n";
-  for (const string name : {"fortis_vpn", "fw_exit"}) {
-    require(translates("table ip " + name + chain + rule + "\t}\n}\n"));
-    require(!translates("table ip " + name + chain + "\t}\n}\n"));
-  }
-  // The base firewall keeps an empty fortis_vpn next to the old table.
-  require(translates("table ip fortis_vpn" + chain + "\t}\n}\ntable ip fw_exit" + chain + rule + "\t}\n}\n"));
+  require(translates("table ip fortis_vpn" + chain + rule + "\t}\n}\n"));
+  require(!translates("table ip fortis_vpn" + chain + "\t}\n}\n"));
   require(!translates("table ip other" + chain + rule + "\t}\n}\n") && !translates(""));
   require(receipt("100 1.1.1.1 5", "1.1.1.1", 119, 2, 0)
               .contains(R"("availableSlots":0,"connectedClients":2)"));

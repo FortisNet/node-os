@@ -6,7 +6,7 @@ On AES-capable CPUs Linux checks AEGIS-128L before registering the root-only con
 
 The standalone fixed-route worker prefers AEGIS-128L for eligible peers and can authenticate up to four queued packets together. The managed internet gateway requires explicit activation. Build the worker with the FortisWire static build script and the pinned libaegis dependency. The worker opens `/dev/fortiswire-gateway` before dropping privileges. After a mutually authenticated DTLS handshake with an eligible client, the worker installs fresh keys and a connected socket on a new session descriptor. The kernel handles UDP records, AEGIS-128L and replay checks. Each record protects one packet. Userspace still applies device permissions and IP policy and transfers packets through TUN.
 
-Without a negotiated extension, the session uses DTLS. If the negotiated kernel handoff fails, the connection closes. Test for bidirectional kernel records as well as the expected public IP. An IP check alone cannot distinguish the two paths. See [London verification](../tools/fortiswire/kernel-lab/README.md#london-internet-exit).
+Without a negotiated extension, the session uses DTLS. If the negotiated kernel handoff fails, the connection closes. Test for bidirectional kernel records as well as the expected public IP. An IP check alone cannot distinguish the two paths.
 
 ## Source ownership
 

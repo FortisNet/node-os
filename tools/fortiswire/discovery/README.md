@@ -37,24 +37,24 @@ migration. Approve the DID and public identity through a trusted channel.
    or missing receipt removes the listing within 20 seconds. A full node
    may serve existing reservations. Keep clocks synchronized.
 
-For the separate London qualification lease receiver, run `./monitor --leases`
-only on the designated host with the existing /opt/fw-london chroot. The
-receiver acknowledges a snapshot only after the gateway accepts it.
+On the gateway run `./monitor --leases` as root to receive the signed access
+list from the account service. It acknowledges a list only after
+`/usr/libexec/fortis/fortiswired --leases` accepts it. The images do not
+install or start this receiver yet.
 
 For rollback disable advertising before reverting either binary. Preserve
 issuer reservations and revocations.
 
-## London paid gateway with a dedicated monitor
+## Paid gateway with a dedicated monitor
 
 The signed directory entry uses the verified Node agent and a pinned DID.
 The agent signs the same record with ML-DSA-87, SQIsign-V and secp256k1.
 Run only one agent. Remove the legacy directory override, preserve the
 approved public identity and use the registration service provided by init.
-The London 0.9.0 installation uses a supervised startup hook instead.
 An HTTP 204 acknowledges the update. Check for increasing timestamps and
 a matching DID on GET /api/nodes with X-Fortis-Details set to 1.
 
-The London gateway has 32 UDP listeners from 41202 through 41233.
+A full gateway has 32 UDP listeners from 41202 through 41233.
 Each slot is bound to a distinct device certificate. Slot 32 is the
 monitor, with gateway TUN fwpoint31 and client address 192.0.2.33.
 The issuer must set monitorSlot to 32 and list only 1 through 31 in
@@ -84,14 +84,18 @@ Pin the DER SHA-256 fingerprint with the authenticated gateway management
 command for slot 32. Configure the same fingerprint and a bounded expiry
 in the account publisher. Verify the signed lease reaches the gateway.
 
-The [London units](london/) assume the Docker names, interface, management
-relay and network addresses of the staging hosts. Review them before use.
+The [units](units/) run the health check for each gateway and the slot
+recycling. Name the monitor container `fortis-monitor-GATEWAY_IPV4`. In
+`/etc/fortis-gateway-health` create `GATEWAY_IPV4.env` with `ISSUER`, the name
+of the issuer container, and `RELAY`, the management address for the receipt.
+Create `issuer.env` with `ISSUER`. Then enable
+`fortis-gateway-health@GATEWAY_IPV4.timer` and `fortis-slot-recycle.timer`.
 The monitor container uses a separate bridge namespace and must run as PID 1.
 Mount only client.key, client.pem, ca.pem and server.pem under /identity.
 Never mount issuer keys, a host network namespace or a Docker socket there.
 
 ```sh
-docker run -d --name fortis-london-monitor --restart unless-stopped --read-only --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun --security-opt no-new-privileges --pids-limit 12 --memory 48m -v /opt/fortis-monitor/private:/identity:ro -v /opt/fortis-monitor/fortis-link:/bin/fortis-link:ro fortis-monitor:renew32 138.68.172.190
+docker run -d --name fortis-monitor-GATEWAY_IPV4 --restart unless-stopped --read-only --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun --security-opt no-new-privileges --pids-limit 12 --memory 48m -v /opt/fortis-monitor/private:/identity:ro -v /opt/fortis-monitor/fortis-link:/bin/fortis-link:ro fortis-monitor:renew32 GATEWAY_IPV4
 ```
 
 The client supervises a nonpersistent TUN and requests a clean close after
@@ -100,7 +104,7 @@ binds DNS and HTTPS to that TUN every six seconds. The issuer receives the
 bounded result over stdin, counts free slots and forwards a receipt over
 pinned SSH. In this mode the relay uses the fortis user with a dedicated
 key restricted to the receipt command and a fixed source IP. The forced
-command on London ends in `fortis-receipt 138.68.172.190 eth0 32`.
+command ends in `fortis-receipt GATEWAY_IPV4 eth0 32`.
 It checks forwarding, default drop and masquerading before publishing.
 Never issue a receipt from CPU, process presence or registration alone.
 
@@ -108,7 +112,7 @@ Never issue a receipt from CPU, process presence or registration alone.
 
 Set recycleRevoked to true only on an issuer with fingerprint-bound
 gateway revocation. Run `/opt/fortis/issuer /srv/issuer --recycle` as the
-issuer user. The London timer runs every minute. Bootstrap also checks for
+issuer user. The timer runs every minute. Bootstrap also checks for
 eligible slots. A pending revoke, incomplete rotation or missing matching
 revoked event keeps a slot unavailable. Retry pending revocations separately.
 The issuer commits retirement of the device key digest, old certificate
@@ -175,3 +179,21 @@ before upgrading the gateway receipt command. The receipt reads the local
 that value. A full or drained gateway can remain healthy with zero slots
 available. If the supervisor cannot report capacity, the old evidence
 expires. No extra SSH permission or public endpoint is needed.
+
+### Access for the capacity controller
+
+A controller on another host can change the limit in small steps through
+[channel-guard.cpp](channel-guard.cpp). Give it its own SSH key and no shell,
+port forwarding or other doas rule. Restrict the key to its source address and
+force `/usr/bin/doas -n /usr/libexec/fortis/channel-guard`. The doas rule allows
+only the guard, without arguments, and passes on `SSH_ORIGINAL_COMMAND`.
+
+Build it with `g++ -std=c++23 -O2 -static -s channel-guard.cpp -o channel-guard`,
+run `./channel-guard --self-test` and install it owned by root with mode 0700.
+The guard answers one fixed status request and accepts one step between 32, 48
+and 64. The gateway refuses a step based on an old revision or during a drain.
+Keep the status request equal to the one the controller sends.
+
+Stop the controller before you restart a gateway and start it afterwards.
+Otherwise it sees a changed configuration and stops making changes. Check that
+its journal shows decisions again, not only a running service.

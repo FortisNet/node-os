@@ -1,0 +1,12 @@
+# /etc/fortis-gateway-health/issuer.env sets ISSUER, the issuer container.
+[Unit]
+Description=Retire acknowledged FortisWire device keys
+After=docker.service
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/fortis-gateway-health/issuer.env
+ExecStart=/usr/bin/docker exec -u 10002 ${ISSUER} /opt/fortis/issuer /srv/issuer --recycle
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

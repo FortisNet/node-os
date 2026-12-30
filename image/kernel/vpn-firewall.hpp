@@ -113,9 +113,7 @@ inline string Accelerator(const string& pairs, const string& uplink, const strin
       " tcp dport { 80, 443 } counter accept\n" + own + "counter drop\n";
 }
 
-enum class Layout { Native, LondonChroot };
-inline string Render(const string& config, const string& profile, const string& channels,
-                     Layout layout = Layout::Native, bool accelerate = false) {
+inline string Render(const string& config, const string& profile, const string& channels, bool accelerate = false) {
   std::istringstream input(config), settings(profile);
   string mode, local, peer, nic, access, extra;
   Check(bool(input >> mode >> local) && config.size() <= 4096);
@@ -127,26 +125,18 @@ inline string Render(const string& config, const string& profile, const string& 
         nic.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == string::npos &&
         !nic.starts_with("fwpoint") && !nic.starts_with("lo"));
   const auto uplink = "\"" + nic + "\"";
-  // Older London hosts remove tagged rules by handle and own fw_exit.
-  // Native VM images already have dedicated, initially empty chains.
-  const bool legacy = layout == Layout::LondonChroot;
-  const string end = legacy ? " comment \"fw-london-test\"\n" : "\n";
-  const string listen = legacy ? "input " : "vpn_listen ";
-  string rules = legacy
-      ? "create table ip fw_exit\n"
-        "add chain ip fw_exit post { type nat hook postrouting priority srcnat; policy accept; }\n"
-        "insert rule inet fortis input iifname \"fwpoint*\" drop" + end
-      : Clear;
+  // VM images already have dedicated, initially empty chains.
+  string rules = Clear;
   unsigned listeners = 0;
   while (input >> peer) {
     Check(++listeners <= 32);
-    rules += "add rule inet fortis " + listen + "iifname " + uplink + " ip daddr " + local +
+    rules += "add rule inet fortis vpn_listen iifname " + uplink + " ip daddr " + local +
              " udp dport " + std::to_string(41201 + listeners);
     if (peer == "roam")
       rules += " ip saddr != " + Deny + " ct state new limit rate 40/second burst 16 packets";
     else
       rules += " ip saddr " + Sources(peer, local);
-    rules += " counter accept" + end;
+    rules += " counter accept\n";
   }
   Check(listeners > 0);
   unsigned count = listeners;
@@ -159,25 +149,22 @@ inline string Render(const string& config, const string& profile, const string& 
   // Use the provisioned ceiling. A lower admission limit leaves existing
   // sessions alive, so shrinking this set on a resize would break drains.
   const auto pairs = Routes(count);
-  const string forward = legacy ? "add rule inet fortis forward " : "add rule inet fortis vpn_forward ";
+  const string forward = "add rule inet fortis vpn_forward ";
   const string outbound = "oifname " + uplink + " iifname . ip saddr " + pairs;
-  rules += forward + "iifname \"fwpoint*\" ip daddr " + Deny + " drop" + end;
+  rules += forward + "iifname \"fwpoint*\" ip daddr " + Deny + " drop\n";
   rules += forward + "iifname " + uplink + " oifname . ip daddr " + pairs +
-           " ct state established counter accept" + end;
-  if (!legacy) rules += forward + outbound + " jump vpn_egress\n";
-  const string nat = legacy ? "fw_exit" : "fortis_vpn";
-  rules += "add rule ip " + nat + " post " + outbound + " masquerade\n";
-  const string exit = legacy ? forward + outbound + " " : "add rule inet fortis vpn_egress ";
+           " ct state established counter accept\n";
+  rules += forward + outbound + " jump vpn_egress\n";
+  rules += "add rule ip fortis_vpn post " + outbound + " masquerade\n";
+  const string exit = "add rule inet fortis vpn_egress ";
   for (const auto* proto : {"udp", "tcp"})
-    rules += exit + "ip daddr 1.1.1.1 " + proto + " dport 53 counter accept" + end;
+    rules += exit + "ip daddr 1.1.1.1 " + proto + " dport 53 counter accept\n";
   if (access == "internet") {
-    rules += exit + "tcp dport != 53 counter accept" + end;
-    rules += exit + "udp dport != 53 counter accept" + end;
+    rules += exit + "tcp dport != 53 counter accept\n";
+    rules += exit + "udp dport != 53 counter accept\n";
   } else {
-    rules += exit + "tcp dport { 80, 443 } counter accept" + end;
+    rules += exit + "tcp dport { 80, 443 } counter accept\n";
   }
-  // Older London hosts have no chains for it.
-  Check(!accelerate || !legacy);
   if (accelerate) rules += Accelerator(pairs, uplink, local);
   return rules;
 }

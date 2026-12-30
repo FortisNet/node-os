@@ -74,11 +74,7 @@ class ObservationService final {
     if (pid_ != 0) return;
     if (prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) != 0 || getppid() != parent) _exit(1);
     (void)prctl(PR_SET_NAME, "fortis-metrics", 0, 0, 0);
-    // London runs the worker inside a chroot. Select its read-only inputs
-    // explicitly so a stale test tree cannot override a stock installation.
-    const fs::path gateway = fs::is_regular_file("/etc/fortis/observations-london.enabled", ec)
-                                 ? "/opt/fw-london/var/lib/fortis/fortiswire"
-                                 : "/var/lib/fortis/fortiswire";
+    const fs::path gateway = "/var/lib/fortis/fortiswire";
     fortis::observations::Recorder recorder;
     auto deadline = SteadyClock::now();
     while (!interrupted) {

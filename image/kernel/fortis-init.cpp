@@ -146,7 +146,7 @@ class Forwarding {
       // Load the accelerator's rules even while it is off. Without a listener
       // they match nothing, and it can be turned on without a restart.
       accelerated_ = vpn_firewall::Apply(
-          vpn_firewall::Render(config, profile, channels, vpn_firewall::Layout::Native, true));
+          vpn_firewall::Render(config, profile, channels, true));
       // The gateway must also work where these rules do not load.
       if (!accelerated_) {
         std::fputs("fortis-init: starting without the TCP accelerator\n", stderr);

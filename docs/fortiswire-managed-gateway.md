@@ -27,7 +27,7 @@ The [VM supervisor](../image/kernel/fortis-init.cpp) owns the switch. The [base 
 - **Example startup.** With `exit 10.10.0.1 10.10.0.2` and `ens5 web`, one uplink accepts UDP 41202 from the configured peer. Only fwpoint0 with source 192.0.2.1 may use its matching exit route. Traffic from a tunnel addressed to the host is dropped before established traffic is accepted.
 - **Example expansion.** With 32 listeners and a coordinated token-exit ceiling of 256, the filter binds 256 interface/address pairs. The last pair is fwpoint255 and 198.51.100.128. No extra inbound ports open. A live limit reduction from 256 to 32 leaves the pairs installed while established connections drain.
 - **Disable or crash.** The supervisor waits for gateway exit, restores forwarding only if it enabled it and clears only the VPN chains. Unexpected exit starts a five-second retry delay. Cleanup failures are retried before restart. A rejected policy or unavailable forwarding keeps the gateway offline.
-- **Reboot.** The persistent marker requests a fresh transaction after the base firewall loads. Disable the gateway before replacing the complete host ruleset. A full firewall reload clears the dynamic chains, so start the gateway again afterwards. Older standalone or chroot supervisors need their own integration.
+- **Reboot.** The persistent marker requests a fresh transaction after the base firewall loads. Disable the gateway before replacing the complete host ruleset. A full firewall reload clears the dynamic chains, so start the gateway again afterwards.
 
 Inspect `nft list chain inet fortis vpn_listen`, `vpn_forward`, `vpn_egress`, `vpn_divert`, `vpn_accelerator_in`, `vpn_accelerator_out` and `nft list chain ip fortis_vpn post`. Check `fortis vpn status` and actual permitted and denied traffic. A disabled profile should have empty dynamic chains. The permanent host-input guard stays in place.
 
@@ -49,7 +49,7 @@ doas fortis vpn accelerator off
 doas fortis vpn accelerator on
 ```
 
-`off` creates the root-owned file `/etc/fortis/fortiswire.accelerator-off` and `on` removes it. PID 1 acts within seconds. When it is turned off, open accelerated connections break and new ones are forwarded. The rules stay loaded without effect. Hosts moved with the London package have an older PID 1: if their gateway started while the file existed, restart it after `on`.
+`off` creates the root-owned file `/etc/fortis/fortiswire.accelerator-off` and `on` removes it. PID 1 acts within seconds. When it is turned off, open accelerated connections break and new ones are forwarded. The rules stay loaded without effect.
 
 - **What is accelerated.** New TCP connections to ports 80 and 443 at public addresses, from an exact tunnel interface and address pair, up to 128 per tunnel address and 1,024 in total. DNS, UDP and QUIC are not touched.
 - **When it is full or stopped.** The `tproxy` rule needs a listener. Without one it does not match, and new connections take the normal forward path. The process closes its listener while it is full or while TCP memory on the host is short.
@@ -57,8 +57,6 @@ doas fortis vpn accelerator on
 - **Tunnel isolation.** `vpn_accelerator_in` runs before the rule that drops traffic from tunnels to the host. It accepts only packets the divert rule marked.
 - **Privacy.** Encrypted traffic stays encrypted. Plain HTTP passes through the memory of one more process. No address, name or per-customer count is logged.
 - **Accounting.** Accelerated connections do not pass the counters in `vpn_forward` and `vpn_egress`. Look at `vpn_divert` and `vpn_accelerator_out` as well.
-
-The older standalone and chroot layouts do not support it.
 
 Run `COVERAGE=1 sh tools/fortiswire/accelerator-switch-test.sh` after changing the rules or the switch. It uses the real PID 1 with stub programs and fails if a line of them is not tested. `tests/vpn_firewall_rules_test.cpp` compares the rules word for word, and `required.why` keeps BBR in the kernel.
 
@@ -167,13 +165,13 @@ monitor SSH keys restricted to their existing commands.
 | `fortis vpn accelerator [status\|on\|off]` | Show or change the [TCP accelerator](#tcp-accelerator). |
 | `fortis vpn available` | Print the number of additional customer tunnels the local limit permits. |
 
-**Capacity and listener count are separate.** Existing installations keep their saved limits. Unexpanded profiles support up to 32 listeners. With matching expanded gateway and account builds, place the provisioned ceiling in the root-owned registry file `app-channels.v1` as a decimal number with one trailing newline. A fresh expanded profile starts at up to 64, with a ceiling of 256 and one reserved monitor. Eight dedicated London channels leave 247 app places. A change to the provisioned ceiling requires a stop and start. Live admission adjustments within that ceiling do not.
+**Capacity and listener count are separate.** Existing installations keep their saved limits. Unexpanded profiles support up to 32 listeners. With matching expanded gateway and account builds, place the provisioned ceiling in the root-owned registry file `app-channels.v1` as a decimal number with one trailing newline. A fresh expanded profile starts at up to 64, with a ceiling of 256 and one reserved monitor. Three dedicated channels leave 252 app places. A change to the provisioned ceiling requires a stop and start. Live admission adjustments within that ceiling do not.
 
 ### Sizing larger machines
 
 Treat 8,192 as a prospective aggregate target. The current route allocator has 256 identities. The publisher supports up to 504 proof IDs per checkpoint, and the directory supports 255 connected customers. Raising only the firewall bound would leave the other components unable to admit or route these devices.
 
-For higher capacity, partition demand across independent gateway pairs, with one device assigned to one pair and failover within its pair. Each pair needs its own admission ledger, synchronized checkpoints, routing namespace, measured bandwidth and packet budget. The current account service has one pool, so this requires multi-pool support. At 247 app places per pair, 8,192 simultaneous app clients would require at least 34 such pairs before additional service headroom. For a larger single instance, first replace fixed route ranges, increase descriptor and queue capacity, distribute packet processing, and scale signed publication and telemetry. Test realistic packet rates and whole-host failure. CPU alone cannot qualify a ceiling.
+For higher capacity, partition demand across independent gateway pairs, with one device assigned to one pair and failover within its pair. Each pair needs its own admission ledger, synchronized checkpoints, routing namespace, measured bandwidth and packet budget. The current account service has one pool, so this requires multi-pool support. At 252 app places per pair, 8,192 simultaneous app clients would require at least 33 such pairs before additional service headroom. For a larger single instance, first replace fixed route ranges, increase descriptor and queue capacity, distribute packet processing, and scale signed publication and telemetry. Test realistic packet rates and whole-host failure. CPU alone cannot qualify a ceiling.
 
 ### Example with 26 customers and a monitor
 

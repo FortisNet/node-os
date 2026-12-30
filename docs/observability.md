@@ -36,8 +36,6 @@ optional worker class and event counts ──┘         │
 | /var/lib/fortis/fortiswire/capacity.v1 | Explicit admission limit and drain state | A limit of 32 on a machine provisioned for 64 is valid. Missing policy is unknown. The OS never writes capacity. |
 | /var/lib/fortis/fortiswire/session-counts.v1 | Coordinated worker gauges and event counters | Opened 12 → 15 means three new associations. A worker change reestablishes the baseline. Worker CPU measures one process relative to one core. |
 
-Both London hosts moved to the native gateway on 29 December 2026. It mounts the registry at the stock path, so they need no marker. A London host that still runs the worker inside a chroot does. On such a host only, verify the active worker root is /opt/fw-london and provision an empty root-owned regular file at `/etc/fortis/observations-london.enabled` before starting the recorder. This selects /opt/fw-london/var/lib/fortis/fortiswire for capacity and session files. Health stays in the host /run. A missing file is unknown. Remove the marker and restart the recorder when returning to stock layout. Never copy the worker registry into the dashboard mount.
-
 The gateway sources require `/etc/fortis/fortiswire.enabled`. Health becomes unknown at age 20 seconds and worker measurements at 15 seconds. No host-wide Internet probes run on VPN-disabled systems. Monitor RTT describes the synthetic path, never an individual customer's experience. No packet inspection is performed. The host counters cover the Linux stack exposed by these files, including management traffic. They do not attribute TCP failures to a tunnel.
 
 ## Persistence and bounded cost
