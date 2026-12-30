@@ -46,7 +46,7 @@ The x86-64 disk image contains everything a gateway needs. All of it is off unti
 
 The account service recognizes a gateway by its public IPv4 address, so add the address there first. The request runs as UID 10009 without privileges. Reserve that identity. The log is `/var/log/fortis-access-lists.log`. It records only changes, for example `access lists are current`.
 
-The agent is part of the signed gateway package. An image with a package signed before that has no `fortis-register`.
+The agent is part of the signed gateway package. Images up to v0.14.0 do not have it.
 
 To set up a new gateway:
 

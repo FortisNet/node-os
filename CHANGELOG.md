@@ -13,9 +13,8 @@ their own history in the node repository.
 ### Added
 
 - The x86-64 disk image has every program a FortisWire gateway needs: the
-  access list receiver, the health receipt program and the capacity guard. They
-  stay off until an operator sets up the gateway. The gateway package can now
-  carry the registration agent.
+  access list receiver, the registration agent, the health receipt program and
+  the capacity guard. They stay off until an operator sets up the gateway.
   [Programs beside the gateway](docs/fortiswire-managed-gateway.md#programs-beside-the-gateway)
 
 ### Changed
