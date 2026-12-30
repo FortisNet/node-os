@@ -3752,7 +3752,7 @@ int main(int argc, char** argv) {
     // dedicated command, without taking the node update lock or restarting it.
     if (argc >= 3 && std::string_view(argv[2]) == "vpn") {
       if (argc == 4 && std::string_view(argv[3]) == "help") {
-        std::cout << "fortis vpn status | stats | transport [history] | slots | slots set N | drain | resume\n"
+        std::cout << "fortis vpn status | stats | protocol | transport [history] | slots | slots set N | drain | resume\n"
                      "fortis vpn accelerator [status | on | off]   TCP accelerator with BBR, on by default\n"
                      "N includes the reserved monitor where configured. Existing tunnels finish normally.\n";
         return 0;
@@ -3777,6 +3777,16 @@ int main(int argc, char** argv) {
         return 0;
       }
       char program[] = "/usr/libexec/fortis/fortiswired";
+      // Ask the installed executable. The OS version and directory entry
+      // cannot establish which handshake its independently signed package uses.
+      if (argc >= 4 && std::string_view(argv[3]) == "protocol") {
+        Require(argc == 4, "usage: fortis vpn protocol");
+        char info[] = "--cipher-info";
+        char* parameters[] = {program, info, nullptr};
+        char* empty_environment[] = {nullptr};
+        execve(program, parameters, empty_environment);
+        throw std::runtime_error("cannot read installed FortisWire capabilities");
+      }
       char command[] = "--capacity";
       Require(argc <= 6, "too many VPN arguments");
       std::array<char*, 6> args{program, command};

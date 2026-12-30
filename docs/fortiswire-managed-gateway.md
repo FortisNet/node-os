@@ -264,3 +264,11 @@ paths on an isolated production-equivalent exit. Compare paid traffic
 against mixed load at 32, 48 and 64. Measure sustained throughput, CPU,
 memory, packet loss, tail latency, renewals and connection failures.
 Require a successful drain and rollback under load before a canary.
+
+## Checking the native managed handshake
+
+Run `doas fortis vpn protocol` to query the installed gateway executable. This local command neither opens a connection nor changes the service. A candidate built with the new managed profile reports `managed_exit=DTLSv1.3 provider=wolfSSL records=AEGIS-128L`. An older build can list only its local TLS 1.2 suites. A capability line does not prove that a running worker has restarted into that version or that a particular peer has authenticated.
+
+The gateway owns the handshake, certificate checks, authorization and session lifetime. The kernel retains the existing per-session packet interface. No TLS parser, signing key or new listener moves into the kernel or the Node web server. The native client and gateway need matching profiles. A DTLS 1.2-only consumer cannot connect to this managed profile.
+
+This branch leaves the package generator, accepted manifest, signing workflow and image pin unchanged. The current distribution package does not carry the separate wolfSSL license file produced by the upstream build. Resolve licensing and notice distribution before signing or distributing a new image. Verify both endpoints, product admission, renewal and withdrawal on staging before cutover. Roll back matching binaries together.
