@@ -1,15 +1,15 @@
 {
-  "apk_sha256": "4082709790a19c9c60e3cc845ca9713ac703b7d2899f42e142efc77ca27ab9d6",
+  "apk_sha256": "8c6d52f6bab9c381711e6bdd519e1dd5f2572ec54cd825eff7a3873177240c68",
   "config_sha256": "155f1246bf73da306bf7391e7ba3212f501b7af99fd4b33013078358df98b237",
-  "fortiswire_revision": "080733ed3cbaf669fc21e4d1bbc2404f586de7b2",
-  "fortiswire_sha256": "afb47c11c9c5887e3cb1c9063ba383a833fb573378eda540be64e17c24bd09cb",
+  "fortiswire_revision": "32c29a673bc2ccf9321ce9a01ad7bb8b642297fa",
+  "fortiswire_sha256": "4aafd379d666840d0681bc433e493ce63be64c5f62ce9945226fa414fd9def71",
   "linux_sha256": "ec20b4abccab56c0656ae93aa869d650b3436edb6a88cf557b66fb44911811a9",
-  "package": "fortis-linux-6.18.66-r4.apk",
+  "package": "fortis-linux-6.18.66-r5.apk",
   "pin_sha256": {
-    "apk-runtime-snapshot.conf": "d0ce3493f8e47dbb95ec05301b50574cc160aa38348d304e74c2edb46df20d02",
-    "apk-snapshot.conf": "d7a806e36826d9e5abdcfa059224b8518d4e155d6b9394f3bf133a255c2551f5",
-    "package-locks/runtime/x86_64.tsv": "b672925bda7ca1585c02c0e26c82ec437dad268a0028c557cbe6eebc8a301d6d",
-    "package-locks/x86_64.tsv": "c307120cbd05bf778b8d42f80785a228fcaa548845bf5fc677a6d72d494fc346",
-    "runtime-rootfs.conf": "5062bb74dd3ac955ba32c42cad174672c1fc151d742c6f7f9d72b5e43e55dc02"
+    "apk-runtime-snapshot.conf": "77496802d1b858a17fbd521d47b2a416dcf2fe22c30babe5f7c65e747fa4d517",
+    "apk-snapshot.conf": "18915f7d0fd022c03519d9efc428c72089376e5ee60e02d8cc88d864e6d4c4ea",
+    "package-locks/runtime/x86_64.tsv": "b8a8b924c40c36dd491dad39c86ae5e60b4e65bdb71b69a19cc2721c44beeff9",
+    "package-locks/x86_64.tsv": "f3bb26f579d8e8552a43a12fd29f0cee3c18ca4e229cb4d7e11e9f910aa59e9d",
+    "runtime-rootfs.conf": "2d38f91751d7766b59e745ca408b50c65d58e27b8d7e9844e97817b9c9572348"
   }
 }
