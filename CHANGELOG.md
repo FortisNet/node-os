@@ -10,6 +10,10 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.15.0] - 2026-12-30
+
+Node OS images bundle signed FortisNet Node `0.0.11`.
+
 ### Added
 
 - The x86-64 disk image has every program a FortisWire gateway needs: the
@@ -19,8 +23,9 @@ their own history in the node repository.
 
 ### Changed
 
-- Every FortisWire gateway is set up the same way. The capacity
-  guard and health timers no longer name a host. [Discovery guide](tools/fortiswire/discovery/README.md)
+- Every FortisWire gateway is set up the same way. The capacity guard
+  and health timers no longer name a host.
+  [Discovery guide](tools/fortiswire/discovery/README.md)
 
 ### Removed
 
