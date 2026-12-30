@@ -186,8 +186,8 @@ force `/usr/bin/doas -n /usr/libexec/fortis/channel-guard`. The doas rule allows
 only the guard, without arguments, and passes on `SSH_ORIGINAL_COMMAND`.
 
 The image has it at that path, for root only, and nothing calls it by default.
-The guard answers one fixed status request and accepts one step between 32, 48
-and 64. The gateway refuses a step based on an old revision or during a drain.
+The guard answers one fixed status request and accepts one step of 16 channels
+from 32 through 256. The gateway refuses a step based on an old revision or during a drain.
 Keep the status request equal to the one the controller sends.
 
 Stop the controller before you restart a gateway and start it afterwards.

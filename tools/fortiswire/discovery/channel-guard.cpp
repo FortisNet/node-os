@@ -32,8 +32,15 @@ struct Step {
   std::string revision, before, after;
 };
 
+// The account controller may move exactly one step in either direction.
+// The gateway independently enforces its installed route count and revision.
+bool valid_limit(const std::string& field, unsigned& limit) {
+  const auto parsed = std::from_chars(field.data(), field.data() + field.size(), limit);
+  return parsed.ec == std::errc{} && std::to_string(limit) == field && limit >= 32 && limit <= 256 && limit % 16 == 0;
+}
+
 bool parse(std::string_view input, Step& step) {
-  if (!input.starts_with(prefix) || input.size() > prefix.size() + 26) return false;
+  if (!input.starts_with(prefix) || input.size() > prefix.size() + 28) return false;
   auto args = std::string(input.substr(prefix.size()));
   std::istringstream fields(args);
   if (!(fields >> step.revision >> step.before >> step.after) ||
@@ -43,8 +50,9 @@ bool parse(std::string_view input, Step& step) {
   const auto& r = step.revision;
   auto parsed = std::from_chars(r.data(), r.data() + r.size(), revision);
   if (parsed.ec != std::errc{} || std::to_string(revision) != r) return false;
-  return (step.before == "48" && (step.after == "32" || step.after == "64")) ||
-         (step.after == "48" && (step.before == "32" || step.before == "64"));
+  unsigned before{}, after{};
+  return valid_limit(step.before, before) && valid_limit(step.after, after) &&
+         (before + 16 == after || after + 16 == before);
 }
 
 int report() {
@@ -81,10 +89,15 @@ int report() {
 int main(int argc, char** argv) {
   Step step;
   if (argc == 2 && std::string_view(argv[1]) == "--self-test") {
+    for (unsigned lower = 32; lower < 256; lower += 16) {
+      const auto left = std::to_string(lower), right = std::to_string(lower + 16);
+      const auto command = std::string(prefix) + "18446744073709551614 ";
+      if (!parse(command + left + " " + right, step) || !parse(command + right + " " + left, step)) return 1;
+    }
     for (auto args : {"0 32 48", "14 48 64", "99 64 48", "1 48 32"})
       if (!parse(std::string(prefix) + args, step)) return 1;
-    for (auto args : {"1 32 64", "1 64 80", "1 48 48", "1 32 48\n", "0 32 48 x", "-1 48 32", "01 32 48", "1 32 48;id",
-                      "1 48 064", "18446744073709551616 32 48"})
+    for (auto args : {"1 32 64", "1 256 272", "1 16 32", "1 33 49", "1 48 48", "1 32 48\n", "0 32 48 x", "-1 48 32",
+                      "01 32 48", "1 32 48;id", "1 48 064", "18446744073709551616 32 48"})
       if (parse(std::string(prefix) + args, step)) return 1;
     return 0;
   }

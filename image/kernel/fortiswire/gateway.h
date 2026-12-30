@@ -16,8 +16,9 @@ struct gw_session {
 	struct mutex lock;
 	struct socket *udp;
 	struct direction tx, rx;
-	u64 expires, seen;
-	u32 next, highest;
+	u64 expires;
+	u32 next;
+	struct fw_window window;
 	u8 plain[GW_MAX], wire[PREFIX + GW_MAX + TAG + 1];
 };
 
@@ -185,7 +186,7 @@ static ssize_t gw_read(struct file *file, char __user *buf, size_t n, loff_t *of
 	struct gw_session *g = file->private_data;
 	struct msghdr msg = {};
 	struct kvec v = { g->wire, sizeof(g->wire) };
-	u32 seq, gap, len;
+	u32 seq, len;
 	int bytes, err, ret = -EKEYEXPIRED;
 
 	if (n < GW_MAX)
@@ -205,11 +206,8 @@ static ssize_t gw_read(struct file *file, char __user *buf, size_t n, loff_t *of
 	seq = get_unaligned_be32(g->wire + 1);
 	if (seq >= LIMIT)
 		goto out;
-	if (seq <= g->highest) {
-		gap = g->highest - seq;
-		if (gap >= 64 || (g->seen & BIT_ULL(gap)))
-			goto out;
-	}
+	if (fw_seen(&g->window, seq))
+		goto out;
 	len = bytes - PREFIX - TAG;
 	memcpy(g->rx.nonce + 12, g->wire + 1, 4);
 	kernel_fpu_begin();
@@ -218,12 +216,7 @@ static ssize_t gw_read(struct file *file, char __user *buf, size_t n, loff_t *of
 	kernel_fpu_end();
 	if (err || ktime_get_ns() >= g->expires)
 		goto wipe;
-	if (seq > g->highest) {
-		gap = seq - g->highest;
-		g->seen = gap >= 64 ? 0 : g->seen << gap;
-		g->highest = seq;
-	}
-	g->seen |= BIT_ULL(g->highest - seq);
+	fw_commit(&g->window, seq);
 	ret = copy_to_user(buf, g->plain, len) ? -EFAULT : (int)len;
 wipe:
 	memzero_explicit(g->plain, len);
@@ -339,7 +332,7 @@ static long gw_recv_batch(struct gw_session *g, void __user *arg)
 	for (i = 0; i < h.count; i++) {
 		struct msghdr msg = {};
 		struct kvec v = { g->wire, sizeof(g->wire) };
-		u32 seq, gap, len;
+		u32 seq, len;
 		int bytes;
 
 		h.record[i].length = 0;
@@ -365,11 +358,8 @@ static long gw_recv_batch(struct gw_session *g, void __user *arg)
 		seq = get_unaligned_be32(g->wire + 1);
 		if (seq >= LIMIT)
 			continue;
-		if (seq <= g->highest) {
-			gap = g->highest - seq;
-			if (gap >= 64 || (g->seen & BIT_ULL(gap)))
-				continue;
-		}
+		if (fw_seen(&g->window, seq))
+			continue;
 		len = bytes - PREFIX - TAG;
 		memcpy(g->rx.nonce + 12, g->wire + 1, 4);
 		kernel_fpu_begin();
@@ -380,12 +370,7 @@ static long gw_recv_batch(struct gw_session *g, void __user *arg)
 			memzero_explicit(g->plain, len);
 			continue;
 		}
-		if (seq > g->highest) {
-			gap = seq - g->highest;
-			g->seen = gap >= 64 ? 0 : g->seen << gap;
-			g->highest = seq;
-		}
-		g->seen |= BIT_ULL(g->highest - seq);
+		fw_commit(&g->window, seq);
 		err = copy_to_user(user->data[i], g->plain, len);
 		memzero_explicit(g->plain, len);
 		if (err) {
