@@ -10,12 +10,14 @@ import tempfile
 
 # A package holds exactly one of these sets. The second adds the notices and
 # source revisions that the FortisWire workflow records for a gateway that
-# verifies FortisAuth devices.
+# verifies FortisAuth devices. The third adds the registration agent.
 GATEWAY = frozenset({"fortis-link", "fortiswired", "OpenSSL-LICENSE.txt"})
-REVISIONS = frozenset({"REVISION", "FORTISAUTH_REVISION"})
-GATEWAY_FORTISAUTH = GATEWAY | REVISIONS | {
-    "FortisAuth-LICENSE.txt", "SQIsign-LICENSE.txt", "SQIsign-NOTICE.txt", "libaegis-LICENSE.txt"}
-REGISTRATION = frozenset({"fortis-register", "fortis-proof"})
+REVISIONS = frozenset({"REVISION", "FORTISAUTH_REVISION", "NODE_REVISION", "NODE_OS_REVISION"})
+GATEWAY_FORTISAUTH = GATEWAY | {
+    "REVISION", "FORTISAUTH_REVISION", "FortisAuth-LICENSE.txt",
+    "SQIsign-LICENSE.txt", "SQIsign-NOTICE.txt", "libaegis-LICENSE.txt"}
+GATEWAY_REGISTRATION = GATEWAY_FORTISAUTH | REVISIONS | {"fortis-register"}
+LAYOUTS = (GATEWAY, GATEWAY_FORTISAUTH, GATEWAY_REGISTRATION)
 
 
 def require(value):
@@ -33,7 +35,7 @@ def validate_static(binary):
     require(1 in kinds and 3 not in kinds)
 
 
-def stage(source, destination, digest, key, registration=False):
+def stage(source, destination, digest, key):
     manifest = (source / "SHA256SUMS").read_bytes()
     require(hashlib.sha256(manifest).hexdigest() == digest)
     signature = (source / "SHA256SUMS.sig").read_bytes()
@@ -42,18 +44,16 @@ def stage(source, destination, digest, key, registration=False):
         snapshot.flush()
         subprocess.run(["openssl", "dgst", "-sha256", "-verify", key, "-signature", snapshot.name],
                        input=manifest, check=True)
-    programs = ("fortis-register", "fortis-proof") if registration else ("fortiswired",)
-    layouts = (REGISTRATION,) if registration else (GATEWAY, GATEWAY_FORTISAUTH)
-    known = frozenset().union(*layouts)
     files = {}
     for line in manifest.decode("ascii").splitlines():
         match = re.fullmatch(r"([a-f0-9]{64})  ([a-zA-Z0-9._-]+)", line)
-        require(match and match[2] in known and match[2] not in files)
+        require(match and match[2] in GATEWAY_REGISTRATION and match[2] not in files)
         name = match[2]
         data = (source / name).read_bytes()
         require(data and hashlib.sha256(data).hexdigest() == match[1])
         files[name] = data
-    require(set(files) in layouts)
+    require(set(files) in LAYOUTS)
+    programs = files.keys() & {"fortiswired", "fortis-register"}
     for name in REVISIONS & files.keys():
         require(re.fullmatch(rb"[0-9a-f]{40}\n", files[name]))
     for name in programs:
@@ -68,8 +68,6 @@ def stage(source, destination, digest, key, registration=False):
 
 
 if __name__ == "__main__":
-    registration = sys.argv[1:2] == ["--registration"]
-    args = sys.argv[2:] if registration else sys.argv[1:]
-    if len(args) != 3:
-        sys.exit("usage: stage-fortiswire.py [--registration] PACKAGE NEW_DIRECTORY PINNED_MANIFEST_SHA256")
-    stage(Path(args[0]), Path(args[1]), args[2], Path(__file__).with_name("release-public.pem"), registration)
+    if len(sys.argv) != 4:
+        sys.exit("usage: stage-fortiswire.py PACKAGE NEW_DIRECTORY PINNED_MANIFEST_SHA256")
+    stage(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(__file__).with_name("release-public.pem"))
