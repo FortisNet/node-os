@@ -19,6 +19,7 @@
 #include <asm/fpu/api.h>
 #define has_aes() boot_cpu_has(X86_FEATURE_AES)
 #endif
+#define FW_RECORD_RECEIVER
 #include "crypto.h"
 
 #define PREFIX 5
@@ -36,8 +37,8 @@ struct fw_state {
 	struct work_struct sender;
 	struct sk_buff_head pending;
 	u64 expires;
-	u32 next, highest;
-	u64 seen;
+	u32 next;
+	struct fw_window window;
 	bool spent, server;
 	u32 first_ip;
 	u8 plain[MTU + 6], out[WIRE], in[WIRE + 1], decoded[MTU + 6];
@@ -113,7 +114,7 @@ static netdev_tx_t enqueue(struct sk_buff *skb, struct net_device *dev)
 static void receive_one(struct net_device *dev, int bytes)
 {
 	struct fw_state *s = netdev_priv(dev);
-	unsigned int len, seq, gap;
+	unsigned int len, seq;
 	struct sk_buff *skb;
 	int err;
 
@@ -122,11 +123,8 @@ static void receive_one(struct net_device *dev, int bytes)
 	seq = get_unaligned_be32(s->in+1);
 	if (seq >= LIMIT)
 		return;
-	if (seq <= s->highest) {
-		gap = s->highest - seq;
-		if (gap >= 64 || (s->seen & BIT_ULL(gap)))
-			return;
-	}
+	if (fw_seen(&s->window, seq))
+		return;
 	len = bytes - PREFIX - TAG;
 	memcpy(s->rx.nonce+12, s->in+1, 4);
 	kernel_fpu_begin();
@@ -135,12 +133,7 @@ static void receive_one(struct net_device *dev, int bytes)
 	kernel_fpu_end();
 	if (err)
 		return;
-	if (seq > s->highest) {
-		gap = seq - s->highest;
-		s->seen = gap >= 64 ? 0 : s->seen << gap;
-		s->highest = seq;
-	}
-	s->seen |= BIT_ULL(s->highest - seq);
+	fw_commit(&s->window, seq);
 	len -= 6;
 	if (get_unaligned_be32(s->decoded) != 0x01010000 ||
 	    get_unaligned_be16(s->decoded+4) != len ||

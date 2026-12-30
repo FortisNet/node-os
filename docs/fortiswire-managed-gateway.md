@@ -189,6 +189,13 @@ monitor SSH keys restricted to their existing commands.
 
 **Capacity and listener count are separate.** Existing installations keep their saved limits. Unexpanded profiles support up to 32 listeners. With matching expanded gateway and account builds, place the provisioned ceiling in the root-owned registry file `app-channels.v1` as a decimal number with one trailing newline. A fresh expanded profile starts at up to 64, with a ceiling of 256 and one reserved monitor. Three dedicated channels leave 252 app places. A change to the provisioned ceiling requires a stop and start. Live admission adjustments within that ceiling do not.
 
+For the London replacements, use the [256-channel profile](../tools/fortiswire/profiles/london/README.md).
+It preserves eight dedicated routes and one monitor. At the initial limit of
+64 that leaves 55 application places. A full 256 leaves 247. Check the
+signed lease receipt on both gateways after each change. A healthy
+monitor alone does not prove that the lease receiver accepted the update.
+
+
 ### Sizing larger machines
 
 Treat 8,192 as a prospective aggregate target. The current route allocator has 256 identities. The publisher supports up to 504 proof IDs per checkpoint, and the directory supports 255 connected customers. Raising only the firewall bound would leave the other components unable to admit or route these devices.
