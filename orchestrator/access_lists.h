@@ -61,7 +61,8 @@ inline std::string Converse(const std::function<void(int)>& child, std::string_v
   bool complete = false;
   const auto deadline = std::chrono::steady_clock::now() + limit;
   const auto ready = [&](short events) {
-    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+    const auto left =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
     pollfd wait{local.get(), events, 0};
     return left.count() > 0 && poll(&wait, 1, static_cast<int>(left.count())) > 0;
   };
