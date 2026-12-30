@@ -54,10 +54,10 @@ class IssuerTests(unittest.TestCase):
         return dict(slot=1, challenge=challenge, device=encoded(point), proof=encoded(signature))
 
     def test_pool_requires_all_grants_and_revokes_original_peers(self):
-        peer = "138.68.172.190"
+        peer = "1.1.1.1"
         Path("backups").mkdir()
         Path("failover.json").write_text(json.dumps(dict(
-            primary="127.0.0.1", location="London, UK", backups=[peer])))
+            primary="127.0.0.1", location="Paris, FR", backups=[peer])))
         Path("ext").write_text("basicConstraints=CA:FALSE\nsubjectAltName=DNS:server.test\nextendedKeyUsage=serverAuth\n")
         openssl("x509", "-req", "-in", "outsider.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
                 "-extfile", "ext", "-out", f"backups/{peer}.pem")
@@ -75,7 +75,7 @@ class IssuerTests(unittest.TestCase):
         result = self.authority.exchange(req)
         body = json.loads(base64.b64decode(result["body"]))
         self.assertEqual(list(body["backups"]), [peer])
-        self.assertEqual(body["location"], "London, UK")
+        self.assertEqual(body["location"], "Paris, FR")
         Path("failover.json").unlink()
         self.request("revoke", fingerprint=self.authority.device(1)["fingerprint"])
         self.assertEqual(sent[-2:], [(None, b"revoke"), (peer, b"revoke")])

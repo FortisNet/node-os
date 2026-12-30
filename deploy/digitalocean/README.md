@@ -13,8 +13,8 @@ provider using `DIGITALOCEAN_TOKEN` in your shell.
 From this directory, place your deployment values in `terraform.tfvars`.
 
 ```hcl
-name           = "fortis-london"
-region         = "lon1"
+name           = "fortis-node"
+region         = "fra1"
 size           = "s-1vcpu-1gb"
 image_id       = 12345
 ssh_key_ids    = [67890]

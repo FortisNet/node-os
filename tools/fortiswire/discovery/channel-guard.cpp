@@ -1,4 +1,4 @@
-// London only. A dedicated, source-restricted SSH key invokes this helper
+// A dedicated, source-restricted SSH key invokes this helper
 // via doas. SSH_ORIGINAL_COMMAND is untrusted data. Never run it as a shell.
 // The controller may read aggregate counters and request one conditional
 // step. Neither a drain nor a limit above the commissioned ceiling is allowed.

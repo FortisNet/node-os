@@ -121,8 +121,8 @@ matched on package lists, file contents and metadata, and GPT layout after
 accounting for generated timestamps, UUIDs, and APK log staging paths.
 
 **DigitalOcean qualification on 11 December 2026.** The checksummed direct
-QCOW2 booted on the disposable x86-64 512 MiB Basic Droplet in London
-(`lon1`). Tiny Cloud selected DigitalOcean, provisioned SSH access and
+QCOW2 booted on the disposable x86-64 512 MiB Basic Droplet in
+`lon1`. Tiny Cloud selected DigitalOcean, provisioned SSH access and
 networking, and the Fortis root-growth service expanded ext4 to 9.2 GiB.
 The firewall was loaded and Node 0.0.10 served healthy HTTPS before and after
 a reboot. The reboot changed the boot ID and preserved the DID, machine ID,
@@ -359,7 +359,7 @@ signing and provenance workflow.
 
 ## DigitalOcean Fortis first-boot and recovery trial
 
-On 11 December 2026 the London qualification Droplet was rebuilt with the
+On 11 December 2026 the qualification Droplet was rebuilt with the
 `5bf2d3a` Fortis provisioning image. Its BIOS boot reached Fortis init
 and grew ext4 to 9.2 GiB. SSH and Node stayed unavailable because the
 original uplink selection rejected the standard two-interface layout.
@@ -428,7 +428,7 @@ geometry.
 The comparison accounted for generated IDs, timestamps and the port
 of the temporary HTTPS mirror.
 
-DigitalOcean rebuilt the London qualification Droplet with
+DigitalOcean rebuilt the qualification Droplet with
 `test5-node-os-x86_64-9eca3093ff44-direct-init-provision`, using the
 existing published snapshot. The recovery console displayed the fresh
 ED25519 fingerprint. Fortis provisioned SSH, selected `eth0`, installed

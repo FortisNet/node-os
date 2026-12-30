@@ -28,11 +28,6 @@ jobs:
           BUILDER: gcc:14.2.0@sha256:b99b86a28812b1e6453a231a947dc43d76fe192788a12f344a9b568bf9f5d24c
           COVERAGE: '1'
         run: sh tools/fortiswire/accelerator-switch-test.sh
-      - run: shellcheck tools/fortiswire/native-layout-test.sh tools/fortiswire/discovery/london/native-layout.sh
-      - name: Move a London host to the native layout and back
-        env:
-          IMAGE: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
-        run: sh tools/fortiswire/native-layout-test.sh
   health:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -65,7 +60,7 @@ jobs:
           "$RUNNER_TEMP/monitor" --self-test
           c++ -std=c++23 -Wall -Wextra -Werror discovery/receipt.cpp -o "$RUNNER_TEMP/receipt"
           "$RUNNER_TEMP/receipt" --self-test
-          c++ -std=c++23 -Wall -Wextra -Werror discovery/london/channel-guard.cpp -o "$RUNNER_TEMP/channel-guard"
+          c++ -std=c++23 -Wall -Wextra -Werror discovery/channel-guard.cpp -o "$RUNNER_TEMP/channel-guard"
           "$RUNNER_TEMP/channel-guard" --self-test
           docker build -f service/Dockerfile --target api -t fortiswire-api:ci .
           docker build -f service/Dockerfile --target issuer -t fortiswire-issuer:ci .

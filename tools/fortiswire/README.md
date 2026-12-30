@@ -15,10 +15,10 @@ For Linux-only checks, run `sh tools/fortiswire/internet-test.sh STATIC_PACKAGE 
 
 ## Persistent SSH trust for staging
 
-Keep each verified host public key in a dedicated file under `~/.ssh` with mode 0600. A Git worktree or release output directory can disappear during cleanup. On the London test Mac use `ssh fortiswire-london`. Its alias and both local launchers use the same file. For scripts that take explicit arguments, set
+Keep each verified host public key in a dedicated file under `~/.ssh` with mode 0600. A Git worktree or release output directory can disappear during cleanup. For scripts that take explicit arguments, set
 
 ```sh
-export PINNED_HOSTS="$HOME/.ssh/fortiswire-london.known_hosts"
+export PINNED_HOSTS="$HOME/.ssh/fortiswire-staging.known_hosts"
 export SSH_IDENTITY="$HOME/.ssh/digitalocean_id_ed25519"
 ssh-keygen -lf "$PINNED_HOSTS"
 ```
@@ -136,14 +136,6 @@ The Docker internet and emulator tests permit only specified addresses on a priv
 
 The discovery agent reads the aggregate CPU row in /proc/stat every ten seconds. The used fraction counts steal as lost capacity and excludes idle and iowait. The first eight fields already include guest time. The v2 signature covers the integer percentage, node ID and timestamp. A first sample, reset or unreadable counter produces a v1 heartbeat with no measurement. No user addresses, packet contents or per-client counters are collected. Upgrade the directory to support both versions before updating the agent.
 
-## Restricted Mac test gateway
-
-The London test node uses [mac-test-gateway.sh](mac-test-gateway.sh) with a verified static fortiswired package and a dedicated /opt/fw-london chroot. This setup is separate from the base image and PID 1. The chroot holds /fortiswired, /dev/net/tun and /var/lib/fortis/fortiswire (0711). The gateway key stays on that node. Transfer only its P-256 CSR to the test issuer and install the returned server.test certificate and CA. Keep server.key root-owned and 0600.
-
-The dedicated fortis account accepts only the test issuer's pinned public key from the approved website host. Its root-owned authorized_keys uses restrict and a forced doas command. The sole doas grant for that user is /usr/sbin/chroot /opt/fw-london /fortiswired --manage with exact arguments. The issuer verifies the node's SSH host key through the fixed relay. Never use an operator key for this endpoint.
-
-The root supervisor takes the gateway IPv4 and a single approved testing IPv4 as arguments. It admits UDP 41202–41209 from the approved address. Authenticated fwpoint sessions can reach public IPv4 destinations through eth0 with masquerading. The firewall blocks host input, private networks, link-local metadata and reserved destinations. Only established or related traffic may return. The Mac captures and drops IPv6 for this IPv4 test. Its temporary nft rules carry the fw-london-test tag. It requires idle interfaces and forwarding disabled at startup. After verifying the PID in /run/fw-london.pid, send TERM to the supervisor to stop the gateway and restore forwarding. Verify no tagged rules, NAT table or fwpoint interfaces remain. Check the discovery agent independently. Both test processes need restarting after a reboot.
-
 ## Optional same-location recovery
 
 One issuer can provision a pool of up to four gateways. Leave the private issuer directory unchanged for single-gateway operation. For a new pool reserve the same client slots, tunnel addresses and port layout on every gateway. Each gateway needs its own private key and server certificate under the same CA. Register each gateway with identical location text and verify fresh CPU readings and VPN readiness.
@@ -151,7 +143,7 @@ One issuer can provision a pool of up to four gateways. Leave the private issuer
 Create `failover.json` beside `accounts.json`. The following example uses placeholders for public IPv4 addresses.
 
 ```json
-{"primary":"PRIMARY_IP","location":"London, UK","backups":["BACKUP_IP"]}
+{"primary":"PRIMARY_IP","location":"Paris, FR","backups":["BACKUP_IP"]}
 ```
 
 * Match the primary to the configured gateway. Keep its `server.pem` and `admin.ip` in place.
@@ -166,9 +158,3 @@ Run `python3 -B -m unittest test_enrollment` from this directory. Before enablin
 Run `sh tools/fortiswire/check-aegis.sh arm64` and `sh tools/fortiswire/check-aegis.sh amd64` from Node OS with the matching sibling FortisWire checkout. The build fetches a pinned libaegis source and Alpine build dependencies. The test container runs with networking disabled except loopback, no capabilities and no TUN. Confirm that the output explicitly reports AEGIS. A fallback-only result does not qualify the accelerated path. Emulation only checks functionality.
 
 This exercises the experimental Linux userspace transport with disposable credentials. It does not boot Node OS or change the stock image, kernel configuration, signed packages or gateway. No kernel crypto driver is required. See the [experimental wire specification](https://github.com/FortisNet/fortiswire/blob/main/docs/protocol/specification.md#isolated-aegis-128l-experiment).
-
-### Temporary London direct UDP test
-
-Use the [Android test launcher](../../../vpn/DEVELOPMENT.md#direct-london-udp-exit-test) with a newly built strict AEGIS gateway. This test targets the existing London NAT setup only. It needs eth0 forwarding already enabled, the existing fwpoint forwarding restrictions and masquerade rule, free UDP 41212 and an unused fwpoint10 interface. It adds a uniquely tagged input rule for the SSH client's verified source IP and starts one time-limited process from a private tmpfs directory. Only fwpoint10 gets a temporary forwarding setting. Teardown checks for removal of the listener, interface, tagged firewall rule and credentials. Existing listeners and host forwarding settings must stay untouched.
-
-The optional [one-hour Android test](../../../vpn/DEVELOPMENT.md#one-hour-android-stability-and-leak-test) uses a 4,200-second process alarm instead of the usual 150 seconds. Its temporary input drop precedes established-flow acceptance and matches only the verified test source, London destination, eth0 and UDP 41212. The supervisor removes it after 15 seconds. Both test rules carry the unique directory tag so the exit trap can remove either. Check the drop counter and the final cleanup result. A missing SSH session or a process alarm alone does not prove cleanup.

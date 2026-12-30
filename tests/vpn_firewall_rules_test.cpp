@@ -113,7 +113,7 @@ const string kSlots = [] {
 // fixed in FortisWire's accelerator.hpp as well: change both together.
 void AcceleratorRules() {
   const string plain = Render("exit 10.10.0.1 10.10.0.2", "eth0 web", "");
-  const string fast = Render("exit 10.10.0.1 10.10.0.2", "eth0 web", "", Layout::Native, true);
+  const string fast = Render("exit 10.10.0.1 10.10.0.2", "eth0 web", "", true);
   Expect(fast.starts_with(plain), "the accelerator only adds rules");
   const string denied =
       "{ 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,"
@@ -134,18 +134,15 @@ void AcceleratorRules() {
                  "oifname \"eth0\" ip daddr != " + denied +
                  " ip daddr != 10.10.0.1 tcp dport { 80, 443 } counter accept\n" + own + "counter drop\n",
          "the accelerator's rules");
-  const string most = Render(kSlots, "eth0 internet", "256\n", Layout::Native, true);
+  const string most = Render(kSlots, "eth0 internet", "256\n", true);
   Expect(Count(most, "\"fwpoint255\" . 198.51.100.128") == 8, "every rule covers the last slot");
-  Rejects([] { (void)Render(kSlots, "eth0 web", "", Layout::LondonChroot, true); }, "none on the older layout");
 }
 void Profiles() {
-  Expect(Render("private 127.0.0.1 127.0.0.2", "eth0 web", "", Layout::Native, true).empty(), "private links");
+  Expect(Render("private 127.0.0.1 127.0.0.2", "eth0 web", "", true).empty(), "private links");
   Expect(Render("paid-private 10.0.0.1 10.0.0.2", "eth0 web", "").empty(), "paid private links");
   const string web = Render("paid-exit 10.10.0.1 10.10.0.2,10.10.0.3", "ens5 web", "");
   Expect(web.starts_with(Clear) && Count(web, "ip saddr { 10.10.0.2, 10.10.0.3 }") == 1, "a list of peers");
   Expect(Count(web, "dport != 53") == 0, "web only");
-  const string london = Render(kSlots, "eth0 internet", "32\n", Layout::LondonChroot);
-  Expect(Count(london, "fw-london-test") == 39 && Count(london, "vpn_egress") == 0, "older layout");
   for (const char* profile : {"lo web", "fwpoint0 web", "eth0 all", "eth0 web extra", "eth0; web", ""})
     Rejects([&] { (void)Render(kSlots, profile, ""); }, profile);
   for (const char* config : {"", "other 10.0.0.1 10.0.0.2", "exit 10.0.0.1", "exit 127.0.0.1 10.0.0.2",
@@ -178,7 +175,7 @@ void Files(const std::filesystem::path& folder) {
 }
 void Applying(const std::filesystem::path& folder) {
   const string seen = folder / "seen";
-  const string rules = Render(kSlots, "eth0 web", "", Layout::Native, true);
+  const string rules = Render(kSlots, "eth0 web", "", true);
   nft = "cat >'" + seen + "'";
   Expect(Apply(rules), "nft accepts the rules");
   std::ifstream file(seen);

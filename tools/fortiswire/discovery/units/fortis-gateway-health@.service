@@ -1,0 +1,16 @@
+# One instance for each gateway, named after its public IPv4 address. The file
+# /etc/fortis-gateway-health/ADDRESS.env sets ISSUER, the issuer container, and
+# RELAY, the management address that receives the result.
+[Unit]
+Description=Check DNS and HTTPS through the FortisWire gateway %i
+After=docker.service
+Requires=docker.service
+[Service]
+Type=oneshot
+TimeoutStartSec=17
+EnvironmentFile=/etc/fortis-gateway-health/%i.env
+ExecStart=/bin/bash -eo pipefail -c 'docker exec "fortis-monitor-$1" /bin/monitor fwpoint0 "$1" --quality | docker exec -i -u 10002 -w /srv/issuer "$2" /opt/fortis/health "$1" --stdin "$3"' health %i ${ISSUER} ${RELAY}
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

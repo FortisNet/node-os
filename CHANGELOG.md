@@ -10,6 +10,18 @@ their own history in the node repository.
 
 ## Unreleased
 
+### Changed
+
+- Every FortisWire gateway is set up the same way. The access list receiver
+  calls the installed gateway, and the capacity guard and health timers no
+  longer name a host. [Discovery guide](tools/fortiswire/discovery/README.md)
+
+### Removed
+
+- The setup for the two London hosts: their runbook, gateway package, move
+  script, firewall layout and test tools. A host with the older chroot layout
+  needs Node OS `0.14.0` or earlier.
+
 ## [0.14.0] - 2026-12-29
 
 Node OS images bundle signed FortisNet Node `0.0.11`.
@@ -32,8 +44,7 @@ Node OS images bundle signed FortisNet Node `0.0.11`.
   without restarting the gateway.
   [TCP accelerator](docs/fortiswire-managed-gateway.md#tcp-accelerator)
 - A signed package and a reversible script that move the two London VPN hosts
-  to the native gateway without replacing their disks.
-  [London runbook](tools/fortiswire/discovery/london/README.md#move-to-the-native-gateway)
+  to the native gateway without replacing their disks. Removed after `0.14.0`.
 
 ### Changed
 

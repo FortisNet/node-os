@@ -1,4 +1,4 @@
-// Independent monitoring client and London qualification lease receiver.
+// Independent monitoring client, and the receiver of access lists on a gateway.
 // No keys from the node or the issuer are used by either command.
 #include <curl/curl.h>
 #include <openssl/pem.h>
@@ -201,8 +201,7 @@ void leases() {
       check(res.status == 200 && res.body.size() >= 130);
       auto next = hex(digest(res.body));
       if (next != applied.substr(0,64)) {
-        applied = receipt(next,run({"/usr/sbin/chroot", "/opt/fw-london", "/fortiswired",
-                   "--leases"},
+        applied = receipt(next,run({"/usr/libexec/fortis/fortiswired", "--leases"},
                   res.body, 15, 128));
       } else
         std::this_thread::sleep_for(std::chrono::seconds(1));
