@@ -516,44 +516,45 @@ static void continuity() {
 
 static void transport() {
   TransportObservation t;
-  auto fixture = [](int stamp,int worker,int n,int kernel=0) {
+  auto fixture = [](int stamp, int worker, int n, int kernel = 0) {
     std::ostringstream row;
     row << stamp << ' ' << worker << " 1234";
-    for (int i=0;i<25;++i) row << ' ' << (i==13?kernel:i==17?95*n:i==23?5*n:i>=18?0:n);
+    for (int i = 0; i < 25; ++i)
+      row << ' ' << (i == 13 ? kernel : i == 17 ? 95 * n : i == 23 ? 5 * n : i >= 18 ? 0 : n);
     return row.str();
   };
-  assert(!t.sample(100,fixture(100,42,0)));
-  assert(!t.sample(100,fixture(100,42,0)));
-  assert(!t.sample(160,fixture(160,42,1)+" invalid"));
-  assert(!t.sample(160,fixture(145,42,1)));
-  assert(!t.sample(160,fixture(161,42,1)));
-  auto result = t.sample(160,fixture(160,42,1)).value();
+  assert(!t.sample(100, fixture(100, 42, 0)));
+  assert(!t.sample(100, fixture(100, 42, 0)));
+  assert(!t.sample(160, fixture(160, 42, 1) + " invalid"));
+  assert(!t.sample(160, fixture(145, 42, 1)));
+  assert(!t.sample(160, fixture(161, 42, 1)));
+  auto result = t.sample(160, fixture(160, 42, 1)).value();
   assert(result.contains("replacements=100 ") && result.contains("p95_upper_ms=10") &&
          result.contains("p99_upper_ms=-2") && result.contains("duplicate=1"));
-  assert(!t.sample(220,fixture(220,42,0)));
-  assert(!t.sample(280,fixture(280,43,1)));
-  assert(!t.sample(400,fixture(400,43,2)));
-  auto offload = t.sample(460,fixture(460,43,2,1)).value();
+  assert(!t.sample(220, fixture(220, 42, 0)));
+  assert(!t.sample(280, fixture(280, 43, 1)));
+  assert(!t.sample(400, fixture(400, 43, 2)));
+  auto offload = t.sample(460, fixture(460, 43, 2, 1)).value();
   assert(offload.contains("duplicate=-1") && offload.contains("p50_upper_ms=-1"));
   t.reset();
-  assert(!t.sample(520,fixture(520,43,3)));
+  assert(!t.sample(520, fixture(520, 43, 3)));
   // Full recorder integration, including file rotation and access mode.
   char path[] = "/tmp/transport-XXXXXX";
   assert(mkdtemp(path));
   const fs::path root(path);
   Recorder recorder;
   std::ofstream(root / "meminfo") << "MemTotal: 2048 kB\nMemAvailable: 1024 kB\n";
-  for (int i=0;i<=24;++i) {
-    const int tick=600+i*5;
-    std::ofstream(root / "transport-counts.v1") << fixture(tick,42,i);
-    recorder.sample(root,root,root,root,true,tick,5000+i*5000);
+  for (int i = 0; i <= 24; ++i) {
+    const int tick = 600 + i * 5;
+    std::ofstream(root / "transport-counts.v1") << fixture(tick, 42, i);
+    recorder.sample(root, root, root, root, true, tick, 5000 + i * 5000);
   }
-  const auto folder=root/"fortis-transport";
-  const auto file=folder/"transport-11.txt";
+  const auto folder = root / "fortis-transport";
+  const auto file = folder / "transport-11.txt";
   assert(Read(file).contains("utc=660 seconds=60 min_tx_remaining=1234"));
-  assert((fs::status(file).permissions() & (fs::perms::group_all|fs::perms::others_all)) == fs::perms::none);
-  assert(Read(folder/"transport-12.txt").contains("replacements=1200 "));
-  assert(TransportObservation::filename(600)==TransportObservation::filename(4200));
+  assert((fs::status(file).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+  assert(Read(folder / "transport-12.txt").contains("replacements=1200 "));
+  assert(TransportObservation::filename(600) == TransportObservation::filename(4200));
   fs::remove_all(root);
   auto read = [](const std::string& name) -> std::string {
     if (name == "transport-10.txt") return "utc=600 sample\n";
