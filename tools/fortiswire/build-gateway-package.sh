@@ -1,16 +1,21 @@
 #!/usr/bin/env sh
 # Build the x86-64 FortisWire gateway package from checked out sources.
 #
-#   build-gateway-package.sh FORTISWIRE_CHECKOUT FORTISAUTH_CHECKOUT NEW_OUTPUT
+#   build-gateway-package.sh FORTISWIRE_CHECKOUT FORTISAUTH_CHECKOUT NODE_CHECKOUT NEW_OUTPUT
+#
+# It also builds the registration agent of the node repository, with the
+# identity library of this one.
 #
 # This follows the FortisWire "Static Linux gateway" workflow. The result is
 # unsigned: only "Sign FortisWire gateway" signs a package for images.
 set -eu
-[ "$#" -eq 3 ] || { sed -n '2,7p' "$0" >&2; exit 2; }
+[ "$#" -eq 4 ] || { sed -n '2,10p' "$0" >&2; exit 2; }
 source=$(CDPATH='' cd -- "$1" && pwd)
 auth=$(CDPATH='' cd -- "$2" && pwd)
-mkdir -- "$3"
-output=$(CDPATH='' cd -- "$3" && pwd)
+node=$(CDPATH='' cd -- "$3" && pwd)
+node_os=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+mkdir -- "$4"
+output=$(CDPATH='' cd -- "$4" && pwd)
 jobs=$(nproc)
 cd "$source"
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
@@ -38,5 +43,12 @@ cp "$auth/third_party/crypto/sqisign/NOTICE" "$output/SQIsign-NOTICE.txt"
 cp "$auth/LICENSE" "$output/FortisAuth-LICENSE.txt"
 git -C "$auth" rev-parse HEAD > "$output/FORTISAUTH_REVISION"
 git rev-parse HEAD > "$output/REVISION"
+registration=$(mktemp -d)
+make -C "$node/service-registration" "-j$jobs" package NODE_OS="$node_os" OUT="$registration/package"
+make -C "$node/service-registration" "-j$jobs" test NODE_OS="$node_os" BUILD="$registration/package/build"
+cp "$registration/package/fortis-register" "$output/fortis-register"
+rm -r "$registration"
+git -C "$node" rev-parse HEAD > "$output/NODE_REVISION"
+git -C "$node_os" rev-parse HEAD > "$output/NODE_OS_REVISION"
 cd "$output"
-sha256sum fortiswired fortis-link REVISION FORTISAUTH_REVISION ./*LICENSE.txt ./*NOTICE.txt | sed 's#  \./#  #' > SHA256SUMS
+sha256sum fortiswired fortis-link fortis-register ./*REVISION ./*LICENSE.txt ./*NOTICE.txt | sed 's#  \./#  #' > SHA256SUMS

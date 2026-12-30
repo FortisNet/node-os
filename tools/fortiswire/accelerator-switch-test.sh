@@ -21,6 +21,11 @@ if test -e /run/no-clear && ! grep -q "add rule" /run/batch; then exit 1; fi
 if test -e /run/no-tproxy && grep -q tproxy /run/batch; then exit 1; fi
 cp /run/batch /run/rules
 STUB
+cat >"$tmp/native-controller" <<'STUB'
+#!/bin/sh
+echo "$2" >>/run/started
+exec sleep 1000
+STUB
 printf '#!/bin/sh\ntouch /run/booted\n' >"$tmp/vm-start.sh"
 chmod 755 "$tmp" "$tmp"/*
 build() {
@@ -56,7 +61,7 @@ scenario() {
     -e MODE="$mode" -e SETUP="$setup" -e GCOV_PREFIX=/coverage -e GCOV_PREFIX_STRIP=99 \
     -v "$tmp:/fixture:ro" -v "$counters:/coverage" "$image" sh -ec '
       mkdir -p /etc/fortis /usr/libexec/fortis /usr/sbin /var/log /var/lib/fortis/fortiswire
-      cp /fixture/fortiswired /fixture/vm-start.sh /usr/libexec/fortis/
+      cp /fixture/fortiswired /fixture/native-controller /fixture/vm-start.sh /usr/libexec/fortis/
       cp /fixture/nft /usr/sbin/nft
       echo "$MODE 10.10.0.1 10.10.0.2" >/var/lib/fortis/fortiswire/gateway.conf
       touch /etc/fortis/fortiswire.enabled
@@ -120,9 +125,17 @@ scenario() {
     test "$(started --gateway)" = 1
     rm /run/no-clear; sleep 9; test "$(started --gateway)" = 2; test "$(up)" = 2' &
   i=$!
+  scenario 'access lists only beside a gateway with their key' exit : '
+    key=/var/lib/fortis/fortiswire/lease.pub
+    test "$(started access-lists)" = 0; test "$(up)" = 2
+    touch $key; sleep 3; test "$(started access-lists)" = 1; test "$(up)" = 3
+    rm $key; sleep 3; test "$(up)" = 2; test "$(started --gateway)" = 1
+    touch $key; sleep 8; test "$(up)" = 3
+    rm /etc/fortis/fortiswire.enabled; sleep 4; test "$(up)" = 0; test "$(started access-lists)" = 2' &
+  j=$!
 }
 failed=0
-for job in $a $b $c $d $e $f $g $h $i; do wait "$job" || failed=1; done
+for job in $a $b $c $d $e $f $g $h $i $j; do wait "$job" || failed=1; done
 if test "${COVERAGE:-0}" = 1 && test "$failed" = 0; then
   # shellcheck disable=SC2016  # Expanded in the container.
   build 'cd /out && for file in *init*.gcno; do for run in coverage/*/; do cp "$file" "$run"; done; done

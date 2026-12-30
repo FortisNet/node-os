@@ -181,10 +181,12 @@ pins one. It stays off until an operator sets it up
 1. Start the workflow with a full commit on FortisWire `main`:
    `gh workflow run sign-fortiswire-gateway.yml --repo FortisNet/node-os --ref main -f revision=<commit>`.
    Its first job has no secrets. It builds the package from source, with the
-   FortisAuth commit that FortisWire names, and checks it.
+   FortisAuth commit that FortisWire names, and checks it. The package also
+   holds the registration agent, built from `NODE_REVISION` of the workflow.
 2. Compare the commit and manifest hash in the run summary, then approve the
    run. The second job checks that its key matches `image/release-public.pem`,
-   signs that manifest and publishes the release `fortiswire-gateway-<commit>`.
+   signs that manifest and publishes the release
+   `fortiswire-gateway-<commit>-<Node OS commit>`.
    A published gateway is never replaced.
 3. Open a pull request with the three lines from the release notes in
    `image/fortiswire-gateway.conf`. Every image build then downloads the

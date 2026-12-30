@@ -1,7 +1,6 @@
-"""Exercise the two independent package formats using only a disposable key."""
+"""Exercise the gateway package formats using only a disposable key."""
 from hashlib import sha256
 from pathlib import Path
-import os
 import runpy
 import struct
 import subprocess
@@ -40,40 +39,21 @@ def seal(package, files, key):
     return sha256(manifest.read_bytes()).hexdigest()
 
 
-class RegistrationPackage(unittest.TestCase):
-    def test_separate_signed_packages(self):
+class GatewayPackage(unittest.TestCase):
+    def test_gateway_alone(self):
+        package = {name: static_elf() for name in ("fortiswired", "fortis-link", "OpenSSL-LICENSE.txt")}
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             key, public = keys(folder)
-            elf = static_elf()
-            for registration, names in [
-                (False, ["fortiswired", "fortis-link", "OpenSSL-LICENSE.txt"]),
-                (True, ["fortis-register", "fortis-proof"]),
-            ]:
-                manifest = folder / "SHA256SUMS"
-                signature = folder / "SHA256SUMS.sig"
-                lines = []
-                for name in names:
-                    binary = os.getenv("TEST_REGISTRATION_BINARIES") if registration else None
-                    data = (Path(binary) / name).read_bytes() if binary else elf
-                    (folder / name).write_bytes(data)
-                    lines.append(f"{sha256(data).hexdigest()}  {name}\n")
-                manifest.write_text("".join(lines))
-                pin = sha256(manifest.read_bytes()).hexdigest()
-                subprocess.run(["openssl", "dgst", "-sha256", "-sign", key, "-out", signature, manifest], check=True)
-                dest = folder / str(registration)
-                stage(folder, dest, pin, public, registration)
-                for name in names if registration else ["fortiswired"]:
-                    self.assertEqual((dest / name).stat().st_mode & 0o777, 0o755)
-                rejected = folder / "rejected"
-                with self.assertRaises(ValueError):
-                    stage(folder, rejected, pin, public, not registration)
-                with self.assertRaises(ValueError):
-                    stage(folder, rejected, "0"*64, public, registration)
-                (folder / names[-1]).write_bytes(b"tampered")
-                with self.assertRaises(ValueError):
-                    stage(folder, rejected, pin, public, registration)
-                self.assertFalse(rejected.exists())
+            pin = seal(folder / "good", package, key)
+            stage(folder / "good", folder / "staged", pin, public)
+            self.assertEqual((folder / "staged/fortiswired").stat().st_mode & 0o777, 0o755)
+            with self.assertRaises(ValueError):
+                stage(folder / "good", folder / "rejected", "0" * 64, public)
+            (folder / "good/fortiswired").write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                stage(folder / "good", folder / "rejected", pin, public)
+            self.assertFalse((folder / "rejected").exists())
 
     def test_gateway_with_fortisauth(self):
         # The file set of FortisWire's "Static Linux gateway" workflow.
@@ -95,11 +75,23 @@ class RegistrationPackage(unittest.TestCase):
                 mode = (folder / "staged" / name).stat().st_mode
                 self.assertEqual(bool(mode & 0o111), name == "fortiswired")
 
-            # Signed, but not one of the two layouts.
+            # The same package with the registration agent.
+            complete = package | {"fortis-register": static_elf(), "NODE_REVISION": revision, "NODE_OS_REVISION": revision}
+            pin = seal(folder / "complete", complete, key)
+            stage(folder / "complete", folder / "with-agent", pin, public)
+            for name in ("fortiswired", "fortis-register"):
+                self.assertEqual((folder / "with-agent" / name).stat().st_mode & 0o777, 0o755)
+            self.assertEqual((folder / "with-agent/NODE_REVISION").stat().st_mode & 0o111, 0)
+
+            # Signed, but not one of the layouts.
             for index, wrong in enumerate([
                 *({k: v for k, v in package.items() if k != name} for name in package),
                 package | {"install.sh": b"unexpected"},
                 package | {"fortis-register": static_elf()},
+                *({k: v for k, v in complete.items() if k != name} for name in complete.keys() - package.keys()),
+                complete | {"fortis-register": b"#!/bin/sh\n"},
+                complete | {"fortis-proof": static_elf()},
+                complete | {"NODE_REVISION": b"main\n"},
                 package | {"REVISION": b"main\n"},
                 package | {"FORTISAUTH_REVISION": revision * 2},
             ]):

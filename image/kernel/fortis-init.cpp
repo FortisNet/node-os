@@ -24,10 +24,13 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
-enum class StartAfter { Immediate, Mounts, Setup, Sandbox, Gateway, Accelerator, Registration };
+enum class StartAfter { Immediate, Mounts, Setup, Sandbox, Gateway, Accelerator, AccessLists, Registration };
 
 // The TCP accelerator is on unless this file exists.
 constexpr const char *kAcceleratorOff = "/etc/fortis/fortiswire.accelerator-off";
+
+// Only a gateway that takes signed access lists has the key to check them.
+constexpr const char *kAccessListKey = "/var/lib/fortis/fortiswire/lease.pub";
 
 struct Service {
   const char *name;
@@ -230,7 +233,7 @@ int main() {
   for (const int signal : {SIGINT, SIGTERM, SIGUSR1, SIGUSR2}) sigaction(signal, &action, nullptr);
   if (sigprocmask(SIG_BLOCK, &signals, nullptr) < 0) std::perror("fortis-init: signal mask");
 
-  std::array<Service, 12> services{{
+  std::array<Service, 13> services{{
       {"boot", nullptr, {"/usr/libexec/fortis/vm-start.sh"}},
       {"serial login", nullptr, {"/sbin/getty", "-L", "115200", "ttyS0", "vt100"}},
       {"VGA login", nullptr, {"/sbin/getty", "38400", "tty1", "linux"}},
@@ -245,6 +248,9 @@ int main() {
        {"/usr/libexec/fortis/fortiswired", "--gateway"}, StartAfter::Gateway},
       {"TCP accelerator", "/var/log/fortiswire-accelerator.log",
        {"/usr/libexec/fortis/fortiswired", "--accelerate"}, StartAfter::Accelerator},
+      {"Access lists", "/var/log/fortis-access-lists.log",
+       {"/usr/libexec/fortis/native-controller", "/etc/fortis/orchestrator.conf", "access-lists"},
+       StartAfter::AccessLists},
       {"Service registration", "/var/log/fortis-registration.log",
        {"/usr/libexec/fortis/fortis-register"}, StartAfter::Registration},
       {"Node OS", "/var/log/fortis-orchestrator.log",
@@ -270,10 +276,12 @@ int main() {
         if (service.after == StartAfter::Gateway && service.pid == 0) forwarding.Release();
         const bool registration = service.after == StartAfter::Registration;
         const bool accelerator = service.after == StartAfter::Accelerator;
-        if ((service.after == StartAfter::Gateway || registration || accelerator) &&
+        const bool access_lists = service.after == StartAfter::AccessLists;
+        if ((service.after == StartAfter::Gateway || registration || accelerator || access_lists) &&
             (!booted || access("/etc/fortis/fortiswire.enabled", F_OK) != 0 ||
              (accelerator &&
               (!gateway_running || !forwarding.Accelerated() || access(kAcceleratorOff, F_OK) == 0)) ||
+             (access_lists && (!gateway_running || access(kAccessListKey, R_OK) != 0)) ||
              (registration &&
               (!gateway_running || access("/etc/fortis/registration.json", R_OK) != 0 ||
                access("/run/fortis-keys/node.sock", F_OK) != 0)) ||

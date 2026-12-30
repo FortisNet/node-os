@@ -33,6 +33,28 @@ Inspect `nft list chain inet fortis vpn_listen`, `vpn_forward`, `vpn_egress`, `v
 
 Run `python3 -B tools/fortiswire/firewall-test.py /path/to/fortiswired` with a native static gateway and the local test images. This exercises the 15 ceilings, failed transaction, real TUN traffic, restart and cleanup. The deliberate missing-chain error tests atomic rejection. The managed boot harness separately verifies two boots with a signed root and a disposable gateway package signature.
 
+## Programs beside the gateway
+
+The x86-64 disk image contains everything a gateway needs. All of it is off until an operator sets the gateway up.
+
+| Program | What it does | When it runs |
+| --- | --- | --- |
+| `native-controller … access-lists` | Fetches the signed list of allowed devices from the account service and passes it to `fortiswired --leases`, which checks the signature, age and revision | PID 1 runs it while the gateway is on and `/var/lib/fortis/fortiswire/lease.pub` exists |
+| `fortis-register` | Reports the gateway to the public directory | PID 1 runs it while the gateway is on, `/etc/fortis/registration.json` exists and the key service runs |
+| `fortis-receipt` | Checks and publishes the result of the external health check | Only when the monitor calls it over restricted SSH |
+| `channel-guard` | Lets a controller on another host change the capacity in small steps | Only when the controller calls it over restricted SSH |
+
+The account service recognizes a gateway by its public IPv4 address, so add the address there first. The request runs as UID 10009 without privileges. Reserve that identity. The log is `/var/log/fortis-access-lists.log`. It records only changes, for example `access lists are current`.
+
+The agent is part of the signed gateway package. An image with a package signed before that has no `fortis-register`.
+
+To set up a new gateway:
+
+1. Prepare the keys, certificates and `gateway.conf` in `/var/lib/fortis/fortiswire`, with `lease.pub` for signed access lists, as described above.
+2. Restrict the SSH keys of the issuer, the monitor and the controller to one command each. See [SSH](#restrict-both-ssh-hops) and [health and capacity access](../tools/fortiswire/discovery/README.md).
+3. Add the address to the account service and approve the identity in the directory. Then write `/etc/fortis/registration.json`.
+4. Create `/etc/fortis/fortiswire.enabled`. Check `fortis vpn status`, both logs and the public directory.
+
 ## TCP accelerator
 
 **Experimental, on by default for exit gateways.** Without it the gateway only forwards a customer's TCP connections. With it the gateway ends web connections (TCP 80 and 443) itself and opens a second connection to the website, so it can resend lost data quickly and use BBR on both halves. [How it works, tests and measurements](https://github.com/FortisNet/fortiswire/blob/main/docs/tcp-accelerator.md)

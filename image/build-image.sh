@@ -248,20 +248,24 @@ if [ -n "${FORTISWIRE_PACKAGE:-}${FORTISWIRE_MANIFEST_SHA256:-}" ]; then
     "$work/boot/fortiswire" "${FORTISWIRE_MANIFEST_SHA256:?}"
 fi
 
-if [ -n "${FORTIS_REGISTRATION_PACKAGE:-}${FORTIS_REGISTRATION_MANIFEST_SHA256:-}" ]; then
-  test -x "$work/boot/fortiswire/fortiswired" || { echo 'Registration requires a signed FortisWire gateway.' >&2; exit 2; }
-  python3 -B "$image_dir/stage-fortiswire.py" --registration "${FORTIS_REGISTRATION_PACKAGE:?}" \
-    "$work/boot/registration" "${FORTIS_REGISTRATION_MANIFEST_SHA256:?}"
-fi
-
 if [ "$vm_init" = yes ] && [ "$build_architectures" != aarch64 ]; then
   init_tools=${FORTIS_CI_AMD64:-$(docker build --platform linux/amd64 -q - < "$image_dir/kernel/Dockerfile.init")}
   docker run --rm --platform linux/amd64 --network none \
     -v "$image_dir/kernel:/src:ro" -v "$root_dir/lib:/lib-src:ro" -v "$work/boot:/out" \
+    -v "$root_dir/tools/fortiswire/discovery:/gateway-src:ro" \
     -e "FORTIS_PROVISION=$vm_provision" "$init_tools" sh -ec '
       g++ -std=c++23 -Wall -Wextra -Wpedantic -Werror -Os -static-pie \
         -fstack-protector-strong -Wl,-z,relro,-z,now -s /src/fortis-init.cpp -o /out/fortis-init
       if readelf -l /out/fortis-init | grep -q INTERP; then exit 1; fi
+      if [ -d /out/fortiswire ]; then
+        # Operator tools beside the gateway: health receipts and capacity steps.
+        for program in receipt:fortis-receipt channel-guard:channel-guard; do
+          g++ -std=c++23 -Wall -Wextra -Werror -Os -static-pie \
+            -fstack-protector-strong -Wl,-z,relro,-z,now -s "/gateway-src/${program%:*}.cpp" -o "/out/${program#*:}"
+          if readelf -l "/out/${program#*:}" | grep -q INTERP; then exit 1; fi
+          "/out/${program#*:}" --self-test
+        done
+      fi
       if [ "$FORTIS_PROVISION" = yes ]; then
         g++ -std=c++23 -Wall -Wextra -Wpedantic -Werror -Os -static-pie \
           -fstack-protector-strong -Wl,-z,relro,-z,now -s -I/lib-src \
@@ -315,9 +319,6 @@ fi
 output_name=fortis-node-os-$architecture-$short.qcow2
 if [ "$2" = yes ] && [ -n "${FORTISWIRE_PACKAGE:-}" ]; then
   output_name=fortis-node-os-$architecture-$short-fortiswire-$(printf %.12s "$FORTISWIRE_MANIFEST_SHA256").qcow2
-fi
-if [ "$2" = yes ] && [ -n "${FORTIS_REGISTRATION_PACKAGE:-}" ]; then
-  output_name=${output_name%.qcow2}-registration-$(printf %.12s "$FORTIS_REGISTRATION_MANIFEST_SHA256").qcow2
 fi
 container_name=fortis-node-os-$architecture-$short.docker.tar.gz
 container_tag=fortis-node-os:$short-$architecture
@@ -504,16 +505,17 @@ docker run --rm --platform "$tool_platform" --network none \
       if [ "$USE_VM_INIT" = yes ]; then
         install -m 755 /boot-artifacts/fortis-init /image/files/vm-start.sh /mnt/root/usr/libexec/fortis/
         if [ -f /boot-artifacts/fortiswire/fortiswired ]; then
-          if [ -f /boot-artifacts/registration/fortis-register ]; then
-            install -m 755 /boot-artifacts/registration/fortis-register /boot-artifacts/registration/fortis-proof /mnt/root/usr/libexec/fortis/
-            install -d -m 755 /mnt/root/usr/share/fortis/registration
-            install -m 644 /boot-artifacts/registration/SHA256SUMS* /mnt/root/usr/share/fortis/registration/
+          install -m 755 /boot-artifacts/fortis-receipt /mnt/root/usr/libexec/fortis/
+          install -m 700 /boot-artifacts/channel-guard /mnt/root/usr/libexec/fortis/
+          # Packages signed before the agent became part of them have none.
+          if [ -f /boot-artifacts/fortiswire/fortis-register ]; then
+            install -m 755 /boot-artifacts/fortiswire/fortis-register /mnt/root/usr/libexec/fortis/
           fi
           install -m 755 /boot-artifacts/fortiswire/fortiswired /mnt/root/usr/libexec/fortis/
           install -d -m 755 /mnt/root/usr/share/fortis/fortiswire
           # The signed manifest, with every notice and revision in the package.
           for file in /boot-artifacts/fortiswire/*; do
-            case "$file" in */fortiswired) continue ;; esac
+            case "$file" in */fortiswired | */fortis-register) continue ;; esac
             install -m 644 "$file" /mnt/root/usr/share/fortis/fortiswire/
           done
         fi
@@ -584,10 +586,6 @@ docker run --rm --platform "$tool_platform" --network none \
     if [ -f /mnt/root/usr/share/fortis/fortiswire/SHA256SUMS ]; then
       manifest=$(sha256sum /mnt/root/usr/share/fortis/fortiswire/SHA256SUMS | cut -d" " -f1)
       printf "fortiswire_manifest_sha256=%s\n" "$manifest" >> /mnt/root/etc/fortis-image
-    fi
-    if [ -f /mnt/root/usr/share/fortis/registration/SHA256SUMS ]; then
-      manifest=$(sha256sum /mnt/root/usr/share/fortis/registration/SHA256SUMS | cut -d" " -f1)
-      printf "registration_manifest_sha256=%s\n" "$manifest" >> /mnt/root/etc/fortis-image
     fi
     (cd /aegis && sha256sum -c SHA256SUMS)
     dest=/mnt/root/usr/lib/libaegis.so.0

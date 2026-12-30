@@ -15,6 +15,7 @@
 #include "sandbox_report.h"
 #include "update_plan.h"
 #include "vpn_accelerator.h"
+#include "access_lists.h"
 #include <arpa/inet.h>
 #include <fstream>
 #include <iostream>
@@ -3770,6 +3771,13 @@ int main(int argc, char** argv) {
       char* environment[] = {nullptr};
       execve(program, args.data(), environment);
       throw std::runtime_error("cannot run the installed FortisWire capacity command");
+    }
+    // PID 1 runs this beside an enabled gateway and stops it with SIGTERM.
+    if (argc == 3 && std::string_view(argv[2]) == "access-lists") {
+      Require(geteuid() == 0, "access lists require root");
+      (void)signal(SIGTERM, SIG_DFL);
+      (void)signal(SIGINT, SIG_DFL);
+      fortis::host::access_lists::Run();
     }
     if (argc >= 3 && std::string_view(argv[2]) == "sandbox") {
       const auto settings = Configure(argv[1], true);

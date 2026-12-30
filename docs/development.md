@@ -32,6 +32,7 @@ It is always started as `native-controller CONFIG ACTION [ARGUMENT]`, where
 | `supervise` | The orchestrator proper: a loop that runs while the host is up | root | `main`, [native_update.cpp](../orchestrator/native_update.cpp) |
 | `keeper` | Starts the node in its container through `crun` and holds its listening sockets | root, started by `supervise` | `RunKeeper`, [node_keeper.cpp](../orchestrator/node_keeper.cpp) |
 | `fetch-worker` | Downloads release lists and releases | its own unprivileged user | `FetchWorker`, [native_update.cpp](../orchestrator/native_update.cpp) |
+| `access-lists` | Fetches signed access lists for an enabled FortisWire gateway | root, started by PID 1. Each request runs as its own unprivileged user | `Run`, [access_lists.h](../orchestrator/access_lists.h) |
 | `certificate-worker` | Asks Let's Encrypt for a certificate | its own unprivileged user | `CertificateWorker`, [native_update.cpp](../orchestrator/native_update.cpp) and [acme_client.cpp](../orchestrator/acme_client.cpp) |
 | `page-server` | Serves the status page while no node runs | in a container of its own | `RunPageServer`, [page_server.cpp](../orchestrator/page_server.cpp) |
 | `status`, `update`, `auto-update`, `cache`, `fetch`, `releases`, `backup`, `restore`, `stop`, `start`, `recover`, `retry`, `adopt`, `certificates` | One command, then exit: what `fortis ...` runs for an administrator | root | `Controller::Action`, [native_update.cpp](../orchestrator/native_update.cpp) |

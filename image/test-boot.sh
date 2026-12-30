@@ -186,8 +186,9 @@ if grep -qx 'vm_busybox=reduced' /etc/fortis-image; then
   printf 'vm_busybox=reduced\n'
 fi
 if grep -q '^fortiswire_manifest_sha256=' /etc/fortis-image; then
-  [ -x /usr/libexec/fortis/fortiswired ]
-  if [ ! -e /etc/fortis/fortiswire.enabled ] && ! pidof fortiswired >/dev/null &&
+  for program in fortiswired fortis-receipt channel-guard; do [ -x "/usr/libexec/fortis/$program" ]; done
+  if [ ! -e /etc/fortis/fortiswire.enabled ] && ! pidof fortiswired fortis-register >/dev/null &&
+     ! ps -o args | grep -q "[a]ccess-lists" &&
      ! grep -qi ':A0F2 ' /proc/net/udp && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; then
     printf 'fortiswire_gateway=off\n'
   else

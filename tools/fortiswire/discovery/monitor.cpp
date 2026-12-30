@@ -1,4 +1,4 @@
-// Independent monitoring client, and the receiver of access lists on a gateway.
+// Independent monitoring client.
 // No keys from the node or the issuer are used by either command.
 #include <curl/curl.h>
 #include <openssl/pem.h>
@@ -179,48 +179,11 @@ bool verified(const Response& r, const string& ip, int64_t now) {
   return doc.at("version") == 1 && doc.at("clientIp") == ip &&
          stamp.is_number_integer() && stamp >= now - 10 && stamp <= now + 5;
 }
-// Bind the broker's capacity to the exact snapshot it accepted. Older
-// non-product gateways continue to acknowledge the digest alone.
-string receipt(const string& digestValue, const string& result) {
-  if (result == "ok leases\n") return digestValue;
-  for (unsigned n=0; n<=252; ++n) {
-    const auto count=to_string(n);
-    if (result=="ok leases "+count+"\n") return digestValue+":"+count;
-  }
-  throw std::runtime_error("invalid gateway receipt");
-}
-void leases() {
-  string applied;
-  for (;;) {
-    try {
-      auto res = request("", applied);
-      if (res.status == 204) {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-        continue;
-      }
-      check(res.status == 200 && res.body.size() >= 130);
-      auto next = hex(digest(res.body));
-      if (next != applied.substr(0,64)) {
-        applied = receipt(next,run({"/usr/libexec/fortis/fortiswired", "--leases"},
-                  res.body, 15, 128));
-      } else
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-    } catch (...) {
-      std::cerr << "Lease synchronization failed\n";
-      std::this_thread::sleep_for(std::chrono::seconds(2));
-    }
-  }
-}
 }  // namespace fw
 int main(int argc, char** argv) try {
   using namespace fw;
   signal(SIGPIPE, SIG_IGN);
   if (argc == 2 && string(argv[1]) == "--self-test") {
-    check(receipt("id", "ok leases 252\n") == "id:252");
-    for (const auto* malformed : {"ok leases 253\n", "ok leases 01\n", "ok leases -1\n"}) {
-      try { (void)receipt("id", malformed); return 1; }
-      catch (const std::runtime_error&) {}
-    }
     check(summarize({42, 5, 17}).milliseconds == 17 &&
           summarize({0, 0, 7}).lost == 2 &&
           summarize({0, 0, 0}).milliseconds == 500 &&
@@ -234,7 +197,6 @@ int main(int argc, char** argv) try {
     return 0;
   }
   check(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
-  if (argc == 2 && string(argv[1]) == "--leases") leases();
   if (argc == 3 && string(argv[1]) == "--admission") {
     struct stat st{};
     check(!fstat(STDOUT_FILENO, &st) && S_ISSOCK(st.st_mode));

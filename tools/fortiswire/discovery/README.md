@@ -23,9 +23,8 @@ migration. Approve the DID and public identity through a trusted channel.
    hosts in health.hosts after independent verification. Restrict each
    monitor account key with `restrict,command="..."` to exactly one command.
    On the client force the canary invocation from step 1. On the gateway
-   build `c++ -std=c++23 -O2 -static -s receipt.cpp -o fortis-receipt`,
-   run `./fortis-receipt --self-test`, install it as root and force
-   `doas -n /usr/local/libexec/fortis-receipt EXPECTED_EXIT eth0`
+   the image has the program. Force
+   `doas -n /usr/libexec/fortis/fortis-receipt EXPECTED_EXIT eth0`
    with permission only for that exact root-owned binary and fixed arguments.
    Substitute the actual interface and exit address. The issuer sends the
    original timestamp, address and free count over stdin. The receiver checks
@@ -37,10 +36,8 @@ migration. Approve the DID and public identity through a trusted channel.
    or missing receipt removes the listing within 20 seconds. A full node
    may serve existing reservations. Keep clocks synchronized.
 
-On the gateway run `./monitor --leases` as root to receive the signed access
-list from the account service. It acknowledges a list only after
-`/usr/libexec/fortis/fortiswired --leases` accepts it. The images do not
-install or start this receiver yet.
+A gateway of the x86-64 disk image receives its signed access list by itself,
+see [programs beside the gateway](../../../docs/fortiswire-managed-gateway.md#programs-beside-the-gateway).
 
 For rollback disable advertising before reverting either binary. Preserve
 issuer reservations and revocations.
@@ -188,8 +185,7 @@ port forwarding or other doas rule. Restrict the key to its source address and
 force `/usr/bin/doas -n /usr/libexec/fortis/channel-guard`. The doas rule allows
 only the guard, without arguments, and passes on `SSH_ORIGINAL_COMMAND`.
 
-Build it with `g++ -std=c++23 -O2 -static -s channel-guard.cpp -o channel-guard`,
-run `./channel-guard --self-test` and install it owned by root with mode 0700.
+The image has it at that path, for root only, and nothing calls it by default.
 The guard answers one fixed status request and accepts one step between 32, 48
 and 64. The gateway refuses a step based on an old revision or during a drain.
 Keep the status request equal to the one the controller sends.
