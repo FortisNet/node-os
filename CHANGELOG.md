@@ -10,6 +10,25 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.16.0] - 2026-12-31
+
+### Changed
+
+- The VM disk and both container images bundle signed FortisNet Node
+  `0.0.12`. A new host can install this version even when it cannot reach
+  the release store. With automatic updates enabled, a reachable store can
+  supply a newer compatible signed release.
+- The x86-64 VM includes the DTLS 1.3 FortisWire gateway and a matching
+  kernel driver with an 8,192-record replay window. The gateway stays
+  off until configured. Check client compatibility before switching an
+  existing gateway to DTLS 1.3.
+
+### Added
+
+- Operators can check the installed gateway with `fortis vpn protocol`
+  and inspect recent transport measurements with `fortis vpn transport`
+  and `fortis vpn transport history`.
+
 ## [0.15.0] - 2026-12-30
 
 Node OS images bundle signed FortisNet Node `0.0.11`.
