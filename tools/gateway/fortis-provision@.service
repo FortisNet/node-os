@@ -1,0 +1,21 @@
+[Unit]
+Description=Bind or monitor managed VPN gateway %i
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/fortis-fleet/jobs/%i/droplet
+
+[Service]
+Type=oneshot
+User=fortis-fleet
+WorkingDirectory=/var/lib/fortis-fleet/jobs/%i
+EnvironmentFile=/etc/fortis-fleet/provision.env
+Environment=PATH=/usr/bin:/bin
+ExecStart=/usr/local/libexec/fortis-gateway-provision reconcile
+TimeoutStartSec=105s
+UMask=0077
+LimitCORE=0
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/fortis-fleet/jobs/%i
+NoNewPrivileges=yes

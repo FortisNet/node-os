@@ -1,4 +1,5 @@
 #include "first_boot.h"
+#include "gateway_bootstrap.h"
 #include "cloud_metadata.h"
 #include "pages.h"
 #include <arpa/inet.h>
@@ -95,6 +96,14 @@ bool FirstBoot(const fs::path& config, const fs::path& prefix) {
   in_addr parsed{};
   Require(inet_pton(AF_INET, address.c_str(), &parsed) == 1, "this machine has no network address yet");
 
+  const auto bootstrap = take("FORTIS_VPN_TICKET", {});
+  if (!bootstrap.empty()) {
+    Require(fs::exists(at("/usr/libexec/fortis/gateway-guard")), "managed VPN requires the gateway image");
+    const auto keys = gateway::AuthorizedKeys(bootstrap, address);
+    AtomicFile(etc / "gateway-ticket", bootstrap + "\n" + address + "\n", 0600);
+    AtomicFile(at("/etc/ssh/fortis-alpine"), keys, 0644);
+  }
+
   CloudLocation location;
   if (overrides.contains("FORTIS_NATIVE_LOCATION_PROVIDER") || overrides.contains("FORTIS_NATIVE_LOCATION_REGION") ||
       overrides.contains("FORTIS_NATIVE_LOCATION_ZONE") || overrides.contains("FORTIS_NATIVE_LOCATION_COUNTRY")) {
@@ -180,6 +189,7 @@ bool FirstBoot(const fs::path& config, const fs::path& prefix) {
   // The configuration is written last: its presence is what says the host is
   // configured, so an interrupted first boot simply runs again.
   AtomicFile(config, text(host), 0600);
+  if (!bootstrap.empty()) fs::remove(etc / "first-boot.conf");
   return true;
 }
 

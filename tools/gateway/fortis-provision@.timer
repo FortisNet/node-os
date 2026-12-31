@@ -1,0 +1,11 @@
+[Unit]
+Description=Retry VPN provisioning and check installed certificates for %i
+
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=1min
+RandomizedDelaySec=10s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

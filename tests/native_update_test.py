@@ -2190,6 +2190,44 @@ FORTIS_NATIVE_RELEASE_STORE=
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
 
+    def test_gateway_ticket_is_host_only(self):
+        import base64
+        keys = [base64.b64encode(bytes.fromhex('0000000b') + b'ssh-ed25519' +
+                                 bytes.fromhex('00000020') + bytes([i]) * 32).decode() for i in range(4)]
+        secret = 'ab' * 32
+        ticket = ','.join([secret, str(int(time.time()) + 1200), *keys])
+        host = self.new_host(FORTIS_VPN_TICKET=ticket)
+        (host / 'etc/ssh').mkdir()
+        guard = host / 'usr/libexec/fortis/gateway-guard'
+        guard.parent.mkdir(parents=True)
+        guard.touch()
+        self.assertNotIn(secret, self.first_boot(host))
+        etc = host / 'etc/fortis'
+        self.assertFalse((etc / 'first-boot.conf').exists())
+        for file in [self.config, etc / 'node.env', host / 'etc/ssh/fortis-alpine']:
+            self.assertNotIn(secret, file.read_text())
+        self.assertEqual((etc / 'gateway-ticket').stat().st_mode & 0o777, 0o600)
+        lines = (host / 'etc/ssh/fortis-alpine').read_text().splitlines()
+        self.assertEqual(len(lines), 4)
+        for key, line in zip(keys, lines):
+            self.assertTrue(line.startswith('restrict,command='))
+            self.assertTrue(line.endswith(' ssh-ed25519 ' + key))
+        self.assertIn('fortis-receipt 127.0.0.1 eth0 32', lines[2])
+        self.assertFalse((etc / 'fortiswire.enabled').exists())
+        self.first_boot(host)
+        self.assertEqual((host / 'etc/ssh/fortis-alpine').read_text().splitlines(), lines)
+
+    def test_gateway_bad_ticket_never_installs_access(self):
+        host = self.new_host(FORTIS_VPN_TICKET='invalid')
+        guard = host / 'usr/libexec/fortis/gateway-guard'
+        guard.parent.mkdir(parents=True)
+        guard.touch()
+        result = subprocess.run([str(ROOT / 'image/files/manage-native-node.sh'), str(self.config),
+                                 'first-boot', str(host)], env=self.environment, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((host / 'etc/ssh/fortis-alpine').exists())
+        self.assertFalse(self.config.exists())
+
     def test_new_host_configures_itself_and_installs_the_baked_release(self):
         host = self.new_host(FORTIS_NATIVE_RELEASE_STORE='')
         self.assertIn('Host configured', self.first_boot(host))

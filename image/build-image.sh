@@ -552,6 +552,11 @@ docker run --rm --platform "$tool_platform" --network none \
     install -d -m 755 /mnt/root/usr/libexec/fortis /mnt/root/usr/share/fortis /mnt/root/usr/share/fortis/node-release
     install -m 755 /orchestrator/native-controller /orchestrator/fortis-keyd /image/files/manage-native-node.sh \
       /image/files/run-native-service.sh /mnt/root/usr/libexec/fortis/
+    if [ -x /mnt/root/usr/libexec/fortis/fortiswired ]; then
+      # One pinned crypto implementation, no second copy on disk.
+      ln /mnt/root/usr/libexec/fortis/native-controller /mnt/root/usr/libexec/fortis/certificate-guard
+      ln /mnt/root/usr/libexec/fortis/native-controller /mnt/root/usr/libexec/fortis/gateway-guard
+    fi
     install -m 755 /image/files/container-start.sh /mnt/root/usr/libexec/fortis/container-start.sh
     install -m 755 /image/files/fortis /mnt/root/usr/sbin/fortis
     install -m 644 /release-public.pem /mnt/root/usr/share/fortis/release-public.pem
