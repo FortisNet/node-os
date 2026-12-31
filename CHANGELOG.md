@@ -10,6 +10,20 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.17.0] - 2026-12-31
+
+### Added
+
+- Stage 3.26 adds regional VPN gateway enrollment. On a fresh machine,
+  `doas fortis vpn enable` creates a local key and an enrollment request.
+  The gateway stays off until the issuer installs an approved configuration.
+- `doas fortis vpn quiesce` checks that the gateway is draining and has
+  no connected clients before stopping it for certificate replacement.
+  The key and enrollment survive maintenance.
+- The [gateway guide](docs/global-vpn-gateway.md) covers prerequisites,
+  approval, health checks and retirement. The image retains Node 0.0.12
+  and the runtime security updates from v0.16.1.
+
 ## [0.16.1] - 2026-12-31
 
 ### Security
