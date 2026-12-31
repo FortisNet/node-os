@@ -563,8 +563,18 @@ FORTIS_NATIVE_RELEASE_STORE=
         with socket.create_connection((address[0], int(address[1])), timeout=2):
             pass  # Queued by the keeper's socket, not refused.
         self.stop_keeper()
-        with self.assertRaises(OSError):
-            socket.create_connection((address[0], int(address[1])), timeout=2)
+        # The Unix control path disappears before the keeper's TCP listener
+        # is destroyed. Wait for actual refusal, not a timeout or any OSError.
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                with socket.create_connection((address[0], int(address[1])), timeout=.5):
+                    pass
+            except ConnectionRefusedError:
+                break
+            if time.monotonic() >= deadline:
+                self.fail('TCP listener remained open after keeper shutdown')
+            time.sleep(.02)
 
     def tree(self, directory):
         """Every file and link under a folder, without the node's lock and the manifest."""
