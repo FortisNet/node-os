@@ -70,6 +70,18 @@ try:
     assert json.loads(run('ssh', '-T', '-F', '/dev/null', '-oUserKnownHostsFile=/job/known_hosts',
                           '-oStrictHostKeyChecking=yes', '-i', 'certificate', 'alpine@127.0.0.1',
                           'lifecycle'))['state'] == 'offline'
+    # Reuse the same authorized forced commands with local consent only.
+    for marker in ('gateway-accepted', 'gateway-bound'):
+        (etc / marker).unlink()
+    Path('/enabled').unlink()
+    request = Path('/var/lib/fortis/fortiswire/regional-request')
+    request.parent.mkdir(parents=True, exist_ok=True)
+    request.touch()
+    (etc / 'gateway-request').write_text('127.0.0.1\n')
+    for _ in range(2):
+        assert 'fingerprint' in json.loads(run(*ssh, 'fortis vpn accept'))
+    assert (etc / 'gateway-bound').exists() and not Path('/enabled').exists()
+    print('PASS ticketless pinned OpenSSH with local consent and idempotent acceptance')
     Path('known_hosts').write_text('127.0.0.1 ' + Path('receipt.pub').read_text())
     assert subprocess.run(ssh + ['fortis vpn enrollment'], timeout=10, capture_output=True).returncode != 0
     print('PASS first boot, ticket, forced commands, pinned OpenSSH, doas, role separation and changed host refusal')

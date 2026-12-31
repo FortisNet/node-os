@@ -1,0 +1,29 @@
+[Unit]
+Description=Discover opted-in Fortis VPN gateways (discover-lab)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/fortis-provision/provider.header
+ConditionPathExists=/var/lib/fortis-provision/discovery/policy
+
+[Service]
+Type=oneshot
+User=fortis-provision
+WorkingDirectory=/var/lib/fortis-provision/discovery
+Environment=PATH=/usr/local/libexec/fortis-qualification:/usr/bin:/bin
+ExecStart=/usr/local/libexec/fortis-qualification/provision discover-lab
+TimeoutStartSec=5min
+UMask=0077
+LimitCORE=0
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/fortis-provision/discovery
+InaccessiblePaths=-/var/lib/fortis-enroll -/var/lib/fortis-renewal -/etc/fortis-fleet -/etc/credstore.encrypted -/run/docker.sock
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=

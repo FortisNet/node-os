@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll for opted-in VPN gateways (discover)
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+RandomizedDelaySec=10s
+
+[Install]
+WantedBy=timers.target

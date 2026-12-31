@@ -39,10 +39,11 @@ inline Ticket Parse(std::string text) {
   Check(input.eof());
   return ticket;
 }
-inline std::string AuthorizedKeys(const std::string& text, const std::string& address) {
+inline std::string RoleCommands(const std::array<std::string, 4>& keys, const std::string& address) {
   in_addr ip{};
   Check(inet_pton(AF_INET, address.c_str(), &ip) == 1);
-  const auto ticket = Parse(text);
+  std::set<std::string> checked;
+  for (const auto& key : keys) Check(PublicKey(key) && checked.insert(key).second);
   const std::string exec = "doas -n /usr/libexec/fortis/";
   const std::array<std::string, 4> commands{exec + "gateway-guard fleet \\\"$SSH_ORIGINAL_COMMAND\\\"",
                                             exec + "gateway-guard certificate \\\"$SSH_ORIGINAL_COMMAND\\\"",
@@ -50,7 +51,10 @@ inline std::string AuthorizedKeys(const std::string& text, const std::string& ad
                                             exec + "gateway-guard capacity \\\"$SSH_ORIGINAL_COMMAND\\\""};
   std::string out;
   for (size_t i = 0; i < commands.size(); ++i)
-    out += "restrict,command=\"" + commands[i] + "\" ssh-ed25519 " + ticket.keys[i] + "\n";
+    out += "restrict,command=\"" + commands[i] + "\" ssh-ed25519 " + keys[i] + "\n";
   return out;
+}
+inline std::string AuthorizedKeys(const std::string& text, const std::string& address) {
+  return RoleCommands(Parse(text).keys, address);
 }
 }  // namespace gateway

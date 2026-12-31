@@ -73,6 +73,7 @@ inline constexpr LegacyNodeService kLegacyNodeServices[] = {
 };
 /** Everything the pages say, gathered by the administrator's side. */
 struct HostFacts {
+  std::string gateway_request_key;
   uint64_t generated_ms = 0;
   std::string orchestrator_version;  // the release version it was built as
   std::string architecture;          // "x86_64" or "aarch64"

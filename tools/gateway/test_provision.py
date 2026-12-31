@@ -43,6 +43,22 @@ case "$*" in
 esac
 """)
 
+    def test_ticketless_local_consent(self):
+        (ETC / 'gateway-ticket').unlink()
+        (ETC / 'gateway-request').write_text(IP + '\n')
+        request = Path('/var/lib/fortis/fortiswire/regional-request')
+        request.parent.mkdir(parents=True, exist_ok=True)
+        command = [GUARD, 'fleet', 'fortis vpn accept']
+        self.assertNotEqual(subprocess.run(command).returncode, 0)
+        request.touch()
+        self.addCleanup(request.unlink)
+        before = Path('/enabled').read_bytes() if Path('/enabled').exists() else b''
+        for _ in range(2):
+            self.assertIn('fingerprint', json.loads(subprocess.check_output(command)))
+        self.assertTrue((ETC / 'gateway-bound').exists())
+        self.assertEqual(before, Path('/enabled').read_bytes() if Path('/enabled').exists() else b'')
+        self.assertFalse((ETC / 'gateway-ticket').exists())
+
     def setUp(self):
         ETC.mkdir()
         self.addCleanup(shutil.rmtree, ETC)
@@ -170,6 +186,22 @@ esac
         (self.job / 'identity').write_text('a' * 64 + '\n')
         self.attempt()
         self.assertFalse((self.job / 'complete').exists())
+
+    def test_monitor_slot_scope(self):
+        command = [GUARD, 'fleet', 'fortis vpn monitor']
+        for name in ['gateway-bound', 'gateway-request', 'fortiswire.enabled']:
+            (ETC / name).touch()
+        script(GUARD.parent / 'fortiswired', 'test "$1" = --manage; cat')
+        client = subprocess.check_output([
+            'openssl', 'req', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+            '-nodes', '-x509', '-days', '1', '-subj', '/CN=Lab',
+            '-addext', 'basicConstraints=CA:FALSE', '-addext', 'subjectAltName=DNS:client.test',
+            '-addext', 'extendedKeyUsage=clientAuth', '-keyout', '/dev/null'], stderr=subprocess.DEVNULL)
+        result = subprocess.check_output(command, input=client)
+        self.assertRegex(result.splitlines()[0], rb'^grant 32 [0-9a-f]{64}$')
+        self.assertTrue(result.endswith(client))
+        for bad in [client + client, b'grant 1 x' + client, client + b'revoke', b'']:
+            self.assertNotEqual(subprocess.run(command, input=bad, capture_output=True).returncode, 0)
 
     def test_no_shell_or_premature_management(self):
         for role, op in [('fleet', 'fortis vpn activate'), ('fleet', 'fortis vpn enrollment; true'),

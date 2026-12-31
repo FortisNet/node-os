@@ -1,5 +1,6 @@
 #pragma once
 #include "acme_client.h"
+#include "managed_gateway.h"
 #include "cloud_metadata.h"
 #include <arpa/inet.h>
 #include <iostream>
@@ -28,7 +29,8 @@ inline bool RegionalGateway(std::string_view action) {
   Require(!lstat(base.c_str(), &info) && S_ISDIR(info.st_mode) && !info.st_uid && !(info.st_mode & 0022),
           "expected a trusted gateway directory");
   if (enable && !fs::exists(request)) {
-    Require(!fs::exists(key) && !fs::exists(marker) && !fs::exists(base / "gateway.conf"),
+    Require(!fs::exists(marker) &&
+                (fs::exists(base / "managed-disabled") || (!fs::exists(key) && !fs::exists(base / "gateway.conf"))),
             "existing gateway requires a separate migration");
     Require(!lstat("/dev/fortiswire-gateway", &info) && S_ISCHR(info.st_mode) &&
                 !access("/usr/libexec/fortis/fortiswired", X_OK) && !access("/dev/net/tun", R_OK | W_OK),
@@ -48,6 +50,8 @@ inline bool RegionalGateway(std::string_view action) {
   }
   if (action == "disable") {
     fs::remove(marker);
+    if (fs::exists("/etc/fortis/gateway-request")) AtomicFile(base / "managed-disabled", "disabled\n");
+    RemoveManagedGateway("/etc");
     fs::remove(request);
     std::cout << "Enrollment disabled. Preserve keys until retirement is confirmed.\n";
     return true;
@@ -57,6 +61,19 @@ inline bool RegionalGateway(std::string_view action) {
     const auto id = Command({"/usr/libexec/fortis/fortis-register", "identity"}, 10, 32768);
     Require(id.exit == 0, "registration identity unavailable");
     const auto location = DiscoverCloudLocation();
+    if (enable && location.provider.empty()) {
+      std::ifstream vendor("/sys/class/dmi/id/sys_vendor");
+      std::string name;
+      std::getline(vendor, name);
+      Require(name != "DigitalOcean", "cloud metadata unavailable, retry fortis vpn enable");
+    }
+    if (enable && location.provider == "digitalocean" && !fs::exists(marker)) {
+      // Discovery pins the primary IPv4, never a movable reserved address.
+      std::string primary;
+      const auto address = DiscoverCloudPublicAddress(&primary);
+      RequestManagedGateway("/etc", primary.empty() ? address : primary);
+      fs::remove(base / "managed-disabled");
+    }
     const auto digest = DigestBytes(id.output + pem);
     std::cout << "{\"identity\":" << Quote(id.output) << ",\"publicKey\":" << Quote(pem)
               << ",\"fingerprint\":" << Quote(digest) << ",\"country\":" << Quote(location.country_code)
@@ -87,6 +104,8 @@ inline bool RegionalGateway(std::string_view action) {
               nic.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._") ==
                   std::string::npos,
           "invalid gateway interface");
+  if (fs::exists("/etc/fortis/gateway-request"))
+    Require(nic == "eth0" && Read("/etc/fortis/gateway-request", 32) == local + "\n", "management address mismatch");
   const auto id = Command({"/usr/libexec/fortis/fortis-register", "identity"}, 10, 32768);
   Require(id.exit == 0 && DigestBytes(id.output + pem) == field("fingerprint"), "wrong enrollment identity");
   const auto ca = field("ca"), leaf = field("certificate");

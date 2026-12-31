@@ -372,7 +372,9 @@ std::string RenderHealthJson(const HostFacts& facts) {
                     "}" + JsonIdentity(facts) + ",\"node\":{\"state\":" + Quote(facts.node_state);
   if (!facts.node_version.empty())
     out += ",\"version\":" + Quote(facts.node_version) + ",\"sha256\":" + Quote(facts.node_sha256);
-  return out + ",\"checks\":" + JsonChecks(facts.node) + "}}\n";
+  out += ",\"checks\":" + JsonChecks(facts.node) + "}";
+  if (!facts.gateway_request_key.empty()) out += ",\"vpnEnrollment\":" + Quote(facts.gateway_request_key);
+  return out + "}\n";
 }
 
 std::string RenderNodeJson(const HostFacts& facts) {
