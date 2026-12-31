@@ -126,7 +126,7 @@ jobs:
         id: reuse
         if: matrix.stage == 'clang' || matrix.stage == 'gcc' || matrix.stage == 'sanitizers'
         env:
-          LIBS: ${{ hashFiles('Makefile', 'verify.py', 'tools/Dockerfile.verify', 'tools/fetch-*', 'image/sources.json', 'lib/fortis_mbedtls_config.h') }}
+          LIBS: ${{ hashFiles('Makefile', 'verify.py', 'tools/Dockerfile.verify', 'tools/fetch-*', 'image/sources.json', 'image/openssl/*.patch', 'lib/fortis_mbedtls_config.h') }}
           CODE: ${{ hashFiles('orchestrator/**', 'sandbox/**', 'lib/**', 'keys/**', 'tests/**', 'third_party/**', 'assets/**', 'tools/embed_page.py') }}
         run: |
           test -n "$LIBS" && test -n "$CODE" || exit 1
@@ -451,16 +451,16 @@ jobs:
           output-file: dist/image/fortis-node-os-x86_64-${{ steps.build.outputs.commit }}.spdx.json
           upload-artifact: false
           upload-release-assets: false
-      - name: Verify x86_64 musl backports against the image inventory
+      - name: Verify x86_64 runtime backports against the image inventory
         id: vex-x86_64
         env:
           BUILD: ${{ steps.build.outputs.commit }}
         run: |
-          report="$RUNNER_TEMP/musl-x86_64.json"
-          if python3 tools/musl_vex.py x86_64 "dist/image/fortis-node-os-x86_64-$BUILD.spdx.json" > "$report"; then
+          report="$RUNNER_TEMP/runtime-x86_64.json"
+          if python3 -m tools.runtime_vex x86_64 "dist/image/fortis-node-os-x86_64-$BUILD.spdx.json" > "$report"; then
             echo "path=$report" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::Unverified musl build. Scanning x86_64 without VEX."
+            echo "::warning::Unverified runtime build. Scanning x86_64 without VEX."
           fi
       - name: Look for known vulnerabilities in the x86_64 image
         id: scan-x86_64
@@ -515,16 +515,16 @@ jobs:
           output-file: dist/image/fortis-node-os-aarch64-${{ steps.build.outputs.commit }}.spdx.json
           upload-artifact: false
           upload-release-assets: false
-      - name: Verify aarch64 musl backports against the image inventory
+      - name: Verify aarch64 runtime backports against the image inventory
         id: vex-aarch64
         env:
           BUILD: ${{ steps.build.outputs.commit }}
         run: |
-          report="$RUNNER_TEMP/musl-aarch64.json"
-          if python3 tools/musl_vex.py aarch64 "dist/image/fortis-node-os-aarch64-$BUILD.spdx.json" > "$report"; then
+          report="$RUNNER_TEMP/runtime-aarch64.json"
+          if python3 -m tools.runtime_vex aarch64 "dist/image/fortis-node-os-aarch64-$BUILD.spdx.json" > "$report"; then
             echo "path=$report" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::Unverified musl build. Scanning aarch64 without VEX."
+            echo "::warning::Unverified runtime build. Scanning aarch64 without VEX."
           fi
       - name: Look for known vulnerabilities in the aarch64 image
         id: scan-aarch64

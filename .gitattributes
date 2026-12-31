@@ -1,5 +1,6 @@
 # Keep the upstream diff context intact in imported patches.
 image/musl/patches/*.patch -whitespace
+image/openssl/*.patch -whitespace
 image/util-linux/*.patch -whitespace
 image/doas/patches/*.patch -whitespace
 image/ncurses/*.patch -whitespace

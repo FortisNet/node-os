@@ -91,6 +91,11 @@ def unpack_component(component, inputs, work, pins):
         if record not in evidence:
             raise ValueError(f"{component}: provenance does not match the {pin} source pin")
 
+    if component == "openssl":
+        patch = ROOT / "image/openssl/CVE-2026-120664.patch"
+        if "patch_sha256=" + hashlib.sha256(patch.read_bytes()).hexdigest() not in evidence:
+            raise ValueError("openssl: missing or mismatched security backport")
+
     if component in {"musl", "openssh"}:
         patches = ROOT / "image" / component / "patches"
         patch_names = ["series", *(patches / "series").read_text(encoding="ascii").splitlines()]
@@ -145,7 +150,7 @@ def elf_metadata(root, architecture):
     return dependencies - provides.keys(), [f"{name}={version}" for name, version in provides.items()]
 
 
-def write_packages(inputs, architecture, output, signing_key, runtime_libraries=False, *, candidate=False):
+def write_packages(inputs, architecture, output, signing_key, runtime_libraries=False, *, candidate=False, openssl_only=False):
     pins = load_sources(ROOT / "image/sources.json")
     # Use the Linux builder filesystem for payloads. Some host bind mounts
     # are case-insensitive, so extracted terminfo directories 'X' and 'x'
@@ -161,6 +166,8 @@ def write_packages(inputs, architecture, output, signing_key, runtime_libraries=
         if candidate and not runtime_libraries and architecture == "aarch64":
             selected = {name: artifact for name, artifact in selected.items()
                         if name not in {"e2fsprogs", "openssh", "limine"}}
+        if openssl_only:
+            selected = {"openssl": RUNTIME_LIBRARY_ARTIFACTS["openssl"]}
         artifacts = {name: unpack_component(name, inputs, work, pins) for name in selected}
         rows = []
 
@@ -169,7 +176,8 @@ def write_packages(inputs, architecture, output, signing_key, runtime_libraries=
             if name == "libnvmemi":
                 source_pin = "libnvme"
             upstream = pins[source_pin]["version"]
-            version = re.sub(r"(?<=\d)p(?=\d)", "_p", upstream) + ("-r101" if candidate and not runtime_libraries else "-r100")
+            revision = 101 if component == "openssl" or (candidate and not runtime_libraries) else 100
+            version = re.sub(r"(?<=\d)p(?=\d)", "_p", upstream) + f"-r{revision}"
             source = artifacts[component]
             with TemporaryDirectory(dir=work) as payload:
                 root = Path(payload)
@@ -217,6 +225,22 @@ def write_packages(inputs, architecture, output, signing_key, runtime_libraries=
             return [path.relative_to(source).as_posix() for name in names
                     for path in sorted((source / "usr/lib").glob(f"{name}.so.*"))]
 
+        # A security refresh can reuse unrelated signed APKs from the pinned snapshot.
+        if runtime_libraries or openssl_only:
+            openssl = artifacts["openssl"]
+            modules = sorted(path for path in (openssl / "usr/lib/engines-3").glob("*.so")
+                             if path.name != "ossltest.so")
+            emit("libcrypto3", "openssl", ["usr/lib/libcrypto.so.3",
+                 "usr/lib/ossl-modules/legacy.so",
+                 "etc/ssl/ct_log_list.cnf", "etc/ssl/ct_log_list.cnf.dist",
+                 "etc/ssl/openssl.cnf", "etc/ssl/openssl.cnf.dist",
+                 *(path.relative_to(openssl).as_posix() for path in modules)],
+                 directories=[("etc/ssl/private", 0o755)])
+            emit("libssl3", "openssl", ["usr/lib/libssl.so.3"])
+            if openssl_only:
+                finalize()
+                return
+
         if runtime_libraries:
             emit("doas", "doas", ["usr/bin/doas", "etc/doas.conf"],
                  directories=[("etc/doas.d", 0o750)], modes=[("usr/bin/doas", 0o4755)])
@@ -231,16 +255,6 @@ def write_packages(inputs, architecture, output, signing_key, runtime_libraries=
             emit("readline", "ncurses", libraries("ncurses", "libreadline"))
             emit("ca-certificates-bundle", "ca-certificates-bundle",
                  ["etc/ssl/cert.pem", "etc/ssl/certs/ca-certificates.crt", "etc/ssl1.1/cert.pem", "etc/ssl1.1/certs"])
-            openssl = artifacts["openssl"]
-            modules = sorted(path for path in (openssl / "usr/lib/engines-3").glob("*.so")
-                             if path.name != "ossltest.so")
-            emit("libcrypto3", "openssl", ["usr/lib/libcrypto.so.3",
-                 "usr/lib/ossl-modules/legacy.so",
-                 "etc/ssl/ct_log_list.cnf", "etc/ssl/ct_log_list.cnf.dist",
-                 "etc/ssl/openssl.cnf", "etc/ssl/openssl.cnf.dist",
-                 *(path.relative_to(openssl).as_posix() for path in modules)],
-                 directories=[("etc/ssl/private", 0o755)])
-            emit("libssl3", "openssl", ["usr/lib/libssl.so.3"])
             for name in ("libblkid", "libfdisk", "libmount", "libsmartcols", "libuuid"):
                 payload = libraries("util-linux", name)
                 if not payload:
@@ -328,14 +342,17 @@ def main():
     parser.add_argument("inputs", type=Path, help="directory with one artifact directory per component")
     parser.add_argument("architecture", choices=("x86_64", "aarch64"))
     parser.add_argument("output", type=Path, help="new output directory under an existing parent")
-    parser.add_argument("--runtime-libraries", action="store_true",
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--openssl-only", action="store_true", help="rebuild only the two OpenSSL packages")
+    scope.add_argument("--runtime-libraries", action="store_true",
                         help="package only the independently built userspace dependency replacements")
     parser.add_argument("--sign-key", type=Path, help="maintainer's signing key for an offline run")
     args = parser.parse_args()
     if args.output.exists() or args.output.is_symlink():
         parser.error(f"output already exists: {args.output}")
     try:
-        write_packages(args.inputs, args.architecture, args.output, args.sign_key, args.runtime_libraries)
+        write_packages(args.inputs, args.architecture, args.output, args.sign_key, args.runtime_libraries,
+                       openssl_only=args.openssl_only)
     except (ValueError, OSError, tarfile.TarError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Userspace packaging: {error}\n")
 

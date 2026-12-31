@@ -257,7 +257,7 @@ before releasing a VM. The aarch64 container uses its host kernel.
 `busybox-mdev-openrc`, and `ssl_client` from the verified BusyBox build and
 the checked-in Fortis recipe. Run it with APK tools v3 in a container with
 networking disabled. The new standard and reduced recipes emit revisions
-`1.37.0_p1-r100` and `1.37.0_p1-r101`. The packager can still read archived
+`1.37.0_p1-r102` and `1.37.0_p1-r103`. The packager can still read archived
 artifacts from the older pinned aports recipe. The output
 includes the package lock rows and a list of BusyBox applet paths for root
 assembly. Root assembly must create those applet links after installing the
@@ -267,8 +267,7 @@ full package set and preserve paths already owned by another package.
 source artifacts for musl, crun, Netfilter, e2fsprogs, OpenSSH,
 and Limine. It checks source provenance against `image/sources.json`,
 selects runtime files, and derives shared-library requirements and provides
-from ELF metadata. The source-built runtime packages use an APK revision of
-`r100`. The existing OpenRC integration and other inherited runtime files
+from ELF metadata. Runtime package revisions start at `r100`. The OpenSSL security backport uses `r101`. The existing OpenRC integration and other inherited runtime files
 are pinned separately.
 
 The [architecture locks](../image/package-locks) list the exact packages

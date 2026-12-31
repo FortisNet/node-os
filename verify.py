@@ -144,7 +144,8 @@ OBJECT_FILES = ('orchestrator/*.o', 'sandbox/*.o', 'keys/**/*.o', 'lib/*.o',
 
 def cache_identity(name, inputs):
     libraries = {k: v for k, v in inputs.items() if k.startswith(('.deps/', 'tools/fetch-'))
-                 or k in ('Makefile', 'verify.py', 'image/sources.json', 'lib/fortis_mbedtls_config.h')}
+                 or k in ('Makefile', 'verify.py', 'image/sources.json', 'image/openssl/CVE-2026-120664.patch',
+                           'lib/fortis_mbedtls_config.h')}
     code = {k: v for k, v in inputs.items() if k.startswith(
         ('orchestrator/', 'sandbox/', 'lib/', 'keys/', 'tests/', 'third_party/', 'assets/', 'tools/embed_page.py'))}
     return {'image': os.environ['VERIFY_IMAGE_ID'], 'cpu': platform.machine(), 'mode': name,

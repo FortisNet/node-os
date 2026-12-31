@@ -10,6 +10,17 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.16.1] - 2026-12-31
+
+### Security
+
+- BusyBox wget clears URL credentials when following a redirect to a new
+  absolute URL (CVE-2026-157325). Relative paths still work with authentication.
+  Both BusyBox profiles exclude the httpd applet (CVE-2026-157324).
+- The Node OS controller and runtime OpenSSL libraries include the upstream
+  RFC 3779 verification fix (CVE-2026-120664). The separately signed Node
+  payload remains at 0.0.12. See the [security review](docs/runtime-security-0161.md).
+
 ## [0.16.0] - 2026-12-31
 
 ### Changed
