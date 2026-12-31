@@ -191,3 +191,59 @@ signed trust publication procedure.
   Admin, wait for active leases, retire and verify withdrawal before deleting
   the droplet. Keep the prior signed image and an independently healthy peer.
   Never reuse an old ticket or replace a pin to force recovery.
+
+## Private droplet qualification before public onboarding
+
+The issuer-only `qualify` mode works with a v0.18.0 guest. It has its own
+account, service, timer, job directory and test CA. It never queries or
+updates the account database, production signing keys, publisher or fleet
+catalogue. Keep the existing production renewal writer in place.
+
+The service runs as fortis-provision in /var/lib/fortis-provision/canary.
+Install the reviewed provision and fortis-proof executables in
+/usr/local/libexec/fortis-qualification. The latter needs verify-reboot
+support. Give the job four distinct role public keys, only the fleet and
+certificate SSH private keys, and a dedicated P-256 qualification CA
+(ca.key and ca.pem). Keep monitor and capacity secrets outside this job.
+The test CA has no production authority. Replace the test profile before
+public onboarding.
+
+1. Set up the read-only provider header at /etc/fortis-provision/provider.header
+   with root ownership and group-read permission for fortis-provision.
+2. Mint once in the job directory as the service user. Transfer stdout
+   directly to a private user-data file. Do not send its contents to logs.
+   Supply that file at creation with the vpn tag and a normal operator key.
+   The first pinned accept must finish within one hour of minting.
+3. From the trusted creation record, write the city to city, then atomically
+   install the four-column droplet file described above. Keep both files
+   private. The timer requires the provider header, droplet, city and either
+   a ticket or an existing binding. A skipped condition means waiting.
+4. Inspect fortis-qualification.service in the journal. The first connection
+   verifies the cloud record and binds the SSH host. The proof verifier
+   checks the signed device evidence. After reboot it compares both
+   statements and all machine and runtime keys. Only the activation
+   fingerprint can change. A different VPN key is refused.
+5. The test leaf is valid for 120 days. The guest checks the key and issuer
+   before enabling the gateway. A separate tick checks the installed lifetime
+   and status through the restricted certificate key. The complete marker
+   means the gateway responded. It does not prove DNS or internet access.
+6. Below 45 days the worker drains, requests quiescence, waits a tick, issues
+   a new leaf and checks the next status. For a rehearsal, create renew-once
+   in the job directory after initial success. The marker clears on successful
+   recovery. Compare the old and new serial numbers and VPN public keys.
+   An operator drain, unexpected stop or missing proof needs investigation.
+7. For an independent tunnel check, verify the host against the pinned key
+   and use the authorized operator connection to install the dedicated
+   slot 32 monitor grant. The v0.18.0 forced commands intentionally lack
+   general grant administration. Use the isolated monitor client to test
+   the expected exit, DNS and reconnect after rotation. Do not add this
+   gateway to the production publisher or count it as customer capacity.
+
+Disable fortis-qualification.timer before retiring the lab. Never reuse a
+bound job or activate its test CA on a production gateway. A new droplet
+needs fresh files and a new ticket.
+
+Run tools/gateway/test_qualification.py with the issuer binary, matching
+Linux x86-64 fortis-proof executable and saved public enrollment as arguments.
+The test uses an offline disposable container, real device proof and test
+certificates. SSH and cloud replies are simulated.

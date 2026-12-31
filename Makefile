@@ -154,7 +154,7 @@ $(call object,$(SOURCES)): $(BUILD)/%.o: %.cpp $(HEADERS) $(PAGE_SHELL) $(MBEDTL
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
 
 # Issuer only. Never installed on a gateway or in the node container.
-$(BUILD)/fortis-gateway-provision: tools/gateway/provision.cpp tools/gateway/provider.h orchestrator/gateway_bootstrap.h orchestrator/gateway_proof.h lib/bounded_json.cpp lib/bounded_json.h $(OPENSSL_LIBS)
+$(BUILD)/fortis-gateway-provision: tools/gateway/provision.cpp tools/gateway/provider.h tools/gateway/qualification.h orchestrator/gateway_bootstrap.h orchestrator/gateway_proof.h lib/bounded_json.cpp lib/bounded_json.h $(OPENSSL_LIBS)
 	$(CXX) $(CXXFLAGS) $(OPENSSL_HEADERS) tools/gateway/provision.cpp lib/bounded_json.cpp $(OPENSSL_LIBS) -pthread -o $@
 
 $(BUILD)/native-controller: $(call object,$(ORCHESTRATOR_SOURCES) lib/bounded_json.cpp lib/outbound_https.cpp) $(MBEDTLS_LIBS) $(OPENSSL_LIBS)
