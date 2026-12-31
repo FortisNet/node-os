@@ -21,12 +21,15 @@ def create_certificates(root: Path, san: str) -> tuple[Path, Path, Path, Path]:
     server_csr = root / "server.csr"
     server_cert = root / "server.pem"
     extensions = root / "server.ext"
-    extensions.write_text("basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n"
+    # OpenSSL 4 omits the automatic key identifiers required by strict clients.
+    extensions.write_text("authorityKeyIdentifier=keyid:always\n"
+                          "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n"
                           f"extendedKeyUsage=serverAuth\nsubjectAltName={san}\n")
     run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256",
         "-days", "2", "-subj", "/CN=Fortis TLS test CA", "-addext",
         "basicConstraints=critical,CA:TRUE", "-addext",
-        "keyUsage=critical,keyCertSign,cRLSign", "-keyout", str(key), "-out", str(ca))
+        "keyUsage=critical,keyCertSign,cRLSign", "-addext", "subjectKeyIdentifier=hash",
+        "-keyout", str(key), "-out", str(ca))
     run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-sha256",
         "-subj", "/CN=localhost", "-keyout", str(server_key), "-out", str(server_csr))
     run("openssl", "x509", "-req", "-in", str(server_csr), "-CA", str(ca),

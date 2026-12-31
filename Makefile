@@ -108,10 +108,11 @@ $(MBEDTLS_LIBS): $(MBEDTLS)/.built
 $(OPENSSL_ARCHIVE):
 	sh tools/fetch-openssl.sh
 
-$(OPENSSL_BUILD)/.configured: $(OPENSSL_ARCHIVE) tools/fetch-openssl.sh $(FLAGS_STAMP)
+$(OPENSSL_BUILD)/.configured: $(OPENSSL_ARCHIVE) tools/fetch-openssl.sh image/openssl/CVE-2026-120664.patch $(FLAGS_STAMP)
 	sh tools/fetch-openssl.sh
 	rm -rf $(OPENSSL_SOURCE) $(OPENSSL_BUILD)
 	tar -xzf $(OPENSSL_ARCHIVE) -C $(BUILD)
+	patch --batch --fuzz=0 -d $(OPENSSL_SOURCE) -p1 < image/openssl/CVE-2026-120664.patch
 	mkdir -p $(OPENSSL_BUILD)
 	cd $(OPENSSL_BUILD) && CC="$(OPENSSL_CONFIGURE_CC)" CXX="$(OPENSSL_CONFIGURE_CXX)" CFLAGS="$(OPENSSL_CFLAGS)" perl ../openssl-$(OPENSSL_VERSION)/Configure no-shared no-module no-dso no-tests no-apps no-docs
 	touch $@
@@ -224,6 +225,7 @@ tool-tests: all $(BUILD)/key_client_tool $(BUILD)/fortis-provision
 	python3 tests/verify_test.py
 	python3 tests/sources_test.py
 	python3 tests/musl_vex_test.py
+	python3 tests/runtime_vex_test.py
 	python3 tests/release_artifacts_test.py
 	python3 tests/stage_apk_snapshot_test.py
 	python3 tests/vm_provision_test.py $(BUILD)/fortis-provision

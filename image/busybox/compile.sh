@@ -63,6 +63,11 @@ esac
 /output/busybox --list-path > /output/busybox.paths
 /output/busybox sh -ec 'test -d /proc && test -x /output/busybox'
 applets=$(/output/busybox --list)
+# Keep the HTTP server and CGI out of both profiles.
+if printf '%s\n' "$applets" | grep -Fxq httpd; then
+  echo 'Unexpected BusyBox HTTP server' >&2
+  exit 1
+fi
 if [ "$profile" = vm ]; then
   while IFS= read -r name; do
     case "$name" in ''|\#*) continue ;; esac
@@ -76,6 +81,8 @@ fi
 for applet in ash mdev syslogd udhcpc wget; do
   printf '%s\n' "$applets" | grep -Fxq "$applet"
 done
+# Exercise the finished applet with two local HTTP servers in the isolated builder.
+python3 -B /tests/redirect.py /output/busybox
 # A raw space is invalid in an HTTP request target. Check that wget
 # rejects it as invalid input before trying to connect.
 if /output/busybox wget --spider 'http://127.0.0.1:1/example path' > /tmp/wget-check 2>&1; then

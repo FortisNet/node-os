@@ -42,3 +42,4 @@
 0001-netstat-sanitize-process-names.patch
 0001-tar-fix-16018-masking-of-potentially-malicious-tar-cpio-content.patch
 0001-mount-fix-parsing-proc-mounts-with-long-lines.patch
+CVE-2026-157325.patch

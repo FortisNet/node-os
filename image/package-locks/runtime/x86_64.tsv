@@ -1,6 +1,6 @@
-busybox	1.37.0_p1-r100
-busybox-binsh	1.37.0_p1-r100
-busybox-suid	1.37.0_p1-r100
+busybox	1.37.0_p1-r102
+busybox-binsh	1.37.0_p1-r102
+busybox-suid	1.37.0_p1-r102
 ca-certificates-bundle	20261203-r100
 chrony	4.8-r100
 chrony-common	4.8-r100
@@ -19,7 +19,7 @@ json-c	0.18-r100
 libblkid	2.42.3-r100
 libcap2	2.78-r100
 libcom_err	1.47.4-r101
-libcrypto3	3.5.10-r100
+libcrypto3	3.5.10-r101
 libeconf	0.8.3-r100
 libfdisk	2.42.3-r100
 libmnl	1.0.5-r101
@@ -30,7 +30,7 @@ libnvme	1.16.2-r100
 libnvmemi	1.16.2-r100
 libseccomp	2.6.1-r100
 libsmartcols	2.42.3-r100
-libssl3	3.5.10-r100
+libssl3	3.5.10-r101
 libuuid	2.42.3-r100
 mount	2.42.3-r100
 musl	1.2.6-r101
@@ -43,5 +43,5 @@ openssh-server-common	10.3_p1-r100
 partx	2.42.3-r100
 readline	8.3.3-r100
 sfdisk	2.42.3-r100
-ssl_client	1.37.0_p1-r100
+ssl_client	1.37.0_p1-r102
 zlib	1.4-r100

@@ -1,0 +1,16 @@
+{
+  "aarch64": {
+    "bin/bbsuid": "5ff124dd2972432d0e1d80f18c87b88d826edae2a03c1d3519e2ac922f29a240",
+    "bin/busybox": "164fa614e41cb3a7967f6544ce20719f5ece237267a986d38122cc17519e8783",
+    "usr/bin/ssl_client": "34b8f84e2bb3e21aceccf68cc0903a0475fe3f36b3b1823c9eb5cb88fd8fbac9",
+    "usr/lib/libcrypto.so.3": "64e128b015a151df746b57dceb16aa3956369702aec5bd841eab0f37f2365aa4",
+    "usr/lib/libssl.so.3": "829175480b47d2ef5d5adf3648e017c2b8a3742fb7c43b7d41af8d0a87548543"
+  },
+  "x86_64": {
+    "bin/bbsuid": "73500bb120ae79030cfcd1c73e2ce307c5edf1f44895a1a0338e010d3fc98cf7",
+    "bin/busybox": "f7e0e8846f67a481ef9ecde026376f7d5bb7c058c266e73ff0754afedca25621",
+    "usr/bin/ssl_client": "a7558f550d57b8895c03573bab08840b764f1643d1199e5e3bbe794e04435114",
+    "usr/lib/libcrypto.so.3": "0eecec6599b2720c31e50e266d40958e8df1c7415535397d3b93031f93dd4dae",
+    "usr/lib/libssl.so.3": "b20a665a2bf7b2d05a2b8487c6ea475be3a4a56e8bb45a4f1672ff5e231e542b"
+  }
+}

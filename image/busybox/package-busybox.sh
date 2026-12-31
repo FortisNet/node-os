@@ -81,7 +81,7 @@ if [ "$legacy" = yes ]; then
   revision=0
 else
   src=$recipe/files
-  revision=100
+  revision=102
 fi
 printf '%s\n' "$upstream" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
   fail "Invalid BusyBox version in the pinned package recipe."

@@ -40,7 +40,10 @@ case "$component" in
     done
     dependencies=$(CDPATH='' cd -- "${FORTIS_RUNTIME_ARTIFACTS:?set FORTIS_RUNTIME_ARTIFACTS to the library builds}" && pwd)
     case "$component" in
-      busybox) inputs=openssl ;;
+      busybox)
+        inputs=openssl
+        set -- "$@" -v "$root/tests/busybox_redirect_check.py:/tests/redirect.py:ro"
+        ;;
       crun) inputs="json-c libcap libseccomp" ;;
       chrony) inputs="libcap libseccomp" ;;
       e2fsprogs) inputs=util-linux ;;

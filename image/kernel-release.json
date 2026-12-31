@@ -6,10 +6,10 @@
   "linux_sha256": "ec20b4abccab56c0656ae93aa869d650b3436edb6a88cf557b66fb44911811a9",
   "package": "fortis-linux-6.18.66-r5.apk",
   "pin_sha256": {
-    "apk-runtime-snapshot.conf": "77496802d1b858a17fbd521d47b2a416dcf2fe22c30babe5f7c65e747fa4d517",
+    "apk-runtime-snapshot.conf": "d6039bf501b2c98be9b904d1ad32d147e6092e1478f1e3e340c100bad2f0d416",
     "apk-snapshot.conf": "18915f7d0fd022c03519d9efc428c72089376e5ee60e02d8cc88d864e6d4c4ea",
-    "package-locks/runtime/x86_64.tsv": "b8a8b924c40c36dd491dad39c86ae5e60b4e65bdb71b69a19cc2721c44beeff9",
+    "package-locks/runtime/x86_64.tsv": "f27019a813b6a3fc95739bbe893c239c82a1bc793751d6d23c75bf0e811d5aab",
     "package-locks/x86_64.tsv": "f3bb26f579d8e8552a43a12fd29f0cee3c18ca4e229cb4d7e11e9f910aa59e9d",
-    "runtime-rootfs.conf": "2d38f91751d7766b59e745ca408b50c65d58e27b8d7e9844e97817b9c9572348"
+    "runtime-rootfs.conf": "58b95c19f08deb8f81ed7aa3b102c2d255613ffd3ad1eab95e5efbb510b427ce"
   }
 }
