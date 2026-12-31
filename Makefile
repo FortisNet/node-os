@@ -68,7 +68,7 @@ MLDSA_SOURCES := $(addprefix $(MLDSA)/,sign.c packing.c polyvec.c poly.c ntt.c r
 MLDSA_DEFINES := -DDILITHIUM_MODE=5 -Drandombytes=fortis_mldsa_randombytes
 CRYPTO_LIBS := $(BUILD)/libfortis_sqisign.a $(BUILD)/libfortis_mldsa.a
 
-ORCHESTRATOR_SOURCES := $(addprefix orchestrator/,native_update.cpp node_keeper.cpp acme_client.cpp page_server.cpp release_ledger.cpp backup.cpp release_fetch.cpp update_plan.cpp pages.cpp first_boot.cpp cloud_metadata.cpp console.cpp firewall.cpp maintenance_cache.cpp cache_https.cpp sandbox_report.cpp)
+ORCHESTRATOR_SOURCES := $(addprefix orchestrator/,native_update.cpp node_keeper.cpp acme_client.cpp page_server.cpp release_ledger.cpp backup.cpp release_fetch.cpp update_plan.cpp pages.cpp first_boot.cpp cloud_metadata.cpp console.cpp firewall.cpp maintenance_cache.cpp cache_https.cpp gateway_guard.cpp sandbox_report.cpp)
 SANDBOX_SOURCES := sandbox/sandbox_spec.cpp sandbox/sandbox_manager.cpp
 LIB_SOURCES := lib/bounded_json.cpp lib/outbound_https.cpp lib/sandbox_socket.cpp
 # Node registration and keyd share one pinned implementation (docs/fortis-did.md, section 12).
@@ -127,8 +127,9 @@ $(OPENSSL_BUILD)/.built: $(OPENSSL_BUILD)/.configured
 	touch $@
 
 $(OPENSSL_LIBS): $(OPENSSL_BUILD)/.built
-$(BUILD)/orchestrator/cache_https.o: $(OPENSSL_BUILD)/.built
-$(BUILD)/orchestrator/cache_https.o: CPPFLAGS += $(OPENSSL_HEADERS)
+$(BUILD)/orchestrator/gateway_guard.o $(BUILD)/orchestrator/cache_https.o: $(OPENSSL_BUILD)/.built
+$(BUILD)/orchestrator/gateway_guard.o $(BUILD)/orchestrator/cache_https.o: CPPFLAGS += $(OPENSSL_HEADERS)
+$(BUILD)/orchestrator/gateway_guard.o: tools/fortiswire/discovery/certificate-guard.h
 $(BUILD)/orchestrator/cloud_metadata.o: orchestrator/cloud_regions.inc
 
 .PHONY: prepare-inbound-tls
@@ -151,6 +152,10 @@ $(BUILD)/libfortis_mldsa.a: $(patsubst %.c,$(BUILD)/%.o,$(MLDSA_SOURCES))
 $(call object,$(SOURCES)): $(BUILD)/%.o: %.cpp $(HEADERS) $(PAGE_SHELL) $(MBEDTLS)/.built $(FLAGS_STAMP)
 	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+
+# Issuer only. Never installed on a gateway or in the node container.
+$(BUILD)/fortis-gateway-provision: tools/gateway/provision.cpp tools/gateway/provider.h orchestrator/gateway_bootstrap.h orchestrator/gateway_proof.h lib/bounded_json.cpp lib/bounded_json.h $(OPENSSL_LIBS)
+	$(CXX) $(CXXFLAGS) $(OPENSSL_HEADERS) tools/gateway/provision.cpp lib/bounded_json.cpp $(OPENSSL_LIBS) -pthread -o $@
 
 $(BUILD)/native-controller: $(call object,$(ORCHESTRATOR_SOURCES) lib/bounded_json.cpp lib/outbound_https.cpp) $(MBEDTLS_LIBS) $(OPENSSL_LIBS)
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) $(MBEDTLS_LIBS) $(OPENSSL_LIBS) -pthread -o $@

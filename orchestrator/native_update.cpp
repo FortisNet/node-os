@@ -3740,10 +3740,16 @@ void Controller::Action(const std::string& action, const fs::path& package, cons
 }  // namespace
 }  // namespace fortis::host::updates
 
+int CertificateGuard();
+int GatewayLifecycle();
+int GatewayGuard(int argc, char** argv);
+
 int main(int argc, char** argv) {
   using namespace fortis::host::updates;
   const rlimit no_core{0, 0};
   if (setrlimit(RLIMIT_CORE, &no_core) != 0) return 1;
+  if (argc && std::string_view(argv[0]).ends_with("/certificate-guard")) return CertificateGuard();
+  if (argc && std::string_view(argv[0]).ends_with("/gateway-guard")) return GatewayGuard(argc, argv);
   (void)signal(SIGPIPE, SIG_IGN);
   (void)signal(SIGTERM, OnSignal);
   (void)signal(SIGINT, OnSignal);
@@ -3754,13 +3760,14 @@ int main(int argc, char** argv) {
     if (argc >= 3 && std::string_view(argv[2]) == "vpn") {
       if (argc == 4 && std::string_view(argv[3]) == "help") {
         std::cout
-            << "fortis vpn enable | enrollment | activate | quiesce | disable (regional gateways)\n"
+            << "fortis vpn enable | enrollment | lifecycle | activate | quiesce | disable (regional gateways)\n"
                "fortis vpn status | stats | protocol | transport [history] | slots | slots set N | drain | resume\n"
                "fortis vpn accelerator [status | on | off]   TCP accelerator with BBR, on by default\n"
                "N includes the reserved monitor where configured. Existing tunnels finish normally.\n";
         return 0;
       }
       Require(geteuid() == 0, "VPN administration requires root");
+      if (argc == 4 && std::string_view(argv[3]) == "lifecycle") return GatewayLifecycle();
       if (argc == 4 && RegionalGateway(argv[3])) return 0;
       if (argc >= 4 && std::string_view(argv[3]) == "transport") {
         Require(argc == 4 || (argc == 5 && std::string_view(argv[4]) == "history"),

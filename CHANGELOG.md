@@ -10,6 +10,18 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.18.0] - 2026-12-31
+
+### Added
+
+- Stage 3.29 packages the VPN certificate and gateway guards on gateway
+  disks. Managed droplets can enroll through a one-use first-boot ticket.
+  Ordinary images keep VPN off. The issuer checks cloud ownership, pins
+  the host and matches the enrollment before approving a pending gateway.
+- `doas fortis vpn lifecycle` reports the local certificate state. The
+  [provisioning guide](tools/gateway/README.md) covers issuer setup,
+  monitoring, failure recovery and the release qualification matrix.
+
 ## [0.17.0] - 2026-12-31
 
 ### Added
