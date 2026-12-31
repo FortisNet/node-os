@@ -16,7 +16,7 @@ struct ExpectedHost {
             n.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos);
   }
   // The provider controls the target. No address is accepted from a claim.
-  std::string Address(const std::string& data) const {
+  std::string Address(const std::string& data, bool ticket = true) const {
     std::array<BoundedJsonToken, 4096> tokens{};
     BoundedJsonDocument doc;
     BoundedJsonError err{};
@@ -34,7 +34,8 @@ struct ExpectedHost {
     auto d = field(doc.root(), "droplet");
     numeric(field(d, "id"), id);
     numeric(field(field(d, "image"), "id"), image);
-    Check(doc.StringEquals(field(d, "name"), name.c_str()) && doc.StringEquals(field(d, "status"), "active") &&
+    Check((!ticket || doc.StringEquals(field(d, "name"), name.c_str())) &&
+          doc.StringEquals(field(d, "status"), "active") &&
           doc.StringEquals(field(field(d, "region"), "slug"), region.c_str()));
     auto list = [&](uint32_t index, auto visit) {
       auto t = doc.token(index);
@@ -43,7 +44,7 @@ struct ExpectedHost {
     };
     bool tagged = false;
     list(field(d, "tags"), [&](auto v) { tagged |= doc.StringEquals(v, "vpn"); });
-    Check(tagged);
+    Check(!ticket || tagged);
     std::string ip;
     list(field(field(d, "networks"), "v4"), [&](auto v) {
       if (!doc.StringEquals(field(v, "type"), "public")) return;

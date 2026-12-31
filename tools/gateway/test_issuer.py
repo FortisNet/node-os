@@ -1,5 +1,6 @@
 """Use the actual issuer role and fleet triggers, with isolated cloud and SSH fixtures."""
 import hashlib
+import time
 import hmac
 import json
 import os
@@ -61,13 +62,103 @@ esac
         assert 'stricthostkeychecking true\n' in ssh or 'stricthostkeychecking yes\n' in ssh
         assert 'userknownhostsfile ' + str(root.resolve()) + '/known_hosts\n' in ssh
         del env['PGUSER']
-        sql('TRUNCATE vpn_fleet, vpn_fleet_history')
+        sql('TRUNCATE vpn_fleet, vpn_fleet_history, vpn_gateway_management')
         env['PGUSER'] = 'job'
         insert(digest)
         run(binary, 'reconcile')
         assert sql("SELECT state || revision FROM vpn_fleet") == 'approved2'
         assert not (root / 'ticket').exists()
         print('PASS PostgreSQL issuer permissions, mismatched identity, approval revision and ticket consumption')
+        # Test production discovery as the restricted PostgreSQL role. The lab
+        # fixture separately runs the real proof verifier on a recorded node.
+        import base64
+        public_key = run('openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout')
+        pub = subprocess.check_output(['openssl', 'pkey', '-pubout'], text=True, input=public_key)
+        identity = json.dumps(dict(did='did:fortis:pq2:' + '1'*128,
+                                   publicIdentity=base64.b64encode(bytes(12000)).decode()))
+        message = dict(identity=identity, publicKey=pub, enabled=False, region='sgp1', country='SG',
+                       fingerprint=hashlib.sha256((identity+pub).encode()).hexdigest())
+        (root / 'node').write_text(json.dumps(message))
+        (root / 'fortis-proof').write_text('#!/bin/sh\ntest "$1" = verify-reboot\n')
+        (root / 'fortis-proof').chmod(0o700)
+        response.update(tags=[], name='arbitrary', networks=dict(v4=[dict(type='public', ip_address='192.0.2.72')]))
+        (root / 'curl').write_text(f"""#!/bin/sh
+case "$*" in
+ *per_page*) echo '{json.dumps(dict(droplets=[response],meta=dict(total=1)))}';;
+ *health.json) printf '{{"healthy":true,"vpnEnrollment":"{host}","generatedMs":%s000}}' "$(date +%s)";;
+ *droplets/111) echo '{json.dumps(dict(droplet=response))}';;
+ *droplets/112) printf 404;;
+ *) exit 1;;
+esac
+""")
+        (root / 'ssh').write_text("""#!/bin/sh
+case "$*" in
+ *StrictHostKeyChecking=yes*monitor) cat >monitor.received; echo "ok grant 32 $(cut -d' ' -f1 ../monitors/1)";;
+ *StrictHostKeyChecking=yes*lifecycle) echo '{"managed":true,"enabled":true,"daysRemaining":25}';;
+ *StrictHostKeyChecking=yes*) cat ../node;;
+ *) exit 1;;
+esac
+""")
+        (root / 'regions').mkdir()
+        (root / 'monitors').mkdir()
+        (root / 'monitors/1').write_text('f'*64 + ' 2200000000')
+        (root / 'actions.template').write_text('{"monitor":["/opt/monitor","@IP@","@SLOT@"]}')
+        (root / 'site.template').write_text('{"machines":[@MANAGED_MACHINES@]}')
+        (root / 'rollout.template').write_text('{"hosts":{@MANAGED_ACTIONS@}}')
+        for name, value in [('regions/sgp1','Singapore'),('image-id','222'),('policy','manual'),
+                            ('inventory.template','{"hosts":[@MANAGED_HOSTS@]}')]:
+            (root / name).write_text(value + '\n')
+
+        def discover():
+            result = subprocess.run([binary, 'discover'], cwd=root, env=env, capture_output=True, text=True)
+            assert result.returncode == 0, result.stderr
+
+        (root/'monitors/1').unlink()
+        assert subprocess.run([binary, 'discover'], cwd=root, env=env, capture_output=True).returncode
+        assert sql("SELECT prepared FROM vpn_gateway_management") == 'f'
+        assert json.loads((root/'site.json').read_text())['machines'] == []
+        (root/'clients').mkdir()
+        run('openssl', 'req', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+            '-nodes', '-x509', '-days', '3', '-subj', '/CN=Lab',
+            '-addext', 'basicConstraints=CA:FALSE', '-addext', 'subjectAltName=DNS:client.test',
+            '-addext', 'extendedKeyUsage=clientAuth', '-keyout', '/dev/null','-out','clients/1.pem')
+        cert = (root/'clients/1.pem').read_bytes()
+        der = subprocess.check_output(['openssl','x509','-outform','DER'],input=cert)
+        (root/'monitors/1').write_text(hashlib.sha256(der).hexdigest()+' '+str(int(time.time())+86400))
+        discover()
+        state = "SELECT state || revision FROM vpn_fleet WHERE pool='do-111'"
+        assert sql(state) == 'pending1'
+        assert json.loads((root/'site.json').read_text())['machines'][0]['probe'] == 'probe-1'
+        assert json.loads((root/'rollout.json').read_text())['hosts']['192.0.2.72']['monitor'][2] == '1'
+        assert json.loads((root/'inventory.json').read_text())['hosts'][0]['id'] == 'do-111'
+        (root / 'policy').write_text('auto')
+        (root/'clients/1.pem').write_text('invalid')
+        assert subprocess.run([binary, 'discover'], cwd=root, env=env, capture_output=True).returncode
+        assert sql(state) == 'pending1' and sql('SELECT prepared FROM vpn_gateway_management') == 'f'
+        (root/'clients/1.pem').write_bytes(cert)
+        discover()
+        assert sql(state) == 'approved2'
+        run(binary,'install-monitor',root/'111')
+        assert (root/'111/monitor.received').read_bytes() == cert
+        (root / 'node').write_text(json.dumps(message | dict(enabled=True)))
+        discover()
+        assert sql(state) == 'approved2'
+        assert sql("SELECT days_left FROM vpn_gateway_management") == '25'
+        (root / '112').mkdir()
+        (root / '112/bound').touch()
+        (root / '112/address').write_text('192.0.2.71')
+        (root / '112/monitor').write_text('2')
+        (root / '112/machine.json').write_text('{}')
+        (root / 'assigned/2').write_text('112')
+        del env['PGUSER']
+        sql("INSERT INTO vpn_gateway_management VALUES('192.0.2.71',112,222,'sgp1','manual',35,now()-interval '2 hours')")
+        env['PGUSER'] = 'job'
+        discover()
+        assert sql("SELECT state FROM vpn_fleet WHERE pool='sg'") == 'approved'
+        (root / '112/missing').write_text('1')
+        discover()
+        assert sql("SELECT state FROM vpn_fleet WHERE pool='sg'") == 'retired'
+        print('PASS discovery, manual and automatic approval, lifecycle, inventory and delayed retirement')
     finally:
         env.pop('PGUSER', None)
         run('pg_ctl', '-D', 'db', '-m', 'immediate', '-w', 'stop')

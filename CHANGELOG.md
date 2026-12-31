@@ -10,6 +10,19 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.19.0] - 2026-12-31
+
+### Added
+
+- Stage 3.30 lets an operator request managed VPN enrollment from an
+  approved DigitalOcean gateway image with `fortis vpn enable`. No
+  per-machine secret, tag or preassigned network address is required.
+- The C++23 issuer discovers eligible requests, pins the SSH host via
+  HTTPS, verifies registration evidence, assigns independent monitors
+  and supplies the regional fleet with inventory and certificate status.
+  [Deployment and qualification](tools/gateway/TICKETLESS.md) are separate
+  from installing the image. VPN remains off on a fresh boot.
+
 ## [0.18.0] - 2026-12-31
 
 ### Added

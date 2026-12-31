@@ -34,6 +34,31 @@ int GatewayLifecycle() try {
   return 1;
 }
 
+// Only the initial independent monitor may be granted through this route.
+// Build the fixed slot-32 instruction locally. The gateway's registry also
+// checks its CA, client purpose, client.test name and existing occupancy.
+int InstallGatewayMonitor() {
+  gateway::Check(access("/etc/fortis/gateway-request", F_OK) == 0 &&
+                 access("/etc/fortis/fortiswire.enabled", F_OK) == 0);
+  string pem;
+  for (char byte; cin.get(byte);) {
+    gateway::Check(pem.size() < 3072);
+    pem += byte;
+  }
+  gateway::Check(cin.eof());
+  auto x = parse(pem);
+  gateway::Check(encode(x.get()) == pem && X509_check_ca(x.get()) == 0 &&
+                 X509_check_purpose(x.get(), X509_PURPOSE_SSL_CLIENT, 0) == 1 &&
+                 X509_check_host(x.get(), "client.test", 0,
+                                 X509_CHECK_FLAG_NO_WILDCARDS | X509_CHECK_FLAG_NEVER_CHECK_SUBJECT, nullptr) == 1);
+  auto command = "grant 32 " + fingerprint(x.get()) + "\n" + pem;
+  int fds[2];
+  gateway::Check(pipe(fds) == 0 && write(fds[1], command.data(), command.size()) == ssize_t(command.size()) &&
+                 close(fds[1]) == 0 && dup2(fds[0], STDIN_FILENO) == STDIN_FILENO && close(fds[0]) == 0);
+  execl("/usr/libexec/fortis/fortiswired", "fortiswired", "--manage", nullptr);
+  return 1;
+}
+
 // Forced SSH commands pass the original text as a single quoted argument.
 // Never evaluate that text as a shell command, even for administrator keys.
 int GatewayGuard(int argc, char** argv) try {
@@ -55,6 +80,19 @@ int GatewayGuard(int argc, char** argv) try {
   }
   gateway::Check(role == "fleet");
   constexpr auto ticket = "/etc/fortis/gateway-ticket";
+  if (command == "fortis vpn accept" && access("/etc/fortis/gateway-request", F_OK) == 0) {
+    // The issuer has just proved possession of the fleet key over a
+    // host-pinned connection. Do not run enable remotely on this path.
+    gateway::Check(access("/var/lib/fortis/fortiswire/regional-request", F_OK) == 0);
+    // Record local consent first. Even if disable races this operation,
+    // this role must never reach the legacy ticket's remote enable path.
+    int accepted = open("/etc/fortis/gateway-accepted", O_CREAT | O_WRONLY | O_NOFOLLOW, 0600);
+    gateway::Check(accepted >= 0 && close(accepted) == 0);
+    int fd = open(bound, O_CREAT | O_WRONLY | O_NOFOLLOW, 0600);
+    gateway::Check(fd >= 0 && close(fd) == 0);
+    execl("/usr/sbin/fortis", "fortis", "vpn", "enrollment", nullptr);
+    return 1;
+  }
   if (command == "fortis vpn claim" || command == "fortis vpn accept") {
     if (access(bound, F_OK) != 0) {
       string raw, address, type, key;
@@ -82,6 +120,7 @@ int GatewayGuard(int argc, char** argv) try {
     return 1;
   }
   gateway::Check(access(bound, F_OK) == 0);
+  if (command == "fortis vpn monitor") return InstallGatewayMonitor();
   for (auto op : {"enrollment", "activate", "drain", "quiesce", "disable"}) {
     if (command == string("fortis vpn ") + op) execl("/usr/sbin/fortis", "fortis", "vpn", op, nullptr);
   }

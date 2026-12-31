@@ -1,4 +1,9 @@
-# Managed regional gateways in Node OS v0.18.0
+# Managed regional gateways
+
+For v0.19.0 use [ticketless DigitalOcean enrollment](TICKETLESS.md).
+The instructions below describe the separate explicit-ticket path.
+
+## Node OS v0.18.0
 
 Stage 3.29 automates the handoff from a trusted droplet creation job to
 the existing regional fleet. A gateway image contains no fleet password,

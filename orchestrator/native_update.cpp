@@ -1656,6 +1656,7 @@ HostFacts Controller::Facts(std::string_view state) {
   using Health = HealthCheck::State;
   HostFacts facts;
   facts.location = c_.location;
+  if (c_.location.provider == "digitalocean") facts.gateway_request_key = EnrollmentHostKey("/etc");
   facts.maintenance_cache_enabled = c_.maintenance_cache;
   facts.cache_https_configured = c_.https;
   facts.cache_connections_limit = CacheConnectionLimit(c_);
@@ -3760,7 +3761,8 @@ int main(int argc, char** argv) {
     if (argc >= 3 && std::string_view(argv[2]) == "vpn") {
       if (argc == 4 && std::string_view(argv[3]) == "help") {
         std::cout
-            << "fortis vpn enable | enrollment | lifecycle | activate | quiesce | disable (regional gateways)\n"
+            << "fortis vpn enable (allow FortisNet managed enrollment on DigitalOcean) | enrollment | lifecycle | "
+               "activate | quiesce | disable\n"
                "fortis vpn status | stats | protocol | transport [history] | slots | slots set N | drain | resume\n"
                "fortis vpn accelerator [status | on | off]   TCP accelerator with BBR, on by default\n"
                "N includes the reserved monitor where configured. Existing tunnels finish normally.\n";
