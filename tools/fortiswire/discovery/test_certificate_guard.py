@@ -1,6 +1,5 @@
 """Offline Linux lab with disposable credentials. Never touches the provisioned gateway."""
 import hashlib
-import os
 from pathlib import Path
 import ssl
 import subprocess
