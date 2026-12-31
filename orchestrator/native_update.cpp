@@ -15,6 +15,7 @@
 #include "sandbox_report.h"
 #include "update_plan.h"
 #include "vpn_accelerator.h"
+#include "vpn_enrollment.h"
 #include "access_lists.h"
 #include <arpa/inet.h>
 #include <fstream>
@@ -3753,12 +3754,14 @@ int main(int argc, char** argv) {
     if (argc >= 3 && std::string_view(argv[2]) == "vpn") {
       if (argc == 4 && std::string_view(argv[3]) == "help") {
         std::cout
-            << "fortis vpn status | stats | protocol | transport [history] | slots | slots set N | drain | resume\n"
+            << "fortis vpn enable | enrollment | activate | quiesce | disable (regional gateways)\n"
+               "fortis vpn status | stats | protocol | transport [history] | slots | slots set N | drain | resume\n"
                "fortis vpn accelerator [status | on | off]   TCP accelerator with BBR, on by default\n"
                "N includes the reserved monitor where configured. Existing tunnels finish normally.\n";
         return 0;
       }
       Require(geteuid() == 0, "VPN administration requires root");
+      if (argc == 4 && RegionalGateway(argv[3])) return 0;
       if (argc >= 4 && std::string_view(argv[3]) == "transport") {
         Require(argc == 4 || (argc == 5 && std::string_view(argv[4]) == "history"),
                 "usage: fortis vpn transport [history]");

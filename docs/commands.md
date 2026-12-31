@@ -159,3 +159,6 @@ index is absent, the landing page says so and the host uses the signed
 release bundled in its image when available. The first page and
 `/node.json` report later checks and updates.
 [docs/releases.md](releases.md) explains all of it.
+## Regional VPN gateways
+
+See [global VPN gateway enrollment](global-vpn-gateway.md) before using `doas fortis vpn enable` on a fresh regional machine.

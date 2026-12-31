@@ -453,6 +453,20 @@ Validity ReadValidity(std::string_view chain_pem) {
   return {Seconds(chain.value.valid_from), Seconds(chain.value.valid_to)};
 }
 
+std::string GatewayPublicKey(const fs::path& file, bool initialize) {
+  Key key;
+  if (initialize && !fs::exists(file)) {
+    Generate(key);
+    updates::AtomicFile(file, Pem(key), 0600);
+  } else {
+    Parse(key, updates::Read(file, 4096));
+  }
+  (void)Coordinates(key);
+  std::array<unsigned char, 512> pem{};
+  Require(mbedtls_pk_write_pubkey_pem(&key.value, pem.data(), pem.size()) == 0, "public key encoding failed");
+  return reinterpret_cast<const char*>(pem.data());
+}
+
 Validity CheckCertificate(std::string_view chain_pem, std::string_view key_pem, const Identifier& identifier,
                           const fs::path& trust_file, uint64_t margin_seconds) {
   Chain chain, trust;

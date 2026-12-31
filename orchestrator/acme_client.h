@@ -10,6 +10,9 @@
 namespace fortis::host::acme {
 namespace fs = std::filesystem;
 
+// Generate a local P-256 identity once. Only its public half leaves the host.
+std::string GatewayPublicKey(const fs::path& file, bool initialize);
+
 struct Settings {
   std::string directory;           // https URL of the authority's directory document
   std::string ca_file;             // trust anchors for the authority's own API
