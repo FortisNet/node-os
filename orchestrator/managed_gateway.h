@@ -3,7 +3,7 @@
 #include "native_control_support.h"
 #include <fstream>
 
-// Only public role keys. No remote access on boot. An operator explicitly
+// Production public role keys in RoleCommands order. No remote access on boot. An operator explicitly
 // opting into the managed VPN authorizes the four forced commands only.
 namespace fortis::host::updates {
 inline std::string EnrollmentHostKey(const fs::path& etc) {
@@ -17,10 +17,10 @@ inline std::string EnrollmentHostKey(const fs::path& etc) {
 inline void RequestManagedGateway(const fs::path& etc, const std::string& address) {
   const auto state = etc / "fortis";
   if (fs::exists(state / "gateway-ticket") || fs::exists(state / "gateway-bound")) return;
-  const std::array<std::string, 4> roles{"AAAAC3NzaC1lZDI1NTE5AAAAIEkix3+AXoQVSvov1U4MVengeaSBwnQj8HxLs7nKD9tt",
-                                         "AAAAC3NzaC1lZDI1NTE5AAAAIPlgBKiVwM2A6NoVa6Mmcz5wrz4pHn9MJwJh5HuvaYyJ",
-                                         "AAAAC3NzaC1lZDI1NTE5AAAAIIkkd0pAQSxvRd/vmETbuJZMFNZZr5XsGMcnuwZ4T1vv",
-                                         "AAAAC3NzaC1lZDI1NTE5AAAAIEUq+6BUvOh0NAtdwbd1Ld/y3MBpK40F0q9k1MD/5mz6"};
+  const std::array<std::string, 4> roles{"AAAAC3NzaC1lZDI1NTE5AAAAIN56Ep3v6elOMPo4mN1Ve8b4LdqoTQOuWoWPIb6gcgCc",
+                                         "AAAAC3NzaC1lZDI1NTE5AAAAIEfnj7d93ZoOE72LALLQNjWgG0OjDREOjWQLdmBouvhI",
+                                         "AAAAC3NzaC1lZDI1NTE5AAAAIMByOqbJrBfM6Hhh3wZZYDiBQyGQNGNoqXzvar9bSNeE",
+                                         "AAAAC3NzaC1lZDI1NTE5AAAAIL1qH7BDMtejvUvbhOnQDeeso2QgDMZjRwXX3KkZ7gCr"};
   const auto lines = gateway::RoleCommands(roles, address);
   const auto file = etc / "ssh/fortis-alpine";
   Require(!fs::exists(file) || Read(file, 4096) == lines, "existing gateway roles require operator review");

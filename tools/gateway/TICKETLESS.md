@@ -272,3 +272,16 @@ an operator to migrate their bindings.
 Run test_issuer.py with the compiled worker and the matching account-page
 checkout. It creates a disposable PostgreSQL cluster. test_qualification.py
 exercises isolated archival with a real proof verifier and simulated cloud.
+
+## Production management keys
+
+The production disk uses a dedicated set of four Ed25519 public keys.
+Qualification disks through v0.19.1 use different keys. Do not point
+production discovery at those disks or replace their authorized keys
+in place. A fresh image and local opt-in are required. Order matters.
+The four roles are fleet, certificate, receipt and capacity. Each role
+has its own forced command. No operator login or VPN signing key belongs
+in the image. Provision the matching private keys on the issuer using
+separate encrypted systemd credentials. Compare all four public keys
+with the build before permitting the numeric cloud image ID. Exercise
+the managed consent test and a real tunnel before publication.
