@@ -163,6 +163,19 @@ void qualify(const gateway::ExpectedHost& host, const string& ip, const string& 
   verifyBinding(host, ip, reply);
   q::Document node(reply);
   const auto key = node.get("publicKey"), fingerprint = node.get("fingerprint"), country = node.get("country");
+  // Certificate-only jobs have no usable signing key. An optional, isolated
+  // pair lets a lab publisher exercise the real monitor protocol. Validate
+  // both pins before draining an existing gateway or issuing a new leaf.
+  const auto ca = q::read("ca.pem");
+  auto admission = q::hash("admission" + ca), lease = q::hash("lease" + ca);
+  if (fs::exists("lab-monitor.pub")) {
+    const auto pair = readLine("lab-monitor.pub");
+    Check(pair.size() == 129 && pair[64] == ' ' && pair.find_first_not_of("0123456789abcdef ") == string::npos &&
+          pair.find(' ') == 64 && pair.rfind(' ') == 64);
+    admission = pair.substr(0, 64);
+    lease = pair.substr(65);
+    Check(admission != lease && admission != string(64, '0') && lease != string(64, '0'));
+  }
   if (node.flag("enabled")) {
     Check(fs::exists("issued.pem"));
     const auto health = ssh(ip, true, true);
@@ -172,9 +185,17 @@ void qualify(const gateway::ExpectedHost& host, const string& ip, const string& 
     Check(phase == "current" || phase == "renewal_due");
     const auto status = ssh(ip, true, true, "status");
     q::Document capacity(status);
-    const auto draining = capacity.flag("drain");
+    auto draining = capacity.flag("drain");
     if (fs::exists("installing")) {
-      Check(phase == "current" && !draining);
+      Check(phase == "current");
+      if (draining) {
+        // Only the certificate guard can resume a drain it owns. A manual
+        // maintenance drain or a first installation must stay untouched.
+        Check(fs::exists("complete"));
+        ssh(ip, true, true, "resume");
+        Check(!q::Document(ssh(ip, true, true, "status")).flag("drain"));
+        draining = false;
+      }
       fs::remove("renew-once");
       fs::remove("installing");
     }
@@ -188,7 +209,7 @@ void qualify(const gateway::ExpectedHost& host, const string& ip, const string& 
       Check(!draining);
       publish("rotating", fingerprint);
     }
-    if (!draining) ssh(ip, true, false, "fortis vpn drain");
+    if (!draining) ssh(ip, true, true, "drain");
     // The guest independently requires a drain and zero connected clients.
     ssh(ip, true, false, "fortis vpn quiesce");
     cout << "Drained. Waiting one tick before replacing certificate.\n";
@@ -226,15 +247,14 @@ void qualify(const gateway::ExpectedHost& host, const string& ip, const string& 
     fs::rename("next.pem", "issued.pem");
     publish("installing", fingerprint);
   }
-  const auto ca = q::read("ca.pem");
   const auto registration = "{\"id\":" + q::quote(host.name) + ",\"city\":" + q::quote(readLine("city")) +
                             ",\"region\":" + q::quote(host.region) + ",\"country\":" + q::quote(country) + "}";
   // Deliberately isolated trust anchors. No production grants or app credentials.
   const auto bundle =
       "{\"gateway\":" + q::quote(ip) + ",\"interface\":\"eth0\",\"registration\":" + q::quote(registration) +
       ",\"fingerprint\":" + q::quote(fingerprint) + ",\"certificate\":" + q::quote(q::read("issued.pem")) +
-      ",\"ca\":" + q::quote(ca) + ",\"productCa\":" + q::quote(ca) + ",\"admission\":\"dual-v1 " +
-      q::hash("admission" + ca) + "\",\"lease\":\"fortisauth-v1 " + q::hash("lease" + ca) + "\"}";
+      ",\"ca\":" + q::quote(ca) + ",\"productCa\":" + q::quote(ca) + ",\"admission\":\"dual-v1 " + admission +
+      "\",\"lease\":\"fortisauth-v1 " + lease + "\"}";
   fs::remove("activation");
   publish("activation", bundle);
   fs::remove("rotating");

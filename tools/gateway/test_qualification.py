@@ -44,8 +44,9 @@ case "$*" in
   *'vpn accept'|*'vpn enrollment') cat state;;
   *'vpn activate') cat >received; cp on state;;
   *lifecycle) echo '{"managed":true,"enabled":true,"state":"current"}';;
-  *status) echo '{"drain":false}';;
-  *'vpn drain') touch drained;;
+  *status) if test -e drained; then echo '{"drain":true}'; else echo '{"drain":false}'; fi;;
+  *'certificate alpine@192.0.2.45 drain') touch drained;;
+  *'certificate alpine@192.0.2.45 resume') test ! -e reject; rm drained;;
   *'vpn quiesce') test -e drained; cp off state;;
   *) exit 1;;
 esac
@@ -67,11 +68,32 @@ worker qualify
 test -f complete
 cp issued.pem previous
 touch renew-once
+a=$(printf '%064d' 1)
+b=$(printf '%064d' 2)
+for bad in "invalid" "$a $a" "$a $(printf '%064d' 0)" "$a $b extra"; do
+  echo "$bad" >lab-monitor.pub
+  if worker qualify; then exit 1; fi
+  test ! -e drained
+done
+echo "$a $b" >lab-monitor.pub
+# An operator-owned maintenance drain must survive a renewal request.
+touch drained
+if worker qualify; then exit 1; fi
+test -e drained && test ! -e rotating && test ! -e installing
+cmp previous issued.pem
+rm drained
 worker qualify
 test -e drained
 worker qualify
+touch reject
+if worker qualify; then exit 1; fi
+test -e drained && test -e installing
+rm reject
 worker qualify
+test ! -e drained
 test ! -f renew-once && test ! -f rotating
+grep -q "dual-v1 $a" received
+grep -q "fortisauth-v1 $b" received
 ! cmp -s previous issued.pem || exit 1
 openssl verify -CAfile ca.pem -purpose sslserver -verify_hostname server.test issued.pem
 echo '{}' >state

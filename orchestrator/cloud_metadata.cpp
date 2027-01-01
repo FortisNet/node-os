@@ -166,6 +166,14 @@ CloudLocation DiscoverCloudLocation(const std::function<std::string(const http::
 
 CloudLocation DiscoverCloudLocation() { return DiscoverCloudLocation(ExchangeMetadata); }
 
+std::string DigitalOceanPrimaryAddress(const std::function<std::string(const http::OutboundRequest&)>& exchange) {
+  auto address = Trim(exchange(MetadataRequest("/metadata/v1/interfaces/public/0/ipv4/address")));
+  if (address.find('\0') != std::string::npos || !PublicAddress(address)) return {};
+  return address;
+}
+
+std::string DigitalOceanPrimaryAddress() { return DigitalOceanPrimaryAddress(ExchangeMetadata); }
+
 std::string DiscoverCloudPublicAddress(const std::function<std::string(const http::OutboundRequest&)>& exchange,
                                        std::string* additional_ip) {
   if (additional_ip) additional_ip->clear();
@@ -185,7 +193,7 @@ std::string DiscoverCloudPublicAddress(const std::function<std::string(const htt
     if (active != "true") continue;
     if (auto address = public_ip(MetadataRequest(kDigitalOceanAddress[i])); !address.empty()) {
       if (additional_ip) {
-        auto original = public_ip(MetadataRequest("/metadata/v1/interfaces/public/0/ipv4/address"));
+        auto original = DigitalOceanPrimaryAddress(exchange);
         if (original != address) *additional_ip = std::move(original);
       }
       return address;

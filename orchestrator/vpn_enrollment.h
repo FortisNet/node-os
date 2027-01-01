@@ -69,9 +69,9 @@ inline bool RegionalGateway(std::string_view action) {
     }
     if (enable && location.provider == "digitalocean" && !fs::exists(marker)) {
       // Discovery pins the primary IPv4, never a movable reserved address.
-      std::string primary;
-      const auto address = DiscoverCloudPublicAddress(&primary);
-      RequestManagedGateway("/etc", primary.empty() ? address : primary);
+      const auto primary = DigitalOceanPrimaryAddress();
+      Require(!primary.empty(), "DigitalOcean primary IPv4 unavailable, retry fortis vpn enable");
+      RequestManagedGateway("/etc", primary);
       fs::remove(base / "managed-disabled");
     }
     const auto digest = DigestBytes(id.output + pem);

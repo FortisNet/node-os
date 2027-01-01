@@ -11,6 +11,13 @@ Run the following once on the Droplet.
 doas fortis vpn enable
 ```
 
+The command reads DigitalOcean's primary public IPv4 directly, including on
+Droplets without a reserved IP. A reserved IP can move to another machine
+and must never become the enrollment address. If metadata is unavailable,
+check the metadata route and retry enable. The original v0.19.0 edge image
+could fail here with "invalid gateway provisioning data". Use an image
+with the primary address fix for a fresh qualification.
+
 This explicitly authorizes FortisNet management of the gateway. A fresh boot
 does nothing. An ordinary Node OS disk without the gateway device and binary
 cannot enroll. No tag, special hostname, pasted ticket, per-host IP entry,
@@ -106,6 +113,29 @@ is one durable binding. A second tick checks the installed certificate.
 Create `123/renew-once` to rehearse drain, quiescence, a new certificate and
 recovery. Compare serials and public keys. A complete marker proves the
 management path only. Test transport separately before production.
+
+A renewal takes three successful polls. First the certificate guard claims
+the drain and the fleet role stops the idle gateway. Next the issuer signs
+the existing public key and submits the replacement. Finally the certificate
+guard resumes its own drain and the issuer checks status again. A failed
+resume keeps the installation pending for retry. If an operator drained
+the gateway first, investigate before resuming it. Never delete a drain
+marker to force a green result.
+
+For a real tunnel rehearsal, prepare two independent disposable Ed25519
+test keys outside the discovery tree. Before activation, place only their
+public keys in the job's `lab-monitor.pub`. Write one line containing the
+64 lowercase hex digits of the admission public key, one space, then the
+64 hex digits of the grants public key. Never reuse production keys.
+Without this file a certificate-only rehearsal uses placeholder pins.
+Changing pins takes effect on the next installation.
+
+Grant the test monitor certificate through the pinned fleet role. Issue a
+short signed slot 32 grant and a matching admission ticket for this IP.
+Check the observed exit and DNS through the monitor interface. Withdraw
+the grant and require the tunnel to close. Repeat after renewal and reboot.
+A monitor certificate alone does not authorize traffic. Keep this exercise
+isolated from the app directory and customer account service.
 
 ### Production integration
 
