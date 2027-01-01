@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 #include "bounded_json.h"
+#include "cloud_metadata.h"
 #include "native_control_support.h"
 #include "release_fetch.h"
 #include "sandbox_spec.h"
@@ -27,6 +28,7 @@ void Try(Parser parse) {
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   const std::string_view text(reinterpret_cast<const char*>(data), size);
+  (void)fortis::host::updates::DigitalOceanVendorProfile(text);
   Try([&] { (void)fortis::host::updates::ParseReleaseIndex(text); });
   Try([&] { (void)fortis::host::updates::KeyValues(text); });
   Try([&] { (void)fortis::host::sandbox::ParseSpec(text); });

@@ -99,6 +99,62 @@ bool CloudCountryCode(std::string_view value) {
 }
 }  // namespace
 
+std::string DigitalOceanVendorProfile(std::string_view vendor_data) {
+  // Recognize only the first cloud-config document. Ignore later MIME parts
+  // (including shell scripts), and never echo arbitrary metadata to the terminal.
+  if (vendor_data.empty()) return "Unavailable";
+  if (vendor_data.starts_with("Content-Type: multipart/mixed;")) {
+    const auto part = vendor_data.find("\nContent-Type: text/cloud-config");
+    if (part == std::string_view::npos) return "Unknown";
+    vendor_data.remove_prefix(part + 1);
+    vendor_data = vendor_data.substr(0, vendor_data.find("\n--"));
+    const auto config = vendor_data.find("\n#cloud-config");
+    if (config == std::string_view::npos) return "Unknown";
+    vendor_data.remove_prefix(config + 1);
+  }
+  if (!vendor_data.starts_with("#cloud-config\n") && !vendor_data.starts_with("#cloud-config\r\n")) return "Unknown";
+  bool system_info = false;
+  size_t child_indent = 0;
+  std::string_view profile;
+  while (!vendor_data.empty()) {
+    const auto end = vendor_data.find('\n');
+    auto line = vendor_data.substr(0, end);
+    vendor_data.remove_prefix(end == std::string_view::npos ? vendor_data.size() : end + 1);
+    if (line.ends_with('\r')) line.remove_suffix(1);
+    if (line.empty() || line.starts_with('#')) continue;
+    const auto indent = line.find_first_not_of(' ');
+    if (indent == 0) {
+      system_info = line == "system_info:";
+      child_indent = 0;
+      continue;
+    }
+    if (!system_info || indent == std::string_view::npos || line[indent] == '#') continue;
+    if (!child_indent) child_indent = indent;
+    constexpr std::string_view field = "distro: ";
+    if (indent != child_indent || !line.substr(indent).starts_with(field)) continue;
+    if (!profile.empty()) return "Unknown";
+    profile = line.substr(indent + field.size());
+  }
+  if (profile == "fedora") return "Fedora";
+  if (profile == "ubuntu") return "Ubuntu";
+  if (profile == "debian") return "Debian";
+  if (profile == "rhel") return "RHEL family (possibly CentOS)";
+  return "Unknown";
+}
+
+std::string DigitalOceanVendorProfile() {
+  auto request = MetadataRequest("/metadata/v1/vendor-data");
+  std::array<unsigned char, 64 * 1024> body{};
+  request.max_response_bytes = body.size();
+  const auto response = http::OutboundHttpsRequest(request, body.data(), body.size());
+  std::string_view data;
+  if (response.error == http::OutboundError::kNone && response.status == 200)
+    data = {reinterpret_cast<const char*>(body.data()), response.body_length};
+  auto profile = DigitalOceanVendorProfile(data);
+  mbedtls_platform_zeroize(body.data(), body.size());
+  return profile;
+}
+
 bool CloudLocation::Valid() const {
   return (provider.empty() || CloudLocationCode(provider)) && (region.empty() || CloudLocationCode(region)) &&
          (zone.empty() || CloudLocationCode(zone)) && (country_code.empty() || CloudCountryCode(country_code)) &&

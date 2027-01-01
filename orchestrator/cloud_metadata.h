@@ -10,6 +10,10 @@ struct OutboundRequest;
 
 namespace fortis::host::updates {
 
+/** Advisory cloud-config profile. Multiple import labels share the same profile. */
+std::string DigitalOceanVendorProfile();
+std::string DigitalOceanVendorProfile(std::string_view vendor_data);
+
 struct CloudLocation {
   std::string provider, region, zone, country_code, source;
 

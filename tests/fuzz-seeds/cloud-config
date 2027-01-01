@@ -1,0 +1,3 @@
+#cloud-config
+system_info:
+    distro: debian

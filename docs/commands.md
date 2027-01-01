@@ -30,6 +30,16 @@ scroll a report. On **Services**, press **Space** to toggle the selected
 service. On **Actions**, press **Enter** to run the selected command or
 open its input prompt. Press **Q** to quit.
 
+On a DigitalOcean VM, **Overview** and `doas fortis console snapshot`
+show **DO PROFILE** automatically. The console reads DigitalOcean's
+vendor metadata once per session and looks for `system_info.distro`.
+It never runs the supplied scripts or stores the response.
+**Unknown** means the profile is missing or unrecognized. **Unavailable**
+means the metadata request returned no usable response.
+Several [tested import choices](direct-image-build.md#digitalocean-distribution-selection-1-january-2027)
+share a profile. Check the DigitalOcean dashboard for the exact import
+label. The profile stays local and has no effect on boot or SSH settings.
+
 ```text
 +----------------------------------------------------------------------------------------+
 | FORTISNET NODE  The node is running                                                    |

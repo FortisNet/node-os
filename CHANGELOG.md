@@ -10,6 +10,11 @@ their own history in the node repository.
 
 ## Unreleased
 
+### Added
+
+- On DigitalOcean, the console and its snapshot show the vendor distribution
+  profile automatically. Ambiguous import labels appear as unknown.
+
 ## [0.19.1] - 2027-01-01
 
 ### Fixed

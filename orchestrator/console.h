@@ -3,7 +3,7 @@
 //
 // An ASCII screen with everything the first page shows (the node's state,
 // identity, services, releases, the host's health and machine) and the
-// operator's commands, a key away. It reads only the reports the
+// operator's commands, a key away. It reads the reports the
 // orchestrator publishes every few seconds (health.json and node.json), so
 // it never takes the update lock and can stay open beside a running host.
 // Each command runs `native-controller CONFIG ACTION` as `fortis ACTION`
@@ -25,13 +25,14 @@ struct Event {
   std::string version, result, reason;
   uint64_t at_ms = 0;
 };
-/** Everything the console shows, read from the published reports. */
+/** Published reports and local operator diagnostics. */
 struct Report {
   bool readable = false;  // both reports were there and well formed
   uint64_t generated_ms = 0;
   int status = 503;
   std::string node_os, architecture, runs_in, channel, store;
   bool automatic_updates = false;
+  std::string digitalocean_profile;  // Vendor cloud-config hint for the local console.
   std::string address, additional_ip, name, waiting_for;
   unsigned processors = 0;
   uint64_t memory_bytes = 0, disk_bytes = 0, disk_free_bytes = 0;

@@ -182,7 +182,7 @@ $(BUILD)/sandbox_spec_test: $(call object,tests/sandbox_spec_test.cpp sandbox/sa
 	$(CXX) $(CXXFLAGS) $(filter %.o,$^) -pthread -o $@
 # The parsers of unverified text, under libFuzzer. CXXFLAGS must name the
 # sanitizers and -fsanitize=fuzzer-no-link, as the gate's sanitizer stage does.
-$(BUILD)/parser_fuzz: $(call object,tests/parser_fuzz.cpp orchestrator/release_fetch.cpp sandbox/sandbox_spec.cpp lib/bounded_json.cpp lib/outbound_https.cpp) $(MBEDTLS_LIBS)
+$(BUILD)/parser_fuzz: $(call object,tests/parser_fuzz.cpp orchestrator/cloud_metadata.cpp orchestrator/first_boot.cpp orchestrator/release_fetch.cpp sandbox/sandbox_spec.cpp lib/bounded_json.cpp lib/outbound_https.cpp) $(MBEDTLS_LIBS)
 	$(CXX) $(CXXFLAGS) -fsanitize=fuzzer $(filter %.o,$^) $(MBEDTLS_LIBS) -pthread -o $@
 fuzz: $(BUILD)/parser_fuzz
 	@mkdir -p $(BUILD)/fuzz-corpus

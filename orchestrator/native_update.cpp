@@ -3881,8 +3881,7 @@ int main(int argc, char** argv) {
       }
     }
     if (action == "console") {
-      // The operator's console (`fortis` with no arguments). It reads only the
-      // published reports, so it takes no lock and runs beside the supervisor.
+      // The console reads published reports and local diagnostics without taking the update lock.
       const auto published = Configure(config, true).root / "deployment" / "public";
       if (argc == 4) {
         Require(std::string_view(argv[3]) == "snapshot", "console takes no argument but snapshot");

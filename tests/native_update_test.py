@@ -1316,9 +1316,7 @@ FORTIS_NATIVE_RELEASE_STORE=
                         'fortis console snapshot'):
             self.assertIn(command, listed.stdout)
 
-    def test_console_keyboard_navigation_and_commands(self):
-        (self.path / "firewall-events").write_text("192.0.2.123 GET 200 /v1/networks/:network\n")
-        self.run_action('update', self.release)
+    def open_console(self):
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
@@ -1336,8 +1334,43 @@ FORTIS_NATIVE_RELEASE_STORE=
                 if left <= 0 or not select.select([master], [], [], left)[0]:
                     self.fail(f'console did not show {expected!r}: {pending[-1600:]!r}')
                 pending += os.read(master, 8192)
-            pending = pending.split(expected, 1)[1]
+            before, pending = pending.split(expected, 1)
+            return before
 
+        self.addCleanup(self.close_console, process)
+        return master, process, expect
+
+    @staticmethod
+    def close_console(process):
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+
+    @unittest.skipUnless(os.environ.get('FORTIS_TEST_EMPTY_CLOUD') == '1',
+                         'requires an isolated root container with /var/lib/cloud absent')
+    def test_console_digitalocean_profile(self):
+        # Run in the isolated offline container. Never modify an existing cloud directory.
+        cloud = Path('/var/lib/cloud')
+        cloud.mkdir(mode=0o700)
+        self.addCleanup(cloud.rmdir)
+        marker = cloud / '.autodetect'
+        marker.write_text('digitalocean\n')
+        self.addCleanup(marker.unlink)
+        master, process, expect = self.open_console()
+        expect(b'DO PROFILE      Unavailable')
+        os.write(master, b'q')
+        self.assertEqual(process.wait(timeout=10), 0)
+        self.run_action('update', self.release)
+        self.assertIn('DO PROFILE      Unavailable', self.run_action('console', 'snapshot').stdout)
+        self.assertEqual(list(cloud.iterdir()), [marker])
+        self.assertNotIn('DO PROFILE', self.published('node.json'))
+        marker.write_text('nocloud\n')
+        self.assertNotIn('DO PROFILE', self.run_action('console', 'snapshot').stdout)
+
+    def test_console_keyboard_navigation_and_commands(self):
+        (self.path / "firewall-events").write_text("192.0.2.123 GET 200 /v1/networks/:network\n")
+        self.run_action('update', self.release)
+        master, process, expect = self.open_console()
         try:
             expect(b'[1 Overview]')
             os.write(master, b'\x1bOC')  # Application-cursor Right.
@@ -1382,8 +1415,8 @@ FORTIS_NATIVE_RELEASE_STORE=
             os.write(master, b'COINGECKO_API_KEY\n')
             expect(b'Value (hidden):')
             os.write(master, b'hidden-fixture-value\n')
-            expect(b'Press Enter to return to the console.')
-            self.assertNotIn(b'hidden-fixture-value', pending)
+            output = expect(b'Press Enter to return to the console.')
+            self.assertNotIn(b'hidden-fixture-value', output)
             os.write(master, b'\n')
             expect(b'fortis env set COINGECKO_API_KEY: done')
             self.assertEqual(self.run_action('env', 'get', local='COINGECKO_API_KEY').stdout,

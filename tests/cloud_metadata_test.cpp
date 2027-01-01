@@ -19,6 +19,28 @@ using fortis::host::updates::DiscoverCloudLocation;
 using fortis::http::OutboundMethod;
 using fortis::http::OutboundRequest;
 
+void DigitalOceanProfiles() {
+  using fortis::host::updates::DigitalOceanVendorProfile;
+  const std::string header =
+      "Content-Type: multipart/mixed; boundary=demo\r\n\r\n--demo\r\n"
+      "Content-Type: text/cloud-config; charset=us-ascii\r\n\r\n#cloud-config\r\n";
+  const std::string script =
+      "\r\n--demo\r\nContent-Type: text/cloud-boothook\r\n\r\n"
+      "system_info:\n    distro: fedora\n--demo--\n";
+  assert(DigitalOceanVendorProfile(header + "system_info:\r\n    default_user:\r\n    distro: fedora\r\n" + script) ==
+         "Fedora");
+  assert(DigitalOceanVendorProfile("#cloud-config\nsystem_info:\n  distro: ubuntu") == "Ubuntu");
+  assert(DigitalOceanVendorProfile("#cloud-config\nsystem_info:\n    distro: debian\n") == "Debian");
+  assert(DigitalOceanVendorProfile("#cloud-config\nsystem_info:\n    distro: rhel\n") ==
+         "RHEL family (possibly CentOS)");
+  assert(DigitalOceanVendorProfile(header + "disable_root: false\n" + script) == "Unknown");
+  assert(DigitalOceanVendorProfile(header + "system_info:\n  nested:\n    distro: ubuntu") == "Unknown");
+  assert(DigitalOceanVendorProfile(header + "system_info:\n  distro: ubuntu\n  distro: fedora") == "Unknown");
+  assert(DigitalOceanVendorProfile(header + "system_info:\n  distro: bad\\033") == "Unknown");
+  assert(DigitalOceanVendorProfile("unrecognized") == "Unknown");
+  assert(DigitalOceanVendorProfile("") == "Unavailable");
+}
+
 void Discovery() {
   // An ordinary Droplet has no reserved address. Never fall through to
   // another provider or authorize a movable IP for the SSH receipt role.
@@ -233,6 +255,7 @@ void EmptyPutOverHttp() {
 }  // namespace
 
 int main() try {
+  DigitalOceanProfiles();
   Discovery();
   Locations();
   EmptyPutOverHttp();

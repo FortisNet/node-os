@@ -1,4 +1,5 @@
 #include "console.h"
+#include "cloud_metadata.h"
 
 #include "bounded_json.h"
 #include "pages.h"
@@ -214,6 +215,16 @@ void Paragraph(std::vector<std::string>& out, std::string_view text, unsigned wi
 
 // ---- the screens -------------------------------------------------------------------------------
 
+// Query once per console process, never on every screen refresh.
+std::string DigitalOceanProfile() {
+  std::string provider;
+  if (geteuid() != 0 || !std::getline(std::ifstream("/var/lib/cloud/.autodetect"), provider) ||
+      provider != "digitalocean")
+    return {};
+  static const std::string profile = updates::DigitalOceanVendorProfile();
+  return profile;
+}
+
 void Overview(std::vector<std::string>& out, const Report& r, unsigned width, bool color) {
   const bool serving = r.node_state == "serving";
   Attribute(out, "STATUS",
@@ -228,6 +239,7 @@ void Overview(std::vector<std::string>& out, const Report& r, unsigned width, bo
             r.status == 200 ? Paint("Healthy", "36", color) : Paint("Needs attention (see 4 Health)", "31", color),
             width);
   Attribute(out, "NODE OS", r.node_os + " (" + r.architecture + ", " + r.runs_in + ")", width);
+  if (!r.digitalocean_profile.empty()) Attribute(out, "DO PROFILE", r.digitalocean_profile, width);
   Attribute(out, "NODE RELEASE", r.node_version.empty() ? "None installed" : r.node_version, width);
   if (!r.name.empty()) Attribute(out, "NAME", r.name, width);
   if (!r.address.empty()) Attribute(out, "ADDRESS", r.address, width);
@@ -518,6 +530,8 @@ std::string Frame(const Report& report, Screen screen, unsigned cols, unsigned r
                                              "The orchestrator has not published its reports yet, or "
                                              "they cannot be read.",
                                              "They are written every few seconds while it runs."};
+  if (!report.readable && screen == Screen::kOverview && !report.digitalocean_profile.empty())
+    Attribute(lines, "DO PROFILE", report.digitalocean_profile, inner);
   const size_t room = rows > 7 ? rows - 7 : 1;
   const auto menu = MenuSize(report, screen);
   if (menu) {
@@ -662,6 +676,7 @@ std::vector<std::string> FirewallDetail(const std::filesystem::path& root, const
 
 Report Load(const std::filesystem::path& published) {
   Report r;
+  r.digitalocean_profile = DigitalOceanProfile();
   Json health, node;
   if (!health.Load(published / updates::kHealthJsonFile) || !node.Load(published / updates::kNodeJsonFile)) return r;
   r.readable = true;
@@ -739,8 +754,11 @@ std::vector<std::string> Render(const Report& report, Screen screen, unsigned wi
 }
 
 std::string Snapshot(const Report& report, unsigned width) {
-  if (!report.readable) return "The orchestrator's reports are not published yet, or cannot be read.\n";
   std::string out;
+  if (!report.readable) {
+    if (!report.digitalocean_profile.empty()) out += "DO PROFILE      " + report.digitalocean_profile + "\n";
+    return out + "The orchestrator's reports are not published yet, or cannot be read.\n";
+  }
   for (const auto& [screen, name] : kScreens) {
     if (screen == Screen::kLog || screen == Screen::kActions || screen == Screen::kFirewall) continue;
     out += "== " + std::string(name) + " ==\n";
