@@ -446,3 +446,36 @@ verified HTTPS indexes for the older profiles. The current
 `single-disk` default uses the reduced Fortis x86-64 revision and
 signed root archives. The OS release pipeline produces its own signed
 checksums, SBOMs and build provenance.
+
+## DigitalOcean distribution selection, 1 January 2027
+
+All nine **Select Distribution** choices passed a fresh boot on NYC1
+with a single-disk x86-64 QCOW2, one regular vCPU, 512 MiB RAM, a 10 GiB
+disk, the default VPC and an SSH key. For each test, the Recovery Console
+showed the host fingerprint, authenticated SSH reported kernel
+`6.18.66-fortis`, and HTTPS on the public IPv4 address returned 200 with
+certificate verification enabled. Allow time for first boot after IP
+assignment. Debian needed a retry before HTTPS was ready.
+
+| Import selection | Node OS build | Vendor cloud-config `system_info.distro` | SSH host key shown at guest uptime |
+| --- | --- | --- | --- |
+| Other | 0.19.0 | absent | 18.7 s |
+| Fedora | 0.19.0 | `fedora` | 17.2 s |
+| Ubuntu | 0.19.0 | `ubuntu` | 17.2 s |
+| Debian | 0.19.1 | `debian` | 17.3 s |
+| Arch Linux | 0.19.1 | absent | 19.0 s |
+| CentOS | 0.19.1 | `rhel` | 18.0 s |
+| Rocky Linux | 0.19.1 | absent | 17.8 s |
+| AlmaLinux | 0.19.1 | absent | 17.4 s |
+| RancherOS | 0.19.1 | absent | 18.9 s |
+
+The edge release changed from `d224dac5964b` to `2e4c0a0e55f0` after
+Ubuntu. Both revisions have the same `vm-start.sh`, `vm-provision.sh`
+and `fortis-provision.cpp`. The table records individual observations
+on those builds. HTTPS readiness was checked separately.
+The Other and Fedora vendor data came from a second pair of boots.
+
+Use **Other** for new imports. Several selections produce the same
+vendor setting, and Fortis provisioning ignores vendor cloud-config.
+The [operator console](commands.md#the-console-fortis) automatically shows
+the vendor profile when available. An absent field cannot identify **Other**.

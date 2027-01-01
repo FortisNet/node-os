@@ -125,6 +125,10 @@ Node OS checks the channel every ten minutes by default and installs
 eligible signed Node updates automatically.
 [Automatic updates](docs/releases.md#automatic-updates)
 
+For troubleshooting, `doas fortis console snapshot` shows the distribution
+profile DigitalOcean reports under **DO PROFILE**. Several import choices
+share the same metadata. See the [console guide](docs/commands.md#the-console-fortis).
+
 [DigitalOcean custom image upload guide](https://docs.digitalocean.com/products/custom-images/how-to/upload/) ·
 [Cloud boot checks](docs/first-boot.md#checking-a-disk-image-on-a-test-vm)
 
