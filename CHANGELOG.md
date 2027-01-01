@@ -10,6 +10,16 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.20.0] - 2027-01-01
+
+### Changed
+
+- New gateway installations trust four independent production management
+  keys. The private qualification keys cannot operate these installations.
+  VPN remains disabled until the operator enables it.
+- The issuer can drain and retire confirmed deleted gateways and keep
+  their history. A new Droplet reusing an IP must prove a new identity.
+
 ### Added
 
 - On DigitalOcean, the console and its snapshot show the vendor distribution
