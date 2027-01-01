@@ -20,6 +20,18 @@ using fortis::http::OutboundMethod;
 using fortis::http::OutboundRequest;
 
 void Discovery() {
+  // An ordinary Droplet has no reserved address. Never fall through to
+  // another provider or authorize a movable IP for the SSH receipt role.
+  const auto primary = [](std::string reply) {
+    return fortis::host::updates::DigitalOceanPrimaryAddress([&](const OutboundRequest& r) {
+      assert(std::string_view(r.path) == "/metadata/v1/interfaces/public/0/ipv4/address");
+      assert(r.connect_ipv4 == 0xa9fea9fe && r.header_count == 0);
+      return reply;
+    });
+  };
+  assert(primary(" 138.68.142.87\n") == "138.68.142.87");
+  assert(primary("").empty() && primary("10.1.2.3").empty() && primary("not-an-ip").empty());
+  assert(primary(std::string("8.8.8.8") + char(0) + "ignored").empty());
   size_t requests = 0;
   std::string original;
   const auto digital_ocean = DiscoverCloudPublicAddress(

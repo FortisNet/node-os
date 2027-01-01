@@ -10,6 +10,20 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.19.1] - 2027-01-01
+
+### Fixed
+
+- Stage 3.31 uses the primary public IPv4 address for ticketless enrollment
+  on DigitalOcean Droplets with or without a reserved IP.
+- The private qualification issuer now resumes its own drain after a
+  certificate change. An operator's maintenance drain stays in effect.
+
+### Added
+
+- Optional isolated monitor keys for [private tunnel qualification](tools/gateway/TICKETLESS.md).
+  VPN remains disabled on first boot. The qualification image is for testing.
+
 ## [0.19.0] - 2026-12-31
 
 ### Added
