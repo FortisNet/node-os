@@ -62,7 +62,7 @@ esac
         assert 'stricthostkeychecking true\n' in ssh or 'stricthostkeychecking yes\n' in ssh
         assert 'userknownhostsfile ' + str(root.resolve()) + '/known_hosts\n' in ssh
         del env['PGUSER']
-        sql('TRUNCATE vpn_fleet, vpn_fleet_history, vpn_gateway_management')
+        sql('TRUNCATE vpn_fleet, vpn_fleet_history, vpn_gateway_management CASCADE')
         env['PGUSER'] = 'job'
         insert(digest)
         run(binary, 'reconcile')
@@ -87,7 +87,7 @@ case "$*" in
  *per_page*) echo '{json.dumps(dict(droplets=[response],meta=dict(total=1)))}';;
  *health.json) printf '{{"healthy":true,"vpnEnrollment":"{host}","generatedMs":%s000}}' "$(date +%s)";;
  *droplets/111) echo '{json.dumps(dict(droplet=response))}';;
- *droplets/112) printf 404;;
+ *droplets/112) cat code;;
  *) exit 1;;
 esac
 """)
@@ -146,19 +146,87 @@ esac
         assert sql("SELECT days_left FROM vpn_gateway_management") == '25'
         (root / '112').mkdir()
         (root / '112/bound').touch()
+        (root / '112/original').write_text(json.dumps(message))
+        (root / '112/known_hosts').write_text(f'{ip} ssh-ed25519 {host}')
         (root / '112/address').write_text('192.0.2.71')
         (root / '112/monitor').write_text('2')
         (root / '112/machine.json').write_text('{}')
         (root / 'assigned/2').write_text('112')
         del env['PGUSER']
         sql("INSERT INTO vpn_gateway_management VALUES('192.0.2.71',112,222,'sgp1','manual',35,now()-interval '2 hours')")
+        sql("UPDATE vpn_fleet SET state='active' WHERE pool='sg'")
         env['PGUSER'] = 'job'
+        def verify(expected):
+            discover()
+            assert sql("SELECT state FROM vpn_fleet WHERE pool='sg'")==expected
+        (root/'code').write_text('404')
+        verify('active')
+        (root/'112/missing').write_text('1')
+        for status in ('403','429','500','200'):
+            (root/'code').write_text(status)
+            verify('active')
+        (root/'code').write_text('404')
+        del env['PGUSER']
+        sql("INSERT INTO vpn_app_receipts VALUES('192.0.2.71',1,now(),55,'{}',true)")
+        env['PGUSER']='job'
+        verify('active')
+        del env['PGUSER']
+        sql("UPDATE vpn_app_receipts SET received=now()-interval '2 hours'")
+        env['PGUSER']='job'
+        (root/'provider-anchor').write_text('999')
+        verify('active')
+        (root/'provider-anchor').unlink()
+        verify('draining')
+        verify('retired')
+        verify('retired')
+        del env['PGUSER']
+        assert sql("SELECT string_agg(state,',' order by revision) FROM vpn_fleet_history WHERE gateway='192.0.2.71'").endswith('active,draining,retired')
+        print('PASS active deletion, fresh receipt, non-404 errors, drain, retirement, history and repeat')
+        # Two hours later the provider assigns the same address to a new ID.
+        # The private key and monitor are fresh. No old approval transfers.
+        new_identity = identity.replace('1'*128, '2'*128)
+        replacement_key = run('openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout')
+        pub = subprocess.check_output(['openssl', 'pkey', '-pubout'], text=True, input=replacement_key)
+        fresh = hashlib.sha256((new_identity+pub).encode()).hexdigest()
+        (root/'node').write_text(json.dumps(message | dict(identity=new_identity,fingerprint=fresh,publicKey=pub)))
+        response.update(id=113, networks=dict(v4=[dict(type='public', ip_address=ip)]))
+        run('ssh-keygen','-q','-t','ed25519','-N','','-f','replacement')
+        replacement = (root/'replacement.pub').read_text().split()[1]
+        (root/'curl').write_text(f"""#!/bin/sh
+case "$*" in
+ *per_page*) echo '{json.dumps(dict(droplets=[response],meta=dict(total=1)))}';;
+ *health.json) printf '{{"healthy":true,"vpnEnrollment":"{replacement}","generatedMs":%s000}}' "$(date +%s)";;
+ *droplets/113) echo '{json.dumps(dict(droplet=response))}';;
+ *droplets/112) echo 404;;
+ *) exit 1;;
+esac
+""")
+        env['PGUSER']='job'
+        assert subprocess.run([binary,'discover'],cwd=root,env=env,capture_output=True).returncode
+        del env['PGUSER']
+        assert sql("SELECT count(*) FROM vpn_gateway_archive")=='0'
+        sql("INSERT INTO vpn_fleet_withdrawals(gateway,revision) SELECT gateway,revision FROM vpn_fleet WHERE state='retired'")
+        env['PGUSER']='job'
+        for candidate, key in [(112,fresh),(113,digest)]:
+            assert subprocess.run(['psql','-XAtq','-v','ON_ERROR_STOP=1','-c',
+              f"SELECT fleet_prepare_address('{ip}',{candidate},'{key}')"],cwd=root,env=env,capture_output=True).returncode
+        # With no spare monitor, adoption stalls safely at pending.
+        assert subprocess.run([binary,'discover'],cwd=root,env=env,capture_output=True).returncode
+        assert sql("SELECT state||revision FROM vpn_fleet WHERE pool='do-113'")=='pending6'
+        run('openssl','req','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1',
+            '-nodes','-x509','-days','3','-subj','/CN=Replacement',
+            '-addext','basicConstraints=CA:FALSE','-addext','subjectAltName=DNS:client.test',
+            '-addext','extendedKeyUsage=clientAuth','-keyout','/dev/null','-out','clients/3.pem')
+        der = subprocess.check_output(['openssl','x509','-outform','DER'],input=(root/'clients/3.pem').read_bytes())
+        (root/'monitors/3').write_text(hashlib.sha256(der).hexdigest()+' '+str(int(time.time())+86400))
         discover()
-        assert sql("SELECT state FROM vpn_fleet WHERE pool='sg'") == 'approved'
-        (root / '112/missing').write_text('1')
         discover()
-        assert sql("SELECT state FROM vpn_fleet WHERE pool='sg'") == 'retired'
-        print('PASS discovery, manual and automatic approval, lifecycle, inventory and delayed retirement')
+        assert sql("SELECT state||revision FROM vpn_fleet WHERE pool='do-113'")=='approved7'
+        assert replacement in (root/'113/known_hosts').read_text()
+        del env['PGUSER']
+        assert sql("SELECT droplet FROM vpn_gateway_archive")=='112'
+        assert sql(f"SELECT count(*) FROM vpn_fleet_history WHERE gateway='{ip}'")=='7'
+        print('PASS recycled IP, new identity, withdrawal barrier, independent monitor and continuous revision')
     finally:
         env.pop('PGUSER', None)
         run('pg_ctl', '-D', 'db', '-m', 'immediate', '-w', 'stop')

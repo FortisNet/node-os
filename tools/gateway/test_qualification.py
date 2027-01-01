@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
 case "$*" in
   *per_page*) cat /job/listing;;
   *health.json) cat /job/health;;
-  */droplets/123) if test -e /job/policy; then cat /job/detail; else cat response; fi;;
+  */droplets/123) if test -f /job/gone; then printf 404; exit; fi; if test -e /job/policy; then cat /job/detail; else cat response; fi;;
   *) cat response;;
 esac
 """)
@@ -131,6 +131,16 @@ test ! -e 123/ticket
 cmp pin 123/known_hosts
 sed -i 's/192.0.2.45/192.0.2.46/g' listing
 if worker discover-lab; then exit 1; fi
+cmp pin 123/known_hosts
+echo '{"droplets":[{"id":987,"status":"off"}],"meta":{"total":1}}' >listing
+touch gone
+echo 1 >123/missing
+echo 988 >provider-anchor
+worker discover-lab
+test ! -e 123/retired
+echo 987 >provider-anchor
+worker discover-lab
+test -s 123/retired
 cmp pin 123/known_hosts
 
 """], check=True)

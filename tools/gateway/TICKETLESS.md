@@ -224,7 +224,7 @@ external probe agents or replace the production publication service.
 - A powered-off Droplet is still in the cloud list. The retirement path
   requires another known peer, repeated absence over an hour, a direct
   provider 404 and no recent observation or receipt. Active peers drain
-  first. Database lease guards still apply. Review the last peer manually.
+  first. Database lease guards still apply. See the independent witness option below.
 - To stop intake, stop the discovery timer. This also pauses issuer-side
   status refresh. Leave fleet health and renewal running. To roll back a
   gateway, drain it in Admin, confirm sessions ended, retire and verify
@@ -240,3 +240,35 @@ Verify that no early public directory entry appears. In the production
 rehearsal confirm the intended exit and DNS, monitor delivery, drain,
 retirement and continued service on existing gateways. None of the local
 fixtures is evidence that a public Droplet passed these checks.
+
+## Stage 3.32 · Replacement after deletion
+
+Apply the matching account-page schema and fleet-issuer grants first.
+Run discovery and site reconciliation serially against one state directory.
+For a fleet of one, put the numeric Droplet ID of the always-on issuer
+in the discovery directory's `provider-anchor` file. This is a separate
+machine belonging to the same provider team. If configured, it must be
+in the complete listing for removal to proceed. If omitted, a second
+bound gateway must remain. A missing witness stops automatic retirement.
+In isolated qualification the same deletion checks archive the local
+job without database access. Keep old job directories and monitor
+assignments intact. A retired ID cannot be restarted as a new gateway.
+
+Example. At 10:00 an opted-in managed gateway disappears. After 11:00,
+a second complete inventory and a direct 404 can begin the drain when
+observations and receipts are stale. The next successful poll can retire
+it once leases have expired. Site reconciliation revokes its delivery
+and publishes withdrawal even if SSH is gone. At 12:00 a newly created
+Droplet can request enrollment at the same IP. Discovery pins the new
+SSH key and checks the new machine ID and VPN public key independently.
+The database waits for the prior withdrawal, preserves the old history
+and starts a pending generation with a higher revision. A fresh monitor
+slot and the usual approval, grant, tunnel and exit checks are required.
+At a different IP the new job can begin immediately. Neither path waits
+for history to expire. A stopped Droplet or a reused disk with the old
+keys is not a fresh replacement. Default and legacy static members need
+an operator to migrate their bindings.
+
+Run test_issuer.py with the compiled worker and the matching account-page
+checkout. It creates a disposable PostgreSQL cluster. test_qualification.py
+exercises isolated archival with a real proof verifier and simulated cloud.
