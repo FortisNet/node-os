@@ -435,9 +435,11 @@ void fleetJob(const gateway::Candidate& c, const string& mode, const string& rep
   const auto match = "gateway='" + c.ip + "' AND identity_hash='" + initial + "'";
   const auto pool = c.alias();
   const auto result = database(
-      "BEGIN; INSERT INTO vpn_fleet(gateway,pool,member,identity_hash,city,country) SELECT '" + c.ip + "','" + pool +
-      "',1,'" + initial + "','" + city + "', '" + country + "' WHERE NOT EXISTS(SELECT FROM vpn_fleet WHERE gateway='" +
-      c.ip +
+      "BEGIN; DO $$ BEGIN PERFORM fleet_prepare_address('" + c.ip + "'," + c.id + ",'" + initial +
+      "'); END $$; "
+      "INSERT INTO vpn_fleet(gateway,pool,member,identity_hash,city,country) SELECT '" +
+      c.ip + "','" + pool + "',1,'" + initial + "','" + city + "', '" + country +
+      "' WHERE NOT EXISTS(SELECT FROM vpn_fleet WHERE gateway='" + c.ip +
       "'); "
       "INSERT INTO vpn_gateway_management(gateway,droplet,image,region,policy,days_left,observed) SELECT gateway," +
       c.id + "," + c.image + ",'" + c.region + "','" + mode + "'," + days + ",now() FROM vpn_fleet WHERE " + match +
@@ -462,17 +464,42 @@ void fleetJob(const gateway::Candidate& c, const string& mode, const string& rep
   if (!fs::exists("receipt")) fs::create_symlink("../receipt", "receipt");
   saveCurrent("receipt.conf", receipt);
 }
-void retireMissing(const gateway::Listing& listing) {
+// Reusing an address must not transfer the previous installation's keys.
+// The archived job directories are retained even when the database advances.
+void checkReplacement(const string& ip, const string& reply) {
+  namespace q = qualification;
+  const q::Document node(reply);
+  const auto identity = node.get("identity");
+  const auto did = q::Document(identity).get("did");
+  for (const auto& job : fs::directory_iterator("..")) {
+    const auto id = job.path().filename().string();
+    if (id.empty() || id.size() > 18 || id.find_first_not_of("0123456789") != string::npos ||
+        !fs::exists(job.path() / "bound") || readLine((job.path() / "address").string()) != ip)
+      continue;
+    const auto raw = q::read((job.path() / "original").c_str());
+    const q::Document prior(raw);
+    Check(node.get("publicKey") != prior.get("publicKey") && did != q::Document(prior.get("identity")).get("did") &&
+          readLine("known_hosts") != readLine((job.path() / "known_hosts").string()));
+  }
+}
+void retireMissing(const gateway::Listing& listing, bool lab) {
   // A wrong team token or an empty account cannot retire the whole fleet.
   bool witness = false;
   for (const auto& [id, candidate] : listing.hosts)
     if (fs::exists(fs::path(id) / "bound") && readLine(id + "/address") == candidate.ip) witness = true;
+  // An independent provider ID (normally the issuer itself) can witness
+  // removal of the final managed gateway without trusting an empty list.
+  if (fs::exists("provider-anchor")) {
+    const auto anchor = readLine("provider-anchor");
+    witness = listing.seen.contains(anchor) && !fs::exists(fs::path(anchor) / "bound");
+  }
   if (!witness) return;
   for (const auto& item : fs::directory_iterator(".")) {
     const auto id = item.path().filename().string();
     if (id.empty() || id.size() > 18 || id.find_first_not_of("0123456789") != string::npos ||
         !fs::exists(item.path() / "bound"))
       continue;
+    if (fs::exists(item.path() / "retired")) continue;
     auto tomb = item.path() / "missing";
     if (listing.seen.contains(id)) {
       fs::remove(tomb);
@@ -488,12 +515,19 @@ void retireMissing(const gateway::Listing& listing) {
                            "/dev/null", "-w", "%{http_code}", "--header", "@/etc/fortis-provision/provider.header",
                            "https://api.digitalocean.com/v2/droplets/" + id});
     if (status != "404") continue;
-    database(
+    if (lab) {
+      // No production database or grant credentials in this sandbox.
+      publish((item.path() / "retired").string(), to_string(time(nullptr)));
+      cout << "Archived qualification " << id << '\n';
+      continue;
+    }
+    const auto retired = database(
         "UPDATE vpn_fleet f SET state=CASE WHEN f.state='active' THEN 'draining' ELSE 'retired' END "
         "FROM vpn_gateway_management m WHERE f.gateway=m.gateway AND m.droplet=" +
         id +
         " AND f.state!='retired' AND m.observed<now()-interval '1 hour' AND NOT EXISTS(SELECT FROM vpn_app_receipts r "
-        "WHERE r.gateway=f.gateway AND r.received>now()-interval '1 hour')");
+        "WHERE r.gateway=f.gateway AND r.received>now()-interval '1 hour') RETURNING f.state");
+    if (retired == "retired\n") publish((item.path() / "retired").string(), to_string(time(nullptr)));
   }
 }
 void discover(bool lab) {
@@ -514,6 +548,7 @@ void discover(bool lab) {
   for (auto& [id, c] : listing.hosts) {
     try {
       auto job = base / id;
+      Check(!fs::exists(job / "retired"));
       auto rules = base / "regions" / c.region;
       if (!fs::is_regular_file(rules)) continue;
       if (!fs::exists(job / "known_hosts")) {
@@ -542,6 +577,7 @@ void discover(bool lab) {
       if (!fs::exists("identity")) publish("identity", fingerprint);
       const gateway::ExpectedHost host(c.policy());
       if (!fs::exists("ssh.conf")) publish("ssh.conf", sshConfig(host, c.ip));
+      if (!fs::exists("bound")) checkReplacement(c.ip, reply);
       if (lab) qualify(host, c.ip, reply);
       else fleetJob(c, mode, reply);
       verified.push_back(id);
@@ -552,8 +588,8 @@ void discover(bool lab) {
     }
     fs::current_path(base);
   }
+  retireMissing(listing, lab);
   if (!lab) {
-    retireMissing(listing);
     // Rebuild from durable membership, never just the hosts that answered
     // this poll. Retain existing and draining sites through transient failures.
     const auto managed = database(
@@ -569,7 +605,7 @@ void discover(bool lab) {
       database("BEGIN; UPDATE vpn_gateway_management SET prepared=true WHERE droplet=" + id + "; " +
                (mode == "auto" ? "UPDATE vpn_fleet f SET state='approved' FROM vpn_gateway_management m "
                                  "WHERE m.gateway=f.gateway AND m.droplet=" +
-                                     id + " AND m.prepared AND m.policy='auto' AND f.state='pending' AND f.revision=1; "
+                                     id + " AND m.prepared AND m.policy='auto' AND f.state='pending'; "
                                : "") +
                "COMMIT;");
     }
