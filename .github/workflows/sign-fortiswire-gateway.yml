@@ -30,9 +30,9 @@ concurrency:
   cancel-in-progress: false
 env:
   # Pull requests build this commit and sign nothing.
-  REVISION: ${{ inputs.revision || 'c6331422bde491c45d155d7340c02332f9665ba1' }}
-  # The registration agent comes from node release 0.0.11.
-  NODE_REVISION: de6456875bf50ea24e68e005e5666b8d94949bd8
+  REVISION: ${{ inputs.revision || '8d7a24895fa6ed36287e482a7adf6655268ae555' }}
+  # Pin the registration agent independently of the Node worker release.
+  NODE_REVISION: 30244c7a202c1e6a77a2be837d81ed60ca736d91
 jobs:
   build:
     name: Build and check the gateway
