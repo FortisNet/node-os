@@ -84,8 +84,9 @@ class ObservationService final {
     auto deadline = SteadyClock::now();
     while (!interrupted) {
       if (monitorMemory) {
-        try { memory.sample(); }
-        catch (const std::exception&) { std::cerr << "Memory observation unavailable\n"; }
+        try {
+          memory.sample();
+        } catch (const std::exception&) { std::cerr << "Memory observation unavailable\n"; }
       }
       try {
         if (fs::is_directory(directory))
@@ -1710,8 +1711,9 @@ HostFacts Controller::Facts(std::string_view state) {
   }
   facts.runs_in = HostKind();
   if (facts.runs_in == "machine" && fs::exists("/run/fortis-mounted")) {
-    try { facts.memory_summary = fortis::memory::dashboard(); }
-    catch (const std::exception&) { facts.memory_summary = "Unavailable"; }
+    try {
+      facts.memory_summary = fortis::memory::dashboard();
+    } catch (const std::exception&) { facts.memory_summary = "Unavailable"; }
   }
   DashboardCache temporary;
   auto& dashboard = dashboard_ ? *dashboard_ : temporary;

@@ -3,6 +3,7 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <system_error>
@@ -93,11 +94,16 @@ inline void activate(const char* dev, Size bytes, int priority) {
 class Mapper {
   Handle control{open("/dev/mapper/control", O_RDWR | O_CLOEXEC)};
   struct Table {
-    alignas(dm_ioctl) std::array<char, 4096> bytes{};
+    // Linux expects a header followed by one target and its parameters.
+    dm_ioctl io{};
+    dm_target_spec target{};
+    std::array<char, 4096 - sizeof(dm_ioctl) - sizeof(dm_target_spec)> params{};
     dm_ioctl& init() {
-      auto& io = *new (bytes.data()) dm_ioctl{};
+      static_assert(sizeof(Table) == 4096);
+      static_assert(offsetof(Table, target) == sizeof(dm_ioctl));
+      static_assert(offsetof(Table, params) == sizeof(dm_ioctl) + sizeof(dm_target_spec));
       io.version[0] = DM_VERSION_MAJOR;
-      io.data_size = bytes.size();
+      io.data_size = sizeof(Table);
       io.data_start = sizeof(dm_ioctl);
       std::memcpy(io.name, mapping, sizeof(mapping));
       return io;
@@ -121,7 +127,7 @@ class Mapper {
     Table t;
     auto& io = t.init();
     check(ioctl(control.fd, DM_DEV_REMOVE, &io) == 0, "Remove encrypted swap");
-    struct stat st{};
+    struct stat st {};
     if (lstat(ddev, &st) == 0 && S_ISBLK(st.st_mode) && st.st_rdev == dev) check(unlink(ddev) == 0, "Remove swap node");
   }
   void create(const std::string& loop, Size bytes) {
@@ -156,12 +162,12 @@ class Mapper {
     auto& io = secrets.table.init();
     io.target_count = 1;
     io.flags = DM_SECURE_DATA_FLAG;
-    auto* target = new (secrets.table.bytes.data() + io.data_start) dm_target_spec{};
+    auto* target = &secrets.table.target;
     target->length = bytes / 512;
     std::memcpy(target->target_type, "crypt", 6);
     check(getrandom(secrets.key.data(), secrets.key.size(), 0) == static_cast<ssize_t>(secrets.key.size()),
           "Get swap key");
-    auto* params = reinterpret_cast<char*>(target + 1);
+    auto* params = secrets.table.params.data();
     const std::string prefix = "aes-xts-plain64 ";
     std::memcpy(params, prefix.data(), prefix.size());
     auto* pos = params + prefix.size();
@@ -177,7 +183,7 @@ class Mapper {
   }
 };
 inline void createDisk(Size bytes) {
-  struct statfs st{};
+  struct statfs st {};
   check(statfs("/", &st) == 0, "Check disk");
   if (st.f_type != EXT4_SUPER_MAGIC) throw std::runtime_error("Swap requires an ext4 system disk");
   // An anonymous preallocated file cannot be backed up, replaced by a

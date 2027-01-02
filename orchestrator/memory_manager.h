@@ -60,7 +60,7 @@ inline unsigned effectiveCPU() {
   return milli;
 }
 inline Resources resources(const Swaps& swaps) {
-  struct statvfs disk{};
+  struct statvfs disk {};
   check(statvfs("/", &disk) == 0, "Measure disk");
   Size ram = counter("/proc/meminfo", "MemTotal:") / 1024;
   // MemTotal excludes the kernel's reserved pages. Count online physical
@@ -84,7 +84,7 @@ inline Settings settings() {
 }
 inline void validateDisk() {
   auto dev = Mapper{}.lookup();
-  struct stat st{};
+  struct stat st {};
   if (!dev || lstat(ddev, &st) || !S_ISBLK(st.st_mode) || st.st_rdev != dev)
     throw std::runtime_error("Unrecognized swap mapping");
 }
@@ -170,7 +170,7 @@ struct Snapshot {
       if (!(mm >> stored >> compressed >> allocated)) throw std::runtime_error("ZRAM statistics unavailable");
     }
     if (swaps.disk.size) {
-      struct stat st{};
+      struct stat st {};
       check(stat(ddev, &st) == 0, "Swap statistics");
       auto path = "/sys/dev/block/" + std::to_string(major(st.st_rdev)) + ":" + std::to_string(minor(st.st_rdev));
       std::ifstream data(path + "/stat");
@@ -184,9 +184,9 @@ struct Snapshot {
 };
 inline std::string description(const Snapshot& m) {
   std::ostringstream out;
-  out << "Available " << m.available / 1024 << " / " << m.ram / 1024 << " MiB RAM"
-      << " | ZRAM " << m.swaps.zram.usedKiB / 1024 << " / " << m.swaps.zram.size << " MiB"
-      << " | Disk swap " << m.swaps.disk.usedKiB / 1024 << " / " << m.swaps.disk.size << " MiB";
+  out << "Available " << m.available / 1024 << " / " << m.ram / 1024 << " MiB RAM" << " | ZRAM "
+      << m.swaps.zram.usedKiB / 1024 << " / " << m.swaps.zram.size << " MiB" << " | Disk swap "
+      << m.swaps.disk.usedKiB / 1024 << " / " << m.swaps.disk.size << " MiB";
   return out.str();
 }
 inline void status() {
@@ -217,7 +217,7 @@ inline void status() {
 }
 inline void prepare() {
   if (mkdir(runtime, 0700) != 0 && errno != EEXIST) check(false, "Create runtime directory");
-  struct stat st{};
+  struct stat st {};
   check(lstat(runtime, &st) == 0 && S_ISDIR(st.st_mode) && !st.st_uid && !(st.st_mode & 0077),
         "Unsafe runtime directory");
 }
