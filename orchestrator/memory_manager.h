@@ -198,13 +198,15 @@ inline void status() {
             << (s.cpuMilli ? s.cpuMilli : r.cpuMilli) << " effective\nDisk policy: " << mode(s.disk)
             << " (encrypted when active)\nZRAM policy: " << mode(s.compressed)
             << "\nZRAM stored / compressed / allocated (KiB): " << m.stored / 1024 << " / " << m.compressed / 1024
-            << " / " << m.allocated / 1024 << "\nEffective compression: "
-            << (m.allocated ? std::to_string(m.stored * 100 / m.allocated / 100.0) + "x" : "n/a")
-            << "\nFree disk (MiB): " << (r.diskBytes / MiB - m.swaps.disk.size)
+            << " / " << m.allocated / 1024 << "\nEffective compression: ";
+  if (m.allocated) std::cout << (m.stored * 100 / m.allocated) / 100.0 << "x";
+  else std::cout << "n/a";
+  std::cout << "\nFree disk (MiB): " << (r.diskBytes / MiB - m.swaps.disk.size)
             << "\nRAM saved (KiB): " << (m.stored > m.allocated ? (m.stored - m.allocated) / 1024 : 0)
-            << "\nDisk swap read / written (KiB): " << m.readKiB << " / " << m.writtenKiB
-            << "\nPSI some avg10 (%): " << (m.psi < 0 ? "unknown" : std::to_string(m.psi)) << " | OOM kills: " << m.oom
-            << "\n";
+            << "\nDisk swap read / written (KiB): " << m.readKiB << " / " << m.writtenKiB << "\nPSI some avg10 (%): ";
+  if (m.psi < 0) std::cout << "unknown";
+  else std::cout << m.psi;
+  std::cout << " | OOM kills: " << m.oom << "\n";
   std::cout << "Kernel minimum free (KiB): " << readNumber("/proc/sys/vm/min_free_kbytes")
             << " | Watermark scale: " << readNumber("/proc/sys/vm/watermark_scale_factor") << "\n";
   if (m.swaps.other) std::cout << "Other swap active. Changes blocked.\n";
