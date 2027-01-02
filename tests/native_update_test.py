@@ -572,6 +572,10 @@ FORTIS_NATIVE_RELEASE_STORE=
                     pass
             except ConnectionRefusedError:
                 break
+            except ConnectionResetError:
+                # A handshake racing the final close can be reset. Keep
+                # probing until a fresh connection is explicitly refused.
+                pass
             if time.monotonic() >= deadline:
                 self.fail('TCP listener remained open after keeper shutdown')
             time.sleep(.02)
