@@ -10,6 +10,18 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.21.0] - 2027-01-02
+
+### Added
+
+- [Adaptive memory management](docs/adaptive-memory.md) for Node OS VMs.
+  Use `fortis memory` to inspect and adjust encrypted disk swap and ZRAM.
+  Automatic ZRAM requires two effective CPUs and stays below 25% of usable
+  RAM. Hosts below 4 GiB can reserve 1, 2 or 4 GiB of encrypted swap.
+- The host overview shows memory protection. Managed VPN gateways reduce
+  admission under memory pressure and gradually restore it after recovery.
+  Existing connections and the operator's configured slot limit stay in place.
+
 ## [0.20.0] - 2027-01-01
 
 ### Changed

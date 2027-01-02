@@ -1,5 +1,6 @@
 #include "observation_store.h"
 #include <cassert>
+#include "memory_policy_test.h"
 #include <iostream>
 using namespace fortis::observations;
 
@@ -566,6 +567,7 @@ static void transport() {
   assert(t.report(4290, true, read).starts_with("No fresh"));
 }
 int main(int argc, char** argv) try {
+  memoryPolicyTests();
   transport();
   if (argc == 2 && std::string_view(argv[1]) == "--rollover") {
     rollover();

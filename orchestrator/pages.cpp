@@ -176,6 +176,7 @@ std::string FootFacts(const HostFacts& facts) {
                    (facts.memory_scope == "node-os-container" ? " · Node OS container" : " · machine")
              : "Unavailable";
   out += "</dd>";
+  if (!facts.memory_summary.empty()) out += "<dt>Memory protection</dt><dd>" + Escape(facts.memory_summary) + "</dd>";
   out += "<dt>Running since</dt><dd>" +
          (facts.node_since_ms ? Escape(Date(facts.node_since_ms)) : std::string("Not running")) + "</dd></dl>";
   return out;

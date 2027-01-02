@@ -1,5 +1,6 @@
 #include "outbound_https.h"
 #include "observation_store.h"
+#include "memory_observer.h"
 #include "acme_client.h"
 #include "backup.h"
 #include "cache_https.h"
@@ -78,8 +79,14 @@ class ObservationService final {
     (void)prctl(PR_SET_NAME, "fortis-metrics", 0, 0, 0);
     const fs::path gateway = "/var/lib/fortis/fortiswire";
     fortis::observations::Recorder recorder;
+    fortis::memory::Observer memory;
+    const bool monitorMemory = HostKind() == "machine" && fs::exists("/run/fortis-mounted");
     auto deadline = SteadyClock::now();
     while (!interrupted) {
+      if (monitorMemory) {
+        try { memory.sample(); }
+        catch (const std::exception&) { std::cerr << "Memory observation unavailable\n"; }
+      }
       try {
         if (fs::is_directory(directory))
           recorder.sample(
@@ -1702,6 +1709,10 @@ HostFacts Controller::Facts(std::string_view state) {
     } catch (const std::exception&) { facts.node_version = "unreadable"; }
   }
   facts.runs_in = HostKind();
+  if (facts.runs_in == "machine" && fs::exists("/run/fortis-mounted")) {
+    try { facts.memory_summary = fortis::memory::dashboard(); }
+    catch (const std::exception&) { facts.memory_summary = "Unavailable"; }
+  }
   DashboardCache temporary;
   auto& dashboard = dashboard_ ? *dashboard_ : temporary;
   RefreshDashboard(dashboard, selected, worker.value_or(""), running);
@@ -3756,6 +3767,11 @@ int main(int argc, char** argv) {
   (void)signal(SIGINT, OnSignal);
   (void)signal(SIGHUP, OnSignal);
   try {
+    if (argc >= 3 && std::string_view(argv[2]) == "memory") {
+      Require(geteuid() == 0 && HostKind() == "machine" && fs::exists("/run/fortis-mounted"),
+              "Memory management requires a Node OS VM and root privileges");
+      return fortis::memory::command({argv + 3, argv + argc});
+    }
     // Capacity is owned by the running VPN supervisor. Forward only to its
     // dedicated command, without taking the node update lock or restarting it.
     if (argc >= 3 && std::string_view(argv[2]) == "vpn") {
@@ -3853,6 +3869,15 @@ int main(int argc, char** argv) {
       // Before any configuration exists: lay the host out. The optional
       // argument is a folder to do it under, for tests.
       const bool configured = FirstBoot(config, argc == 4 ? fs::path(argv[3]) : fs::path{});
+      // vm-start calls first-boot on every boot, after root growth. Failure
+      // must never prevent the administrator from reaching the machine.
+      if (argc == 3 && HostKind() == "machine" && fs::exists("/run/fortis-mounted")) {
+        try {
+          fortis::memory::prepare();
+          const fortis::memory::MemoryLock lock;
+          fortis::memory::apply(lock, fortis::memory::settings(), false);
+        } catch (const std::exception& e) { std::cerr << "Memory policy deferred: " << e.what() << '\n'; }
+      }
       std::cout << (configured ? "Host configured" : "Host already configured") << " (runs in: " << HostKind() << ")\n";
       return 0;
     }

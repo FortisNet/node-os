@@ -5,6 +5,8 @@ its network and storage, verifies releases, and runs the Node in an isolated
 worker. The Node serves the application APIs. The host owns the boot process,
 machine configuration, process supervision, and recovery.
 
+See [Adaptive memory management](docs/adaptive-memory.md) for automatic ZRAM, encrypted swap, pressure signals and the `fortis memory` commands.
+
 The default profile is `single-disk`. It builds the VM and both
 containers from pinned, signed Fortis root archives. Fortis supplies the
 base layout, PID 1, first-boot provisioning, and disk configuration.
