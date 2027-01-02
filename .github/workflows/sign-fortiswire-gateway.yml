@@ -32,7 +32,7 @@ env:
   # Pull requests build this commit and sign nothing.
   REVISION: ${{ inputs.revision || '8d7a24895fa6ed36287e482a7adf6655268ae555' }}
   # Pin the registration agent independently of the Node worker release.
-  NODE_REVISION: 30244c7a202c1e6a77a2be837d81ed60ca736d91
+  NODE_REVISION: fcecc5128e32904a1dd5cbbef4463315452e79fb
 jobs:
   build:
     name: Build and check the gateway
