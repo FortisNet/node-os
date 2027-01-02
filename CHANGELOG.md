@@ -10,6 +10,19 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.21.2] - 2027-01-02
+
+### Fixed
+
+- VPN gateways refresh their directory registration sooner when the latest
+  health reading is already several seconds old. This reduces brief gaps
+  in discovery while retaining the 20-second freshness requirement.
+- The signed gateway package includes the updated registration agent.
+  Existing installations need an updated image to use it.
+
+The 0.21.1 tag did not produce a release. Its build carried a development
+version, so the release verification step rejected it.
+
 ## [0.21.0] - 2027-01-02
 
 ### Added
