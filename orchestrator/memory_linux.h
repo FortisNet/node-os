@@ -93,6 +93,15 @@ inline void activate(const char* dev, Size bytes, int priority) {
 // argv, environment variables or a file. Only the kernel retains a copy.
 class Mapper {
   Handle control{open("/dev/mapper/control", O_RDWR | O_CLOEXEC)};
+  // The Linux request is a 32-bit bit pattern. musl declares the
+  // argument as signed int, while glibc takes unsigned long.
+  int request(unsigned long code, dm_ioctl& data) const {
+#ifdef __GLIBC__
+    return ioctl(control.fd, code, &data);
+#else
+    return ioctl(control.fd, static_cast<int>(code), &data);
+#endif
+  }
   struct Table {
     // Linux expects a header followed by one target and its parameters.
     dm_ioctl io{};
@@ -114,7 +123,7 @@ class Mapper {
   dev_t lookup() {
     Table t;
     auto& io = t.init();
-    if (ioctl(control.fd, DM_DEV_STATUS, &io) < 0) {
+    if (request(DM_DEV_STATUS, io) < 0) {
       if (errno == ENXIO || errno == ENODEV) return 0;
       check(false, "Check swap mapping");
     }
@@ -126,7 +135,7 @@ class Mapper {
     if (!dev) return;
     Table t;
     auto& io = t.init();
-    check(ioctl(control.fd, DM_DEV_REMOVE, &io) == 0, "Remove encrypted swap");
+    check(request(DM_DEV_REMOVE, io) == 0, "Remove encrypted swap");
     struct stat st {};
     if (lstat(ddev, &st) == 0 && S_ISBLK(st.st_mode) && st.st_rdev == dev) check(unlink(ddev) == 0, "Remove swap node");
   }
@@ -134,12 +143,12 @@ class Mapper {
     Table t;
     auto& io = t.init();
     std::memcpy(io.uuid, uuid, sizeof(uuid));
-    check(ioctl(control.fd, DM_DEV_CREATE, &io) == 0, "Create encrypted swap");
+    check(request(DM_DEV_CREATE, io) == 0, "Create encrypted swap");
     const auto dev = io.dev;
     try {
       load(loop, bytes);
       Table resume;
-      check(ioctl(control.fd, DM_DEV_SUSPEND, &resume.init()) == 0, "Start encrypted swap");
+      check(request(DM_DEV_SUSPEND, resume.init()) == 0, "Start encrypted swap");
       check(mknod(ddev, S_IFBLK | 0600, dev) == 0, "Create private swap node");
       activate(ddev, bytes, 10);
     } catch (...) {
@@ -179,7 +188,7 @@ class Mapper {
     const auto suffix = " 0 " + loop + " 0";
     std::memcpy(pos, suffix.c_str(), suffix.size() + 1);
     target->next = (sizeof(dm_target_spec) + prefix.size() + 128 + suffix.size() + 1 + 7) & ~7U;
-    check(ioctl(control.fd, DM_TABLE_LOAD, &io) == 0, "Load encrypted swap");
+    check(request(DM_TABLE_LOAD, io) == 0, "Load encrypted swap");
   }
 };
 inline void createDisk(Size bytes) {
