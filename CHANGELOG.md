@@ -10,6 +10,18 @@ their own history in the node repository.
 
 ## Unreleased
 
+## [0.21.3] - 2027-01-02
+
+### Fixed
+
+- On VPN gateways, the registration agent sends signed health reports
+  earlier to give slower links more time to reach the directory. It targets
+  a reading age of 12 seconds and keeps the 20-second expiry. A stalled
+  check still removes the gateway from new connection choices.
+- The disk image includes the updated agent in the signed gateway package.
+  The VPN transport and the bundled Node 0.0.12 release are unchanged.
+  VPN remains disabled on a new installation until the operator enables it.
+
 ## [0.21.2] - 2027-01-02
 
 ### Fixed
